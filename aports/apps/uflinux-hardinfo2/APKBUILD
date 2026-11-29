@@ -1,0 +1,168 @@
+# Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
+# Upstream: https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4
+#
+# GTK4 port of hardinfo2, kept as a hand-written recipe rather than a generated
+# one: upstream has no releases or tags (master only), so the pin is a commit,
+# and the toolchain has to be overridden.
+#
+# Built with clang and full LTO on every architecture. Upstream sets no
+# interprocedural options of its own, so the flags are appended here instead of
+# using CMAKE_INTERPROCEDURAL_OPTIMIZATION, which would add CMake's IPO checks
+# and pick its linker.
+#
+# Everything else is Alpine's: gtk4, libsoup3, json-glib, glib, cairo, X11,
+# zlib and lm-sensors are the distro's own shared libraries, and the vendored
+# deps/ tree is unused because both GUI toolkits it could build against are
+# switched off below.
+#
+# The pin is a commit rather than a moving branch: the repository has no
+# releases, and scripts/update-hardinfo2.py only moves it when the sha512 of the
+# matching archive has been recomputed.
+pkgname=uflinux-hardinfo2
+_commit="152f693e36c464589abaec154a412164c0ae4ab2"
+pkgver=2.3.2
+pkgrel=0
+pkgdesc="System information and benchmark for Linux systems"
+url="https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="GPL-3.0-or-later"
+source="uflinux-hardinfo2-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+builddir="$srcdir/uflinux-hardinfo2-gtk4-$_commit"
+
+# Full LTO. Alpine's own flags already carry -Os (CFLAGS in its default abuild
+# config is "-Os -fstack-clash-protection -Wformat -Werror=format-security"), so
+# only the LTO parts are added; restating -Os would hide where it comes from.
+#
+# -fuse-ld=lld is required, not cosmetic: the GNU ld in binutils cannot consume
+# LLVM's LTO intermediate code, so a full-LTO link with the default linker
+# fails. lld is the linker clang-22 pairs with. It belongs in LDFLAGS only --
+# clang ignores it when compiling, and repeating it in CFLAGS/CXXFLAGS just
+# adds an "argument unused" warning to every translation unit.
+export CFLAGS="$CFLAGS -flto=full"
+export CXXFLAGS="$CXXFLAGS -flto=full"
+export LDFLAGS="$LDFLAGS -flto=full -fuse-ld=lld"
+
+# -doc and -lang are abuild's own splits: default_lang moves usr/share/locale and
+# adds the usual install_if so locales follow the main package. -doc is
+# re-declared below. -dbg is deliberately not listed: full-LTO debug info is
+# large for the marginal benefit here.
+subpackages="$pkgname-doc $pkgname-lang"
+
+makedepends="
+	appstream
+	appstream-glib
+	clang22
+	cmake
+	desktop-file-utils
+	gettext
+	glib-dev
+	gtk4.0-dev
+	json-glib-dev
+	libsoup3-dev
+	libx11-dev
+	linux-headers
+	lld22
+	lm-sensors-dev
+	pkgconf
+	samurai
+	zlib-dev
+	"
+
+# The GUI needs a display server, so this is a desktop package; the entries
+# below are the external programs the monitors shell out to. Shared library
+# dependencies are added by abuild's own scan.
+depends="
+	dmidecode
+	gawk
+	iperf3
+	lm-sensors
+	mesa-utils
+	udisks2
+	xdg-utils
+	xrandr
+	xdpyinfo
+	"
+
+# sysbench is the CPU and crypto benchmark backend. Alpine has no sysbench
+# package for riscv64, so it is pulled in everywhere else and the benchmark tab
+# reports the missing tool there. Upstream's own packaging makes the same cut:
+# CMakeLists.txt drops sysbench from DEB_REQ and RPM_REQ on riscv64.
+case "$CARCH" in
+    riscv64)
+        ;;
+    *)
+        depends="$depends sysbench"
+        ;;
+esac
+
+# Optional at runtime: vulkaninfo fills the GPU tab, fwupdmgr the firmware
+# section. Both are in community and neither is needed to start the program.
+# vulkan-tools is only recommended because the Vulkan scene itself is compiled
+# out below.
+recommends="fwupd vulkan-tools"
+
+# Qt5, Qt6 and the Vulkan scene are compiled out. Upstream builds them as
+# optional subdirectories (deps/qgears2, deps/vkgears) and GTK4 is the backend
+# this fork targets, so dropping them removes the Qt, moc, glslang,
+# vulkan-headers, vulkan-loader, wayland and libdecor dependencies entirely.
+#
+# CMAKE_INSTALL_PREFIX is not passed: CMakeLists.txt sets it to /usr itself,
+# which overrides a cache entry anyway. CMAKE_*_FLAGS_RELEASE is set from the
+# abuild flags because CMake otherwise replaces them with its own
+# "-O3 -DNDEBUG" for -DCMAKE_BUILD_TYPE=Release, which would undo Alpine's -Os
+# and the LTO flags. Nothing in the tree is NDEBUG-sensitive, so the -DNDEBUG
+# that comes with the Release flags is harmless.
+build() {
+	cmake -B build \
+		-G Ninja \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER=clang-22 \
+		-DCMAKE_CXX_COMPILER=clang++-22 \
+		-DCMAKE_C_FLAGS_RELEASE="$CFLAGS" \
+		-DCMAKE_CXX_FLAGS_RELEASE="$CXXFLAGS" \
+		-DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS" \
+		-DCMAKE_MODULE_LINKER_FLAGS="$LDFLAGS" \
+		-DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS" \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-DHARDINFO2_QT5=0 \
+		-DHARDINFO2_QT6=0 \
+		-DHARDINFO2_VK=0
+	cmake --build build
+}
+
+# Upstream's configure step validates the appdata bundle itself; repeating it
+# here keeps a broken metainfo or desktop entry from shipping quietly.
+check() {
+	desktop-file-validate build/hardinfo2.desktop
+	appstreamcli validate --no-net build/org.hardinfo2.hardinfo2.metainfo.xml
+}
+
+package() {
+	DESTDIR="$pkgdir" cmake --install build
+
+	# Upstream ships three licence texts (GPL-2.0-or-later, GPL-3.0-or-later and
+	# LGPL-2.1-or-later) but no licence directory. The declared SPDX id is the
+	# GPL-3 one, matching what upstream's own packaging uses, so that text goes
+	# where abuild expects it.
+	install -Dm644 LICENSE.1 "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+	# Upstream installs a plain man page; abuild's postcheck rejects
+	# uncompressed ones, and every other Alpine package ships them gzipped.
+	gzip -9nf "$pkgdir"/usr/share/man/man1/hardinfo2.1
+}
+
+# abuild's default_doc also moves usr/share/licenses, which would put the GPL
+# text in the -doc subpackage and leave the main package without the licence it
+# declares. Moving only the man page keeps it in the main package; there is
+# nothing else under usr/share/doc, usr/share/info and friends.
+doc() {
+	amove usr/share/man
+}
+
+# The init script upstream installs lands in /etc/init.d of the main package.
+# abuild suggests a -openrc subpackage for that; it is deliberately not split
+# off, since the script is a single file that only matters to someone who
+# already installed the program, and abuild warns (but does not fail) about it.
+sha512sums="
+e084d832d5c5b74325151f2cda655f54c39b5abd899bce558bf8aa031856b050e4085f9a961079c2f651fc28d3f29c8d3faef5e7cbbf804c2b71d691ac12faf5  uflinux-hardinfo2-152f693e36c464589abaec154a412164c0ae4ab2.tar.gz
+"

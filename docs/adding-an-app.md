@@ -52,6 +52,13 @@ published repository and apk has to prefer the new file. Run it the same way
 (`python3 scripts/update-files.py`, or `--check`), and treat its `--check` result
 as a warning rather than a failure, exactly as above.
 
+`uflinux-hardinfo2` is bumped by `scripts/update-hardinfo2.py`, which is the same
+shape as the `uflinux-files` one for the same reason: the fork has no releases, so
+the script resolves the head of its default branch, re-hashes that commit's
+archive, and rewrites `_commit`, `pkgver`, `pkgrel` and `sha512sums`. The version
+comes from `set(HARDINFO2_VERSION ...)` in the tarball's `CMakeLists.txt`, which is
+what upstream writes into the binary and its own metainfo.
+
 `mission-center` is bumped by `scripts/update-mission-center.py`, also in the
 daily run and with the same `--check` convention. Upstream does have releases, so
 that script resolves GitLab's `releases/permalink/latest`, rejects a prerelease or
@@ -124,9 +131,11 @@ upstream's choice rather than ours.
 
 ## A package of its own
 
-`uflinux-files` and `mission-center` are the non-generated cases: recipes that are
-forks of upstream's own, with the pin and the checksums maintained here. The rules
-that apply to any recipe here:
+`uflinux-files`, `uflinux-hardinfo2` and `mission-center` are the non-generated
+cases: hand-written recipes, with the pin and the checksums maintained here. The
+first and the last are adapted from the packaging upstream already ships;
+hardinfo2's upstream publishes no packaging at all, so its recipe is written from
+that project's CMake options. The rules that apply to any recipe here:
 
 - One directory per package under `aports/apps/`, and nothing in it that is not
   listed in `$source`. abuild only warns about a stray file, so the warning is

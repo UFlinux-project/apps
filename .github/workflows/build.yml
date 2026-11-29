@@ -124,6 +124,12 @@ jobs:
         # the daily update job is meant to act on it.
         run: python3 scripts/update-files.py --check ||
           echo "::warning::uflinux-files is behind upstream's default branch, run scripts/update-files.py"
+      - name: Check that uflinux-hardinfo2 tracks upstream
+        # Same rule as the lockfile check above: uflinux-hardinfo2 has no
+        # releases, so being behind the fork's default branch is normal and only
+        # the daily update job is meant to act on it.
+        run: python3 scripts/update-hardinfo2.py --check ||
+          echo "::warning::uflinux-hardinfo2 is behind upstream's default branch, run scripts/update-hardinfo2.py"
       - name: Check that mission-center tracks upstream
         # Same rule again: mission-center does have tagged releases, but being
         # behind the newest one is equally normal here and only the daily update

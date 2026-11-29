@@ -41,7 +41,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((PROJECT / "config/repository.json").read_text())
 ARCHES = json.loads((PROJECT / "config/architectures.json").read_text())
 APPS = json.loads((PROJECT / "config/apps.lock.json").read_text())["apps"]
-PACKAGES = sorted([*APPS, "mission-center", "uflinux-files"])
+PACKAGES = sorted([*APPS, "mission-center", "uflinux-files", "uflinux-hardinfo2"])
 
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
