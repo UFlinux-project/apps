@@ -23,8 +23,11 @@ depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-
 # Not `udisks2`: UFLinux has no udisks2, so SMB and NFS go through our own
 # polkit action and /usr/libexec/uflinux-files-mount. The session agent that
 # answers the pkexec prompt is the one uflinux-desktop already registers.
-makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev glib-dev
-	gdk-pixbuf-dev shared-mime-info pkgconf dbus"
+# libadwaita-dev: the workspace links libadwaita-sys, whose build script
+# pkg-configs for libadwaita-1 >= 1.9; without it the build dies in the
+# sys crate before cargo ever reaches our crates.
+makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev
+	glib-dev gdk-pixbuf-dev shared-mime-info pkgconf dbus"
 case "$CARCH:${UFLINUX_FILES_PGO:-1}" in
 	x86_64:1|aarch64:1)
 		# labwc refuses to start without an installed font, even headlessly.
