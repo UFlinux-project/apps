@@ -53,7 +53,7 @@ ARM64_BUILD_JOBS = "2"
 # Codegen units for a native aarch64 build, which keeps LTO enabled.
 ARM64_CODEGEN_UNITS = "16"
 
-EMULATED_CODEGEN_UNITS = "16"
+EMULATED_CODEGEN_UNITS = "64"
 
 
 def run(args, **kwargs):
@@ -580,16 +580,21 @@ class Build:
             # compile phase, but a single codegen unit leaves the link as one
             # process no matter how many cores are idle.
             #
-            # Cold qemu-user builds also time out during compilation. Allow two
-            # compiler jobs on the hosted runner and reduce LLVM work by using
-            # opt-level 2 without cross-crate LTO.
+            # Cold qemu-user builds also time out during compilation: every
+            # instruction the compiler emits is later interpreted again by
+            # qemu, so the cost of optimization is paid twice. Allow two
+            # compiler jobs on the hosted runner and reduce LLVM work further
+            # by dropping to opt-level s without cross-crate LTO, and by
+            # splitting codegen more finely than a native build needs. Run
+            # v2026.11.19 lost seven emulated shards to the 360 minute ceiling
+            # with opt-level 2 and 16 units.
             emulated = self.arch != platform.machine()
             cargo = {}
             if emulated:
                 cargo.update(
                     CARGO_BUILD_JOBS="2",
                     CARGO_PROFILE_RELEASE_LTO="false",
-                    CARGO_PROFILE_RELEASE_OPT_LEVEL="2",
+                    CARGO_PROFILE_RELEASE_OPT_LEVEL="s",
                     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=EMULATED_CODEGEN_UNITS,
                 )
             # aarch64 is native, so it keeps LTO enabled and pays for

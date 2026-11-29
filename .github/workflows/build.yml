@@ -167,7 +167,11 @@ jobs:
       max-parallel: 12
       matrix: ${{ fromJSON(needs.checks.outputs.packages) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
+    # Emulated shards pay for every instruction twice, once when the compiler
+    # emits it and again when qemu interprets it, so they need a longer ceiling
+    # than a native build even with the reduced profile build.py applies. Run
+    # v2026.11.19 lost seven of them at the old flat 360 minutes.
+    timeout-minutes: ${{ matrix.emulated == 'true' && 480 || 360 }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.checks.outputs.epoch }}
       # abuild signs every APK it produces, and `apk index` refuses to describe a
