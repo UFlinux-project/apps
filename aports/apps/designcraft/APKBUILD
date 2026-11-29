@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=designcraft
-pkgver=0.21.1
+pkgver=0.22.0
 pkgrel=0
 pkgdesc="Lay out magazines, books and print documents"
 url="https://getartcraft.com/apps/designcraft"
@@ -27,11 +27,11 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="designcraft-0.21.1.tar.gz::https://github.com/storytold/designcraft/archive/refs/tags/v0.21.1.tar.gz"
-builddir="$srcdir/designcraft-0.21.1"
+source="designcraft-0.22.0.tar.gz::https://github.com/storytold/designcraft/archive/refs/tags/v0.22.0.tar.gz"
+builddir="$srcdir/designcraft-0.22.0"
 _craft_app="designcraft"
 _craft_bins="designcraft designcraft-cli"
 . "$startdir/../craft-common.sh"
 sha512sums="
-0295e1d8f270f23690c42fc546b72043235bf5fd58c080b1334fa0a0b3eb83d329efa113bdac6fc738764f564420cd95427d99a219b589f38ac47f4a31742c0b  designcraft-0.21.1.tar.gz
+1d889b2b76448ea512bccf95317775480fb6c3add86c855c753cc7ff545d5eb8914b9068cce5aa664eaf7bece538ec0fb58fce3e6e14d50f18b163b306866170  designcraft-0.22.0.tar.gz
 "

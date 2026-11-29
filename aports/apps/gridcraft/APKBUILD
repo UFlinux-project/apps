@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=gridcraft
-pkgver=0.19.1
+pkgver=0.20.0
 pkgrel=0
 pkgdesc="Calculate, analyse and chart data in workbooks"
 url="https://getartcraft.com/apps/gridcraft"
@@ -27,13 +27,13 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="gridcraft-0.19.1.tar.gz::https://github.com/storytold/gridcraft/archive/refs/tags/v0.19.1.tar.gz
+source="gridcraft-0.20.0.tar.gz::https://github.com/storytold/gridcraft/archive/refs/tags/v0.20.0.tar.gz
 	sandbox-linux.patch"
-builddir="$srcdir/gridcraft-0.19.1"
+builddir="$srcdir/gridcraft-0.20.0"
 _craft_app="gridcraft"
 _craft_bins="gridcraft gridcraft-cli"
 . "$startdir/../craft-common.sh"
 sha512sums="
-2e0bb46c1afecc1954dfa8db6559b985a134c8c69bd3fd2cf663b94ea443b8193346d7d1d381d88155b8daf8d64439f7445f83247d74026f7af8687f132ee1af  gridcraft-0.19.1.tar.gz
+654f76ac602f2d4a586d14fea607c0ddc522e320c52ba29cf0a898ba58737dec9fa75ca6b7ef56354cc7d4a681f7340715159b933ed4ae8b03f4a148bcd754c0  gridcraft-0.20.0.tar.gz
 af9cb8ed35643fd9277ed337c8cfd6fbdd5febce71106680e47bc88d18b19852dde026c16dca6940fd15691808f8b474e4e7f32995f74f06c55b149794da5057  sandbox-linux.patch
 "

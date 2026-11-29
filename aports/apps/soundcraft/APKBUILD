@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=soundcraft
-pkgver=0.20.1
+pkgver=0.21.0
 pkgrel=0
 pkgdesc="Record, edit and mix audio and MIDI"
 url="https://getartcraft.com/apps/soundcraft"
@@ -32,12 +32,12 @@ subpackages="
 	$pkgname-zsh-completion
 	$pkgname-fish-completion
 	"
-source="soundcraft-0.20.1.tar.gz::https://github.com/storytold/soundcraft/archive/refs/tags/v0.20.1.tar.gz"
-builddir="$srcdir/soundcraft-0.20.1"
+source="soundcraft-0.21.0.tar.gz::https://github.com/storytold/soundcraft/archive/refs/tags/v0.21.0.tar.gz"
+builddir="$srcdir/soundcraft-0.21.0"
 _craft_app="soundcraft"
 _craft_bins="soundcraft soundcraft-cli"
 _craft_man=yes
 . "$startdir/../craft-common.sh"
 sha512sums="
-8572e3200dad49e5527251a5af59ef70710f0b130256b8e51a10ca3e62f0183209e0514379295d5a10eefc8fbae2f768fa231769031fc065955ae0caebe5d332  soundcraft-0.20.1.tar.gz
+f9610be9490038433b09c2a148e56d2f305b81926d2e693ffb9e117d82d255de2457ecbe819ee9f8741f6ab5a7e7813a4d004ea636803ae378168eaef200373a  soundcraft-0.21.0.tar.gz
 "

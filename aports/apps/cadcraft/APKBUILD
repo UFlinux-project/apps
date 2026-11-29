@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=cadcraft
-pkgver=0.20.1
+pkgver=0.21.0
 pkgrel=0
 pkgdesc="Draft, dimension and plot 2D drawings; open DXF and DWG"
 url="https://getartcraft.com/apps/cadcraft"
@@ -30,12 +30,12 @@ subpackages="
 	$pkgname-zsh-completion
 	$pkgname-fish-completion
 	"
-source="cadcraft-0.20.1.tar.gz::https://github.com/storytold/cadcraft/archive/refs/tags/v0.20.1.tar.gz"
-builddir="$srcdir/cadcraft-0.20.1"
+source="cadcraft-0.21.0.tar.gz::https://github.com/storytold/cadcraft/archive/refs/tags/v0.21.0.tar.gz"
+builddir="$srcdir/cadcraft-0.21.0"
 _craft_app="cadcraft"
 _craft_bins="cadcraft cadcraft-cli"
 _craft_man=yes
 . "$startdir/../craft-common.sh"
 sha512sums="
-6728933d95a8fa3ef2da72995856d877a6639d475f969cb4d9d7c88beb4287755aabbb16949b206608021ba21247bca1589976f934293da603b37bf8ab891c57  cadcraft-0.20.1.tar.gz
+3deb69d985d8649fd0ba33e192e0f72ededbe4df82b291479021f025ccec92ae4d40640f574e31c249343a3482742e40e749d05ef24fff18f99150d2cc368be6  cadcraft-0.21.0.tar.gz
 "

@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=lightcraft
-pkgver=0.21.1
+pkgver=0.22.0
 pkgrel=0
 pkgdesc="Organise photos and develop raw files, non-destructively"
 url="https://getartcraft.com/apps/lightcraft"
@@ -27,12 +27,12 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="lightcraft-0.21.1.tar.gz::https://github.com/storytold/lightcraft/archive/refs/tags/v0.21.1.tar.gz"
-builddir="$srcdir/lightcraft-0.21.1"
+source="lightcraft-0.22.0.tar.gz::https://github.com/storytold/lightcraft/archive/refs/tags/v0.22.0.tar.gz"
+builddir="$srcdir/lightcraft-0.22.0"
 _craft_app="lightcraft"
 _craft_bins="lightcraft lightcraft-cli"
 _craft_features="lightcraft/heif lightcraft-cli/heif"
 . "$startdir/../craft-common.sh"
 sha512sums="
-0c0459c5e4b1f3b1d61baa50ff6b4a3b049524df8254ec80407d224f6793e93e4b6e3d159bf81c72b0eb27fa5b1276eec368e902ea58532dc4900dc1e76d7726  lightcraft-0.21.1.tar.gz
+f58743d6dde9982620248bacbda2e0c11f3410dc3c97bc28a4d618a2ea623cfd23453f3e2703461962cc60b76d828b87da4d8573553526374669af3f4f302d0b  lightcraft-0.22.0.tar.gz
 "

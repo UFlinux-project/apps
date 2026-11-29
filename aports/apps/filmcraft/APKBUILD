@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=filmcraft
-pkgver=0.20.1
+pkgver=0.21.0
 pkgrel=0
 pkgdesc="Edit video, color and sound"
 url="https://getartcraft.com/apps/filmcraft"
@@ -32,11 +32,11 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="filmcraft-0.20.1.tar.gz::https://github.com/storytold/filmcraft/archive/refs/tags/v0.20.1.tar.gz"
-builddir="$srcdir/filmcraft-0.20.1"
+source="filmcraft-0.21.0.tar.gz::https://github.com/storytold/filmcraft/archive/refs/tags/v0.21.0.tar.gz"
+builddir="$srcdir/filmcraft-0.21.0"
 _craft_app="filmcraft"
 _craft_bins="filmcraft filmcraft-cli"
 . "$startdir/../craft-common.sh"
 sha512sums="
-b9ae448303975ed559c6225864548906a69f7326d8ba0d08c3cc9a340d455e7b5b46e3e5ff8ed3d2d38b2e5c0371f38ac8f73a27ec7273914ec2985f0694bce3  filmcraft-0.20.1.tar.gz
+e9aa2330f3c5383565d49b5e0cd96ad89b201381cc8115bb83333002de8ae5a4ed22904ee9e8c1da24cf92a165638f98d6d20e0107fe73d3056332d26d2a348b  filmcraft-0.21.0.tar.gz
 "
