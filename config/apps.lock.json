@@ -178,10 +178,10 @@
     },
     "vectorcraft": {
       "repo": "storytold/vectorcraft",
-      "tag": "v0.25.0",
-      "version": "0.25.0",
-      "url": "https://github.com/storytold/vectorcraft/archive/refs/tags/v0.25.0.tar.gz",
-      "sha512": "92d5d6dc631665242e8db07719ecd7498480f3263b19b8be81a116a7ffae24985b52b9f8a2862cd634f3b7908a314008009738242d48f0e77897e71bb82d4901",
+      "tag": "v0.25.1",
+      "version": "0.25.1",
+      "url": "https://github.com/storytold/vectorcraft/archive/refs/tags/v0.25.1.tar.gz",
+      "sha512": "00575a59d3fa29eaef47cb0241e0558a08c66dfb4fae3234ae91b27c5cb2a3e675c65886de76502a05e2de749cacd00faf29a7752e954ea4ddb70d64eb2898a1",
       "bins": [
         "vectorcraft",
         "vectorcraft-cli"
