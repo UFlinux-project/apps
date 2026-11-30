@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=vectorcraft
-pkgver=0.24.1
+pkgver=0.25.0
 pkgrel=0
 pkgdesc="Draw and edit vector illustrations, SVG and PDF"
 url="https://getartcraft.com/apps/vectorcraft"
@@ -27,11 +27,11 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="vectorcraft-0.24.1.tar.gz::https://github.com/storytold/vectorcraft/archive/refs/tags/v0.24.1.tar.gz"
-builddir="$srcdir/vectorcraft-0.24.1"
+source="vectorcraft-0.25.0.tar.gz::https://github.com/storytold/vectorcraft/archive/refs/tags/v0.25.0.tar.gz"
+builddir="$srcdir/vectorcraft-0.25.0"
 _craft_app="vectorcraft"
 _craft_bins="vectorcraft vectorcraft-cli"
 . "$startdir/../craft-common.sh"
 sha512sums="
-a2ad135ea6c0e21bf92f9c394d1a75f77f115bef4aad30db3183ceee8f725d3f627f49fe71948fedee49c9b17f40fb1c5e712e7f4b61d56d7b440157b717e7ca  vectorcraft-0.24.1.tar.gz
+92d5d6dc631665242e8db07719ecd7498480f3263b19b8be81a116a7ffae24985b52b9f8a2862cd634f3b7908a314008009738242d48f0e77897e71bb82d4901  vectorcraft-0.25.0.tar.gz
 "

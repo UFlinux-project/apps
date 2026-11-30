@@ -56,10 +56,10 @@
     },
     "figcraft": {
       "repo": "storytold/figcraft",
-      "tag": "v0.18.1",
-      "version": "0.18.1",
-      "url": "https://github.com/storytold/figcraft/archive/refs/tags/v0.18.1.tar.gz",
-      "sha512": "ce73f3e24c1dbc43f375701ae51b38f866f2226c90d39ab9d5f417c1d70e1f273892f012c8d9fa17959280c2b7ab55139780f928766264aaa7e9df7f09b48634",
+      "tag": "v0.19.0",
+      "version": "0.19.0",
+      "url": "https://github.com/storytold/figcraft/archive/refs/tags/v0.19.0.tar.gz",
+      "sha512": "d74e766bf64ce6bf9207c62ce01f4084d9998fbdd4e59be57d990b8970c4cdb2bc2eaee4e903f3e0559564f989ac4ee9dd1d3a743f8b5b4cfdc1867fdf29a5bb",
       "bins": [
         "figcraft",
         "figcraft-cli"
@@ -124,10 +124,10 @@
     },
     "pdfcraft": {
       "repo": "storytold/pdfcraft",
-      "tag": "v0.22.0",
-      "version": "0.22.0",
-      "url": "https://github.com/storytold/pdfcraft/archive/refs/tags/v0.22.0.tar.gz",
-      "sha512": "1d9ea09f701a086367b2b3db9336692cbc11de9241325d1189765c05fcf2cd185746c01730c8cddae6210323e71405a1911ed7678b7e94145c857341021c0116",
+      "tag": "v0.23.0",
+      "version": "0.23.0",
+      "url": "https://github.com/storytold/pdfcraft/archive/refs/tags/v0.23.0.tar.gz",
+      "sha512": "71acb39b2af8ad7d683c57316d32c9c0fb64b4eee6768d6d68b50771659b4276e8982622055dd33f2b5a72ade9d07f01b40fc78965f8f6fa597fa23e46694a85",
       "bins": [
         "pdfcraft",
         "pdfcraft-cli"
@@ -178,10 +178,10 @@
     },
     "vectorcraft": {
       "repo": "storytold/vectorcraft",
-      "tag": "v0.24.1",
-      "version": "0.24.1",
-      "url": "https://github.com/storytold/vectorcraft/archive/refs/tags/v0.24.1.tar.gz",
-      "sha512": "a2ad135ea6c0e21bf92f9c394d1a75f77f115bef4aad30db3183ceee8f725d3f627f49fe71948fedee49c9b17f40fb1c5e712e7f4b61d56d7b440157b717e7ca",
+      "tag": "v0.25.0",
+      "version": "0.25.0",
+      "url": "https://github.com/storytold/vectorcraft/archive/refs/tags/v0.25.0.tar.gz",
+      "sha512": "92d5d6dc631665242e8db07719ecd7498480f3263b19b8be81a116a7ffae24985b52b9f8a2862cd634f3b7908a314008009738242d48f0e77897e71bb82d4901",
       "bins": [
         "vectorcraft",
         "vectorcraft-cli"

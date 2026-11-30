@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=figcraft
-pkgver=0.18.1
+pkgver=0.19.0
 pkgrel=0
 pkgdesc="Design and prototype user interfaces"
 url="https://getartcraft.com/apps/figcraft"
@@ -29,11 +29,11 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="figcraft-0.18.1.tar.gz::https://github.com/storytold/figcraft/archive/refs/tags/v0.18.1.tar.gz"
-builddir="$srcdir/figcraft-0.18.1"
+source="figcraft-0.19.0.tar.gz::https://github.com/storytold/figcraft/archive/refs/tags/v0.19.0.tar.gz"
+builddir="$srcdir/figcraft-0.19.0"
 _craft_app="figcraft"
 _craft_bins="figcraft figcraft-cli"
 . "$startdir/../craft-common.sh"
 sha512sums="
-ce73f3e24c1dbc43f375701ae51b38f866f2226c90d39ab9d5f417c1d70e1f273892f012c8d9fa17959280c2b7ab55139780f928766264aaa7e9df7f09b48634  figcraft-0.18.1.tar.gz
+d74e766bf64ce6bf9207c62ce01f4084d9998fbdd4e59be57d990b8970c4cdb2bc2eaee4e903f3e0559564f989ac4ee9dd1d3a743f8b5b4cfdc1867fdf29a5bb  figcraft-0.19.0.tar.gz
 "
