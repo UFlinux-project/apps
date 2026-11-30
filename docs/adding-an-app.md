@@ -1,5 +1,11 @@
 # Adding or updating a package
 
+Everything below is about a package this repository builds from source. The one
+exception is `uflinux-webbrowser`: it has no recipe, it is pinned in
+`config/webbrowser.json` and republished from its own repository's release, so
+bumping it is one command rather than a recipe change - see
+[webbrowser.md](webbrowser.md).
+
 ## Craft apps
 
 Their recipes are generated. `scripts/gen-app-recipes.py` holds the per-app

@@ -136,6 +136,15 @@ jobs:
         # job is meant to act on it.
         run: python3 scripts/update-mission-center.py --check ||
           echo "::warning::mission-center is behind upstream's newest release, run scripts/update-mission-center.py"
+      - name: Check that the web browser release can be downloaded
+        # The browser is not built here; it is republished from its own
+        # repository's release (scripts/webbrowser-release.py), so this is the
+        # only cheap place to notice that the pinned release was unpublished,
+        # replaced, or left a draft. Every build shard would still succeed
+        # without it - the failure would be the publication, an hour later.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/webbrowser-release.py check
       - id: matrix
         env:
           EVENT: ${{ github.event_name }}
@@ -351,6 +360,23 @@ jobs:
           path: .spool
       - name: Sort packages into their architecture
         run: python3 scripts/collect-packages.py
+      - name: Add the web browser
+        # Not built here: see scripts/webbrowser-release.py. The APKs are verified
+        # against the browser project's own key and the hashes recorded in
+        # config/webbrowser.json, then join the spool, so the step below indexes
+        # them like any other package - except that they keep the signature they
+        # arrive with, which is why the index also installs that key. An
+        # architecture whose shard failed simply keeps the browser version already
+        # published, like any other package whose shard failed.
+        #
+        # A failure here fails the publication rather than publishing a
+        # repository that quietly lost its web browser.
+        run: |
+          command -v zstd >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y zstd
+          }
+          python3 scripts/webbrowser-release.py fetch
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         id: pages
       - name: Index and sign the repository

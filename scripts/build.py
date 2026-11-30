@@ -41,7 +41,14 @@ PROJECT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((PROJECT / "config/repository.json").read_text())
 ARCHES = json.loads((PROJECT / "config/architectures.json").read_text())
 APPS = json.loads((PROJECT / "config/apps.lock.json").read_text())["apps"]
+BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 PACKAGES = sorted([*APPS, "mission-center", "uflinux-files", "uflinux-hardinfo2"])
+# Every origin a published APK may carry. Most are recipes this repository builds,
+# but the web browser arrives prebuilt from its own repository (see
+# scripts/webbrowser-release.py) and its .PKGINFO names that repository as its
+# origin, so the carry-over has to recognise it or a scoped release would drop the
+# browser from an otherwise complete repository.
+ORIGINS = set(PACKAGES) | {BROWSER["origin"]}
 
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
@@ -698,8 +705,12 @@ class Build:
                 raise RuntimeError("abuild produced no packages for " + self.arch)
             print(f"built {found} packages into {self.packages}")
 
-    def landing_page(self, architectures):
+    def landing_page(self, architectures, others=()):
         origin = CONFIG["origin"]
+        # What a client has to trust: this repository signs its own APKs and the
+        # index, but a republished package keeps the signature it arrived with, so
+        # installing the web browser needs the browser project's key as well.
+        keys = [self.key, *others]
         # The Pages workflow passes the URL this site is served from; the
         # fallback keeps the page useful for a local "build.py --stage index".
         base = os.environ.get("PAGES_BASE_URL", "").strip().rstrip("/")
@@ -719,11 +730,15 @@ class Build:
             # shell, because doas resets the environment and would lose $REPO.
             "<p>On a UFLinux system:</p>",
             "<pre>REPO=\"" + repo + "\"" + ("" if base else "   # this page, minus index.html"),
-            "doas wget -qO /etc/apk/keys/" + self.key + " \"$REPO/" + self.key + "\"",
+            *["doas wget -qO /etc/apk/keys/" + key + " \"$REPO/" + key + "\""
+              for key in keys],
             "doas mkdir -p /etc/apk/repositories.d",
             "printf '%s\\n' \"$REPO\" | doas tee /etc/apk/repositories.d/"
             + origin + ".list &gt;/dev/null",
             "doas apk update</pre>",
+            ("<p>APKs signed by another project, such as the web browser, are "
+             "indexed exactly as they were published; every key listed above is "
+             "needed to install them.</p>" if others else ""),
             "<p>Indexed for: " + ", ".join(architectures) + ".</p>",
         ]
         (self.pages / "index.html").write_text("\n".join(lines) + "\n")
@@ -757,9 +772,10 @@ class Build:
         live Pages deployment is the baseline: its APKINDEX says what is
         published, and the APKs it names are fetched back into the spool so that
         `apk index` describes them again. Only entries whose origin is a recipe
-        this repository builds are adopted, so a third-party APK sharing the
-        directory can never be picked up, and everything this run did build is
-        replaced by the fresh APK rather than kept beside it.
+        this repository builds, or the prebuilt package it republishes, are
+        adopted, so a third-party APK sharing the directory can never be picked
+        up, and everything this run did build is replaced by the fresh APK rather
+        than kept beside it.
 
         apk verifies each APK's own signature before indexing it, so this only
         works while the published repository was signed with the current key.
@@ -794,7 +810,7 @@ class Build:
         for record in index_records(published):
             name, version, origin = (record.get("P", ""), record.get("V", ""),
                                      record.get("o", ""))
-            if record.get("A") != arch or origin not in PACKAGES:
+            if record.get("A") != arch or origin not in ORIGINS:
                 continue
             if origin in origins or not re.fullmatch(r"[\w.+~-]+", name):
                 continue
@@ -828,11 +844,29 @@ class Build:
                   f"previously published for {arch}")
         return origins
 
+    def third_party_keys(self):
+        """Trust the keys of APKs this repository indexes but did not sign.
+
+        `apk index` verifies an APK's own signature before it will describe it, so
+        the web browser's key belongs in the indexing chroot exactly as this
+        repository's own does. `stage_index` publishes the same files beside the
+        repository, because a client verifies that signature before installing: an
+        APK that arrived signed elsewhere stays signed by whoever signed it, and
+        re-signing it here would break the signature it arrives with. A key is a
+        committed file, so a rotation is a commit rather than a secret.
+        """
+        path = PROJECT / BROWSER["signing_key"]
+        if not BROWSER.get("packages") or not path.is_file():
+            return []
+        shutil.copy2(path, self.root / "etc/apk/keys" / path.name)
+        return [path]
+
     def stage_index(self):
         self.unpack()
         with self.mounted():
             self.chroot("apk", "add", "--no-progress", "alpine-keys", "abuild", "apk-tools", "openssl")
             self.signing_key()
+            trusted = self.third_party_keys()
             shutil.rmtree(self.repository, ignore_errors=True)
             self.repository.mkdir(parents=True, exist_ok=True)
             shutil.rmtree(self.pages, ignore_errors=True)
@@ -902,7 +936,10 @@ class Build:
             shutil.copy2(self.root / "etc/apk/keys" / self.key, self.repository / self.key)
             shutil.copy2(self.repository / self.key,
                          self.pages / CONFIG["repository_path"] / self.key)
-            self.landing_page(indexed)
+            for path in trusted:
+                shutil.copy2(path, self.repository / path.name)
+                shutil.copy2(path, self.pages / CONFIG["repository_path"] / path.name)
+            self.landing_page(indexed, [path.name for path in trusted])
 
 
 def main(argv=None):

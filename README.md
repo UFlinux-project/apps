@@ -17,11 +17,13 @@ published site):
 ```sh
 REPO="https://apps-repo.uflinux.org/apk/v3.24/uflinux-apps"
 doas wget -qO /etc/apk/keys/uflinux3.ec384.pub "$REPO/uflinux3.ec384.pub"
+# the web browser is signed by its own project, and indexed here as published
+doas wget -qO /etc/apk/keys/uflinux-webbrowser.ec384.pub "$REPO/uflinux-webbrowser.ec384.pub"
 # apk reads top-level *.list files from this directory, but no package creates it.
 doas mkdir -p /etc/apk/repositories.d
 printf '%s\n' "$REPO" | doas tee /etc/apk/repositories.d/uflinux-apps.list >/dev/null
 doas apk update
-doas apk add photocraft uflinux-files mission-center uflinux-hardinfo2
+doas apk add photocraft uflinux-files mission-center uflinux-hardinfo2 uflinux-webbrowser
 ```
 
 Packages are signed with the apps repository's ECDSA key over P-384. The
@@ -32,6 +34,12 @@ bare armoured public key, not a certificate; apk has no certificate chain to
 validate. `config/repository.json` records the key id, the Alpine version the
 packages are built against, and the path the repository is published under.
 
+One package is signed by somebody else: `uflinux-webbrowser` is built and signed
+by [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)
+and indexed here as published, which is why the snippet above copies two keys.
+Re-signing it here would break the signature it arrives with - see
+[docs/webbrowser.md](docs/webbrowser.md).
+
 ## What is here
 
 | Package | Upstream | Notes |
@@ -40,10 +48,14 @@ packages are built against, and the path the repository is published under.
 | `uflinux-files` | [UFLinux Files](https://github.com/UFlinux-project/uflinux-files) | Rust, GTK4 file manager; pinned to the head of upstream's default branch, since upstream has no releases |
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
 | `uflinux-hardinfo2` | [uflinux-hardinfo2-gtk4](https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4) | C, GTK4 fork of hardinfo2; pinned to the head of upstream's default branch, since upstream has no releases. Built with clang and full LTO at `-Os` |
+| `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox](https://www.mozilla.org/firefox/) | Not built here: republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. `x86_64` and `aarch64` only |
 
 Craft Anything and ArtCraft Studio are deliberately not packaged here.
 
 The full build targets `x86_64`, `aarch64`, `ppc64le` and `riscv64`.
+The republished web browser covers the two architectures its own project builds
+for, `x86_64` and `aarch64`; an architecture with no browser build simply does not
+offer the package.
 Shared libraries come from Alpine wherever a
 compatible package exists (`ffmpeg`, `openh264`, `pipewire`,
 `mesa`, `fontconfig`, `icu`, ...), so an installed app pulls dependencies that
@@ -58,10 +70,13 @@ aports/.shellcheckrc             shellcheck knobs for sourced recipes (no sheban
 config/architectures.json        architecture -> runner, qemu-user, qemu machine
 config/repository.json           Alpine version, rootfs locks, publish path, signing key
 config/apps.lock.json            upstream tag, tarball hash and metadata per Craft app
+config/webbrowser.json           the pinned web browser release, per architecture and package
+keys/uflinux-webbrowser.ec384.pub the key the republished browser APKs are signed with
 scripts/build.py                 the build driver: chroot, abuild, index, Pages payload
 scripts/build.sh                 thin wrapper so `sh scripts/build.sh` works
 scripts/ci-matrix.py             the GitHub Actions matrix, from the config files
 scripts/check-distfiles.py       verify a recipe's shipped files against its sha512sums
+scripts/webbrowser-release.py    record / verify / download the republished browser APKs
 scripts/gen-app-recipes.py       renders the Craft APKBUILDs from the lockfile
 scripts/update-checksums.py      bumps the lockfile to the newest upstream release
 scripts/update-files.py          re-pins uflinux-files to upstream's default branch
@@ -141,6 +156,8 @@ Before pushing, the checks CI runs are all local: `python3 scripts/gen-app-recip
 (recipes must match the lockfile), `python3 scripts/update-checksums.py --check`,
 `python3 scripts/update-files.py --check`,
 `python3 scripts/update-mission-center.py --check`,
+`python3 scripts/webbrowser-release.py check` (the pinned browser release is still
+published and still what the record says),
 `shellcheck` plus `busybox ash -n` on every shell file under `aports/` and
 `scripts/` - recipes, the helper they source, and the scripts a recipe installs
 alike, because abuild is `ash`, not `bash`, and a bashism only shows up as a
@@ -190,6 +207,16 @@ and rebuilds everything instead. A hand-made tag, the weekly schedule or a
 manual run with an empty package list builds every package. Use a full build
 for the first publication of a new architecture, since it has no APKs to carry
 over.
+
+The web browser takes no part in any of that, because nothing here builds it: the
+daily update job does not watch Firefox, and its version moves only when someone
+runs `python3 scripts/webbrowser-release.py update --release <tag>` and commits
+the record. Every publication re-downloads the pinned release, verifies every APK
+against the browser project's key, and indexes it beside whatever else that run
+published, so the browser's version is identical in every release of this
+repository until the record changes.
+[docs/webbrowser.md](docs/webbrowser.md) is the whole story, including why the
+APKs are indexed as published instead of being re-signed here.
 
 Publication no longer waits for every shard: `publish` runs even when a build
 failed, so the packages that did build are published and a package whose shard
