@@ -137,11 +137,12 @@ upstream's choice rather than ours.
 
 ## A package of its own
 
-`uflinux-files`, `uflinux-hardinfo2` and `mission-center` are the non-generated
-cases: hand-written recipes, with the pin and the checksums maintained here. The
-first and the last are adapted from the packaging upstream already ships;
-hardinfo2's upstream publishes no packaging at all, so its recipe is written from
-that project's CMake options. The rules that apply to any recipe here:
+`uflinux-files`, `uflinux-hardinfo2`, `mission-center` and `uflinux-software` are
+the non-generated cases: hand-written recipes, with the pin and the checksums
+maintained here. Files and Mission Center are adapted from the packaging upstream
+already ships; hardinfo2 and the software centre publish none at all, so their
+recipes are written from that project's build options. The rules that apply to any
+recipe here:
 
 - One directory per package under `aports/apps/`, and nothing in it that is not
   listed in `$source`. abuild only warns about a stray file, so the warning is
@@ -178,6 +179,25 @@ that project's CMake options. The rules that apply to any recipe here:
   `podman run --rm --privileged -v "$PWD":/p:ro alpine busybox ash -n /p/aports/...`
   (`--privileged` because SELinux otherwise denies the container read access to a
   home directory bind mount).
+- A Rust package may take profile-guided optimization followed by a BOLT layout
+  rewrite, and the three GTK ones do. The gate is a `case "$CARCH:${PKGNAME_PGO:-1}"`
+  on `x86_64:1|aarch64:1`, which adds `llvm22 llvm22-bolt labwc font-dejavu
+  coreutils` to `makedepends`: collecting a profile means running the instrumented
+  binary, and the two emulated architectures build under qemu-user, where neither
+  `perf record` nor BOLT follows the program. `scripts/build.py` computes the same
+  condition, exports the switch into the chroot, and builds
+  `aports/build-tools/llvm22-bolt` before resolving the dependencies of any recipe
+  that asks for it. What a package opts into is three files beside its APKBUILD: a
+  build script that runs `cargo pgo` and the BOLT pass, a training script that
+  exercises the real workload, and a test of the orchestration against a mocked
+  toolchain (`uflinux-software-pgo-driver.py`) — that last one is what makes the
+  pipeline reviewable on an architecture which will never run it, and it is what
+  catches a wrong `RUSTFLAGS` order in seconds rather than at the end of a native
+  build. The cost is that the workspace compiles three times per trained binary, so
+  a recipe trains the executables that do measurable work and builds the rest
+  plainly: the software centre leaves its privileged helper out of the pipeline
+  because that helper needs root and a system bus to do anything, which leaves
+  argument parsing to profile.
 
 ## How CI decides what to build
 

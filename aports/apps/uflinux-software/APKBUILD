@@ -54,17 +54,51 @@ depends="uflinux-software-system=$pkgver-r$pkgrel uflinux-software-data=$pkgver-
 # rather than through libappstream, so libappstream would be a library and a
 # versioned catalogue this project does not publish.
 makedepends="cargo rust pkgconf gtk4.0-dev libadwaita-dev glib-dev gdk-pixbuf-dev
-	flatpak-dev openssl-dev musl-dev"
+	flatpak-dev openssl-dev musl-dev python3"
 subpackages="$pkgname-dbg $pkgname-doc $pkgname-system:system $pkgname-data:data"
 # cargo fetch has to reach crates.io: the workspace commits Cargo.lock but not a
 # vendor directory, which is the same choice the file manager's recipe makes.
 options="net"
-# Upstream has no tags, so a commit is the pin. Replace this with the head of the
-# default branch, and its archive's hash below, when the recipe is first built;
-# scripts/update-files.py is the model for the script that will do it daily.
-_commit="0000000000000000000000000000000000000000"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
-builddir="$srcdir/$pkgname-$_commit"
+# Profile-guided optimization, then binary layout optimization, for the two
+# executables that do measurable work. The gate is the architecture rather than a
+# preference: collecting a profile means running the instrumented binary, and
+# ppc64le and riscv64 build under qemu-user, where `perf record` and BOLT cannot
+# follow the program. scripts/build.py sets the switch off for an emulated shard
+# and builds aports/build-tools/llvm22-bolt before resolving this recipe; on the
+# two native shards it is on unless someone asks for it not to be, so that a
+# recipe can be built on a machine without the toolchain.
+#
+# The two scripts and the test are carried here rather than upstream, as
+# mission-center's are: the workload is what a package built by this repository
+# does, and a change to it should not need a new commit to be built against.
+# Upstream's own CI has no chroot to run them in.
+_pgo=false
+case "$CARCH:${UFLINUX_SOFTWARE_PGO:-1}" in
+	x86_64:1 | aarch64:1)
+		# llvm22 and llvm22-bolt: the instrumented build is LLVM's, and the layout
+		# rewrite is llvm-bolt's, both from the same release so the profiles agree.
+		# labwc, font-dejavu: the headless compositor and the font the GUI training
+		# run paints with. coreutils: `realpath` and `timeout`, which busybox's
+		# applets do not cover. dbus: dbus-run-session and gdbus, the bus the window
+		# is driven over.
+		makedepends="$makedepends llvm22 llvm22-bolt labwc font-dejavu coreutils dbus"
+		_pgo=true
+		;;
+esac
+# Upstream has no tags, so a commit is the pin, and a new commit at the same
+# version raises pkgrel. Both are rewritten by hand for now: `abuild -F checksum`
+# prints the archive's hash, and scripts/update-files.py is what a pinner script
+# for this recipe would look like.
+_commit="137e665eafccc66ccc45207bd05e755e546b0883"
+source="
+	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	uflinux-software-pgo-build.sh
+	uflinux-software-pgo-train.sh
+	uflinux-software-pgo-driver.py
+"
+# The repository is called store and the package is not, so the archive's own
+# directory is not the one abuild would guess from the distfile's name.
+builddir="$srcdir/store-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
 # The workspace's [profile.release] asks for these, and abuild exports an
@@ -83,6 +117,16 @@ export CARGO_PROFILE_RELEASE_PANIC
 prepare() {
 	default_prepare
 	cargo fetch --locked --target="$CTARGET"
+	if $_pgo; then
+		# Not packaged for Alpine, and pinned by version rather than by a revision
+		# because it is the interface the two scripts are written against. Built
+		# without LTO and at -O2: this is a tool that runs for a few seconds during
+		# this build, and fat LTO over its dependency tree is minutes of the
+		# recipe's wall time for nothing.
+		CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
+			cargo install cargo-pgo --version 0.3.0 --locked \
+			--root "$srcdir/pgo-tools"
+	fi
 	# A source bundle normalizes timestamps, so a cached target directory can hand
 	# back a binary from an older pin. Clean this workspace's own crates in both
 	# profiles and leave the dependencies, which is what keeps a rebuild cheap.
@@ -92,6 +136,19 @@ prepare() {
 	cargo clean --release -p ufstore-core -p ufstore-http -p ufstore-apk \
 		-p ufstore-catalog -p ufstore-search -p ufstore-index -p ufstore-flatpak \
 		-p uflinux-software -p uflinux-software-refresh -p uflinux-software-system
+	if $_pgo; then
+		# Every stage builds into a target directory of its own, so that a plain
+		# build and another architecture's run cannot see an instrumented object
+		# and call it a cache hit.
+		for binary in uflinux-software uflinux-software-refresh; do
+			cargo clean --release --target="$CTARGET" \
+				--target-dir "${CARGO_TARGET_DIR:-target}/pgo-bolt/$CTARGET/$binary" \
+				-p ufstore-core -p ufstore-http -p ufstore-apk -p ufstore-catalog \
+				-p ufstore-search -p ufstore-index -p ufstore-flatpak \
+				-p uflinux-software -p uflinux-software-refresh \
+				-p uflinux-software-system
+		done
+	fi
 }
 
 build() {
@@ -99,9 +156,22 @@ build() {
 	# workspace profile strips it itself.
 	unset CARGO_PROFILE_RELEASE_DEBUG
 	# No cargo-auditable: nothing reads the SBOM yet, and the flag would only make
-	# this recipe depend on a tool.
-	RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/uflinux-software" \
+	# this recipe depend on a tool. Exported rather than per-invocation because the
+	# pipeline appends its own flags to it and has to keep this one.
+	export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/uflinux-software"
+	if $_pgo; then
+		# The helper first, and plainly: it is not trained, and the window spawns it
+		# during its own training run, so it has to exist by the time that runs.
+		cargo build --release --frozen -p uflinux-software-system || return 1
+		# /usr/lib/llvm22/bin because that is where the llvm22-bolt package puts
+		# llvm-bolt and merge-fdata; the two have to be the same release as the
+		# instrumentation, which is clang 22's.
+		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm22/bin:$PATH" \
+			sh "$srcdir/uflinux-software-pgo-build.sh" "$CTARGET" "$builddir" ||
+			return 1
+	else
 		cargo build --workspace --release --frozen
+	fi
 }
 
 check() {
@@ -110,6 +180,11 @@ check() {
 	# headers this chroot has. The refresh helper's own suite is in here, and it is
 	# the part worth testing.
 	cargo test --workspace --frozen
+	# The pipeline above, tested against a cargo that does not compile and a workload
+	# that does not paint. Run on every architecture, including the two that never do
+	# a PGO build: the script it exercises is the one those shards would have run, and
+	# finding out it was wrong on a native shard means three quarters of a build.
+	python3 "$srcdir/uflinux-software-pgo-driver.py"
 }
 
 package() {
@@ -167,8 +242,12 @@ data() {
 	# refresh helper reads it, and it treats it as optional.
 	amove usr/share/uflinux/software
 }
-# Placeholder, in the form `abuild -F checksum` writes. The distfile name carries
-# the commit, so abuild cannot reuse a cached archive from an older pin.
+# In the form `abuild -F checksum` writes, in the order of `source` above. The
+# distfile name carries the commit, so abuild cannot reuse a cached archive from
+# an older pin.
 sha512sums="
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  uflinux-software-0000000000000000000000000000000000000000.tar.gz
+3cc64daf9241c8e2cf01b67bc941b965a80b63c6a69901936acc87e8473338c010ab6e78f0aba145c881afe66d7699f26921802716894363739ce2336c9e9bd8  uflinux-software-137e665eafccc66ccc45207bd05e755e546b0883.tar.gz
+25aed233bff6482ff00b4db1dc2a1d54e20265514e082eb8f066e7f76264755295fb177a625c885991c227663cdd19cd8f89d07823c9a3a82b24e58d9adaae10  uflinux-software-pgo-build.sh
+6b80971a5abc01a1b51263d3066bd76d64590edb729f8650db3046688b2ae473e0dd69c56617ffd729c773d2e37c8981ebdcc3fe7b01bd07c12dbe40ea26d4e4  uflinux-software-pgo-train.sh
+a11bad6bbc3f98a4125303c3056f06f56317d15c425728a93780dcca30bc7a6e0cf1d590e75562e76af5c6215858c51e9d3d17b5c7d54b7d34493e20cfbab4db  uflinux-software-pgo-driver.py
 "

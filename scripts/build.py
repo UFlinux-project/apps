@@ -646,14 +646,15 @@ class Build:
             # BOLT executes instrumented binaries and requires a native worker.
             # Build its Alpine tool package locally before resolving the PGO
             # recipes' dependencies; it is not available in the Alpine
-            # repositories, and both hand-written recipes that use it - Files
-            # and Mission Center - install it.
+            # repositories, and every hand-written recipe that uses it - Files,
+            # Mission Center, the software centre - installs it.
             pgo = not emulated and self.arch in {"x86_64", "aarch64"}
             pgo_env = {
                 "UFLINUX_FILES_PGO": "1" if pgo else "0",
                 "MISSION_CENTER_PGO": "1" if pgo else "0",
+                "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
             }
-            if pgo and {"uflinux-files", "mission-center"} & set(self.args.selected()):
+            if pgo and {"uflinux-files", "mission-center", "uflinux-software"} & set(self.args.selected()):
                 directory = "cd /project/aports/build-tools/llvm22-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
