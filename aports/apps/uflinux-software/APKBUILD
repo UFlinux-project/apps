@@ -133,9 +133,14 @@ package() {
 		"$pkgdir/usr/share/polkit-1/rules.d/50-uflinux-software.rules"
 	install -Dm644 data/aliases.json \
 		"$pkgdir/usr/share/uflinux/software/aliases.json"
-	# User units: read by a session that runs a user manager. UFLinux's own OpenRC
-	# session does not, which the store says on its repository page rather than
-	# hiding.
+	# The login trigger for every session, not only one with a user manager: see
+	# the header of the file itself. In the main package rather than the data
+	# overlay, because what it runs is the binary in this package.
+	install -Dm644 data/org.uflinux.Software.Refresh.desktop \
+		"$pkgdir/etc/xdg/autostart/org.uflinux.Software.Refresh.desktop"
+	# User units. The timer is a nicety for a session that runs a user manager; the
+	# service is installed but not enabled, because the autostart entry above is the
+	# login trigger and a session with a manager honours that entry too.
 	install -Dm644 data/uflinux-software-refresh.service \
 		"$pkgdir/usr/lib/systemd/user/uflinux-software-refresh.service"
 	install -Dm644 data/uflinux-software-refresh.timer \
