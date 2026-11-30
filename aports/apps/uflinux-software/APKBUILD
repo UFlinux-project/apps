@@ -37,10 +37,14 @@ depends="uflinux-software-system=$pkgver-r$pkgrel uflinux-software-data=$pkgver-
 # not something this code calls.
 # flatpak-dev: ufstore-flatpak links libflatpak, which is how a flatpak
 # application's runtimes and extensions get resolved.
-# openssl-dev, musl-dev: the HTTP client is ureq with its native-tls feature, so
-# openssl-sys compiles and links against OpenSSL and the C library headers. Not
-# rustls: `ring` does not cover ppc64le or riscv64, and libcrypto3 is already in
-# the base image.
+# openssl-dev, musl-dev: the store's HTTP client asks OpenSSL for one thing that
+# a stock client cannot give it — SSL_OP_ENABLE_KTLS, over a socket BIO — so
+# openssl-sys compiles and links against OpenSSL and the C library headers, and
+# ureq carries no TLS feature of its own. Not rustls: `ring` does not cover
+# ppc64le or riscv64, and libcrypto3 is already in the base image. Nothing here
+# needs OpenSSL to be built with kTLS: Alpine's is (3.3.7 for 3.21, 3.5.9 for
+# 3.24, both `enable-ktls`), and where the kernel or the cipher declines, the
+# connection carries on with the crypto in user space at the cost of the offload.
 # pkgconf: how the -sys crates find all of the above.
 # Deliberately absent: polkit-dev and appstream-dev. Nothing links
 # libpolkit-gobject (the helper is authorized over the bus, and polkit is a
