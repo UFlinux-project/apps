@@ -1,0 +1,163 @@
+# Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
+# Written here rather than forked: upstream publishes no packaging, so the pin,
+# the source bundle and the release profile have to agree with what this
+# project's build does, and this file is where they are written down.
+#
+# The three programs are one package on purpose. The window shows what the
+# catalogue builder wrote and asks the helper to change anything; splitting them
+# would let a person install a store that shows nothing or one that cannot
+# install, and the two halves cannot notice. The data overlay is split, because
+# it is the one part that is corrected without rebuilding anything.
+pkgname=uflinux-software
+# The version in the workspace's Cargo.toml. Upstream has no releases, so a
+# commit is the only addressable pin and a new commit at the same version raises
+# pkgrel: a partial release carries the previous build over from the published
+# repository and apk has to prefer the new file.
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="UFLinux software centre"
+url="https://github.com/UFlinux-project/store"
+# The set in config/architectures.json; nothing here narrows it, and the store
+# itself builds for every architecture the project publishes.
+arch="x86_64 aarch64 ppc64le riscv64"
+license="GPL-3.0-only"
+# gsettings-desktop-schemas: the one GSettings schema the store reads is
+# org.gnome.desktop.interface, to follow the light or dark choice the desktop
+# already makes. adwaita-icon-theme is the fallback for an application whose own
+# icon has not been downloaded yet. The library dependencies (libgtk-4,
+# libadwaita-1, libflatpak) come from abuild's soname scan, not from this line.
+depends="uflinux-software-system=$pkgver-r$pkgrel uflinux-software-data=$pkgver-r$pkgrel
+	desktop-file-utils hicolor-icon-theme adwaita-icon-theme gsettings-desktop-schemas"
+# cargo and rust: the recipe runs cargo itself. There is no meson and no samurai
+# here, unlike mission-center: this workspace has no meson.build at all, so
+# meson would be a build dependency that nothing calls.
+# gtk4.0-dev, libadwaita-dev, glib-dev, gdk-pixbuf-dev: what the -sys crates
+# pkg-config for; without them the build dies in a dependency crate before cargo
+# reaches this workspace's own code. gdk-pixbuf-dev is a gtk4-sys requirement,
+# not something this code calls.
+# flatpak-dev: ufstore-flatpak links libflatpak, which is how a flatpak
+# application's runtimes and extensions get resolved.
+# openssl-dev, musl-dev: the HTTP client is ureq with its native-tls feature, so
+# openssl-sys compiles and links against OpenSSL and the C library headers. Not
+# rustls: `ring` does not cover ppc64le or riscv64, and libcrypto3 is already in
+# the base image.
+# pkgconf: how the -sys crates find all of the above.
+# Deliberately absent: polkit-dev and appstream-dev. Nothing links
+# libpolkit-gobject (the helper is authorized over the bus, and polkit is a
+# runtime dependency of the helper subpackage), and metainfo is parsed here
+# rather than through libappstream, so libappstream would be a library and a
+# versioned catalogue this project does not publish.
+makedepends="cargo rust pkgconf gtk4.0-dev libadwaita-dev glib-dev gdk-pixbuf-dev
+	flatpak-dev openssl-dev musl-dev"
+subpackages="$pkgname-dbg $pkgname-doc $pkgname-system:system $pkgname-data:data"
+# cargo fetch has to reach crates.io: the workspace commits Cargo.lock but not a
+# vendor directory, which is the same choice the file manager's recipe makes.
+options="net"
+# Upstream has no tags, so a commit is the pin. Replace this with the head of the
+# default branch, and its archive's hash below, when the recipe is first built;
+# scripts/update-files.py is the model for the script that will do it daily.
+_commit="0000000000000000000000000000000000000000"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+builddir="$srcdir/$pkgname-$_commit"
+export CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+# The workspace's [profile.release] asks for these, and abuild exports an
+# opt-level and a codegen-unit count of its own for emulated builds. Assign only
+# when unset, so the environment from scripts/build.py wins and the profile here
+# cannot be quietly widened.
+: "${CARGO_PROFILE_RELEASE_OPT_LEVEL:=s}"
+: "${CARGO_PROFILE_RELEASE_LTO:=fat}"
+: "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:=8}"
+: "${CARGO_PROFILE_RELEASE_PANIC:=abort}"
+export CARGO_PROFILE_RELEASE_OPT_LEVEL
+export CARGO_PROFILE_RELEASE_LTO
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+export CARGO_PROFILE_RELEASE_PANIC
+
+prepare() {
+	default_prepare
+	cargo fetch --locked --target="$CTARGET"
+	# A source bundle normalizes timestamps, so a cached target directory can hand
+	# back a binary from an older pin. Clean this workspace's own crates in both
+	# profiles and leave the dependencies, which is what keeps a rebuild cheap.
+	cargo clean -p ufstore-core -p ufstore-http -p ufstore-apk -p ufstore-catalog \
+		-p ufstore-search -p ufstore-index -p ufstore-flatpak -p uflinux-software \
+		-p uflinux-software-refresh -p uflinux-software-system
+	cargo clean --release -p ufstore-core -p ufstore-http -p ufstore-apk \
+		-p ufstore-catalog -p ufstore-search -p ufstore-index -p ufstore-flatpak \
+		-p uflinux-software -p uflinux-software-refresh -p uflinux-software-system
+}
+
+build() {
+	# abuild turns Rust debuginfo on when a -dbg subpackage exists, and the
+	# workspace profile strips it itself.
+	unset CARGO_PROFILE_RELEASE_DEBUG
+	# No cargo-auditable: nothing reads the SBOM yet, and the flag would only make
+	# this recipe depend on a tool.
+	RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/uflinux-software" \
+		cargo build --workspace --release --frozen
+}
+
+check() {
+	# Every test in this workspace runs without a display: the default members are
+	# the GLib-free crates, and --workspace adds the two GLib binaries, whose
+	# headers this chroot has. The refresh helper's own suite is in here, and it is
+	# the part worth testing.
+	cargo test --workspace --frozen
+}
+
+package() {
+	local target="${CARGO_TARGET_DIR:-target}/release"
+	install -Dm755 "$target/uflinux-software" "$pkgdir/usr/bin/uflinux-software"
+	install -Dm755 "$target/uflinux-software-refresh" "$pkgdir/usr/libexec/uflinux-software-refresh"
+	install -Dm755 "$target/uflinux-software-system" "$pkgdir/usr/libexec/uflinux-software-system"
+	install -Dm644 data/org.uflinux.Software.desktop \
+		"$pkgdir/usr/share/applications/org.uflinux.Software.desktop"
+	install -Dm644 data/icons/org.uflinux.Software.svg \
+		"$pkgdir/usr/share/icons/hicolor/scalable/apps/org.uflinux.Software.svg"
+	install -Dm644 data/org.uflinux.Software.metainfo.xml \
+		"$pkgdir/usr/share/metainfo/org.uflinux.Software.metainfo.xml"
+	# Installed under the bus name, because that is the filename dbus-daemon
+	# looks up; see the header of data/org.uflinux.Software.service.
+	install -Dm644 data/org.uflinux.Software.service \
+		"$pkgdir/usr/share/dbus-1/system-services/org.uflinux.Software.System1.service"
+	install -Dm644 data/org.uflinux.Software.System1.conf \
+		"$pkgdir/usr/share/dbus-1/system.d/org.uflinux.Software.System1.conf"
+	install -Dm644 data/org.uflinux.software.policy \
+		"$pkgdir/usr/share/polkit-1/actions/org.uflinux.software.policy"
+	install -Dm644 data/50-uflinux-software.rules \
+		"$pkgdir/usr/share/polkit-1/rules.d/50-uflinux-software.rules"
+	install -Dm644 data/aliases.json \
+		"$pkgdir/usr/share/uflinux/software/aliases.json"
+	# User units: read by a session that runs a user manager. UFLinux's own OpenRC
+	# session does not, which the store says on its repository page rather than
+	# hiding.
+	install -Dm644 data/uflinux-software-refresh.service \
+		"$pkgdir/usr/lib/systemd/user/uflinux-software-refresh.service"
+	install -Dm644 data/uflinux-software-refresh.timer \
+		"$pkgdir/usr/lib/systemd/user/uflinux-software-refresh.timer"
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
+system() {
+	pkgdesc="Privileged helper for UFLinux Software"
+	# apk is what actually installs a package and polkit-elogind is what makes the
+	# four actions answerable on a seat. libflatpak comes from the soname scan.
+	# Split from the window so a session that only browses has no root-capable
+	# binary in its file list.
+	depends="apk-tools polkit-elogind"
+	amove usr/libexec/uflinux-software-system usr/share/polkit-1 \
+		usr/share/dbus-1/system-services usr/share/dbus-1/system.d
+}
+data() {
+	pkgdesc="Package-to-component overlay for UFLinux Software"
+	# One JSON file. It is its own package so that a mapping found to be wrong is
+	# fixed by an update rather than by a rebuild of three binaries; only the
+	# refresh helper reads it, and it treats it as optional.
+	amove usr/share/uflinux/software
+}
+# Placeholder, in the form `abuild -F checksum` writes. The distfile name carries
+# the commit, so abuild cannot reuse a cached archive from an older pin.
+sha512sums="
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  uflinux-software-0000000000000000000000000000000000000000.tar.gz
+"

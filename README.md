@@ -48,6 +48,8 @@ Re-signing it here would break the signature it arrives with - see
 | `uflinux-files` | [UFLinux Files](https://github.com/UFlinux-project/uflinux-files) | Rust, GTK4 file manager; pinned to the head of upstream's default branch, since upstream has no releases |
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
 | `uflinux-hardinfo2` | [uflinux-hardinfo2-gtk4](https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4) | C, GTK4 fork of hardinfo2; pinned to the head of upstream's default branch, since upstream has no releases. Built with clang and full LTO at `-Os` |
+| `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
+
 | `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox](https://www.mozilla.org/firefox/) | Not built here: republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. `x86_64` and `aarch64` only |
 
 Craft Anything and ArtCraft Studio are deliberately not packaged here.
@@ -184,6 +186,11 @@ it. If anything did, the workflow commits the new lockfile, its regenerated
 recipes and the re-pinned recipes to `main`, tags the commit, and starts a release
 of it - so an upstream release becomes a package here without anyone noticing it
 first.
+
+`uflinux-software` is the one recipe pinned to a branch head with no script to
+follow it yet, so its `_commit` and its hash are updated by hand until
+`scripts/update-software.py` exists. Until then a daily run leaves it at the commit
+the recipe names, which costs an out of date store rather than a broken build.
 
 Tags encode the date as `v<year>.<month>.<number-in-month>`. This matches the
 build workflow's required `v<major>.<minor>.<patch>` format. Pushing such a tag

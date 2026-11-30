@@ -42,7 +42,7 @@ CONFIG = json.loads((PROJECT / "config/repository.json").read_text())
 ARCHES = json.loads((PROJECT / "config/architectures.json").read_text())
 APPS = json.loads((PROJECT / "config/apps.lock.json").read_text())["apps"]
 BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
-PACKAGES = sorted([*APPS, "mission-center", "uflinux-files", "uflinux-hardinfo2"])
+PACKAGES = sorted([*APPS, "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"])
 # Every origin a published APK may carry. Most are recipes this repository builds,
 # but the web browser arrives prebuilt from its own repository (see
 # scripts/webbrowser-release.py) and its .PKGINFO names that repository as its
