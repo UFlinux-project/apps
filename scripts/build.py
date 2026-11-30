@@ -46,12 +46,18 @@ PACKAGES = sorted([*APPS, "mission-center", "uflinux-files", "uflinux-hardinfo2"
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
 
-# Concurrent rustc processes for a native aarch64 build. See the comment in
-# stage_packages(); an explicit CARGO_BUILD_JOBS in the environment wins.
-ARM64_BUILD_JOBS = "2"
+# Concurrent rustc processes for a native build. See the comment in
+# stage_packages(); an explicit CARGO_BUILD_JOBS in the environment wins. Both
+# hosted runners offer the same four vCPUs, and the peak that matters is the one
+# the link phase reaches, not the one the compile phase is allowed to reach.
+NATIVE_BUILD_JOBS = "2"
 
-# Codegen units for a native aarch64 build, which keeps LTO enabled.
-ARM64_CODEGEN_UNITS = "16"
+# Codegen units for a native build, which keeps LTO enabled, in its thin form.
+NATIVE_CODEGEN_UNITS = "16"
+
+# Concurrent rustc processes for a qemu-user build, where the ceiling is wall
+# clock rather than memory. See the comment in stage_packages().
+EMULATED_BUILD_JOBS = "4"
 
 EMULATED_CODEGEN_UNITS = "64"
 
@@ -560,57 +566,66 @@ class Build:
             self.chroot("chown", "-R", "builder:builder", "/cache/cargo", "/cache/target", "/cache/distfiles")
             self.chroot("install", "-d", "-o", "builder", "-g", "builder", "/home/builder/packages", "/home/builder/.abuild")
             jobs = os.environ.get("CARGO_BUILD_JOBS", "")
-            # The Craft profiles ask for LTO with a single codegen unit, so the
-            # last link of the biggest binary can hold the whole program in one
-            # compiler process. Native and emulated shards need different
-            # profile overrides because they have different bottlenecks.
+            # The Craft profiles ask for fat LTO with a single codegen unit, so
+            # the last link of the biggest binary holds the whole program in one
+            # compiler process. Native and emulated shards need different profile
+            # overrides because they fail in different directions: one runs out
+            # of memory, the other runs out of time.
             #
             #   exit 143 with "the runner has received a shutdown signal" - the
             #   VM ran out of RAM and swap and stopped responding before the
-            #   kernel could log an OOM. This is a native-shard failure, seen on
-            #   aarch64.
+            #   kernel could log an OOM. This is a native-shard failure. The last
+            #   full run lost lightcraft this way on both native
+            #   architectures, minutes after the last `Compiling` line, which is
+            #   the final link; aarch64 had already lost vectorcraft there. The
+            #   ARM runner ships 9 GiB of swap and still was not enough, so the
+            #   peak is above what paging can absorb, and paging is what the
+            #   step's own wall clock would have paid for.
             #
             #   exit 137 at exactly the step's `timeout` plus its --kill-after,
             #   with gigabytes still free. That SIGKILL is the timeout, not the
             #   OOM killer, so 137 on its own says nothing about memory. This is
-            #   an emulated-shard failure, seen on ppc64le.
+            #   an emulated-shard failure, seen on ppc64le and riscv64.
             #
             # Splitting the link is the one change that helps against both, and
             # it is the one thing `jobs` cannot do: the job count bounds the
-            # compile phase, but a single codegen unit leaves the link as one
-            # process no matter how many cores are idle.
+            # compile phase, but fat LTO merges every codegen unit back into one
+            # module and links it as one process no matter how many cores are
+            # idle or how many units the compile phase was cut into. That is why
+            # the aarch64 override this replaces, which split units but kept fat
+            # LTO, did not save lightcraft: thin LTO is the part that actually
+            # keeps the link in pieces, so it is now the answer for both native
+            # architectures, not just the one that had already shown the
+            # failure.
             #
-            # Cold qemu-user builds also time out during compilation: every
-            # instruction the compiler emits is later interpreted again by
-            # qemu, so the cost of optimization is paid twice. Allow two
-            # compiler jobs on the hosted runner and reduce LLVM work further
-            # by dropping to opt-level s without cross-crate LTO, and by
-            # splitting codegen more finely than a native build needs. Run
-            # v2026.11.19 lost seven emulated shards to the 360 minute ceiling
-            # with opt-level 2 and 16 units.
+            # Cold qemu-user builds instead time out during compilation: every
+            # instruction the compiler emits is later interpreted again by qemu,
+            # so the cost of optimization is paid twice, and a hosted job cannot
+            # be given more than six hours of it. Drop cross-crate LTO, drop to
+            # opt-level s, and split codegen more finely than a native build
+            # needs. Two releases ago seven emulated shards went to the ceiling
+            # with opt-level 2 and 16 units, and the last run lost five more with
+            # this profile, because two compiler jobs on a four core runner
+            # leaves half the machine idle while every one of those instructions
+            # is being interpreted. Emulated shards therefore ask for every core
+            # the runner has: their link is already split and unoptimized, so the
+            # memory the extra processes need is the cheap part, and the workflow
+            # adds a swapfile to absorb what is left.
             emulated = self.arch != platform.machine()
             cargo = {}
             if emulated:
                 cargo.update(
-                    CARGO_BUILD_JOBS="2",
+                    CARGO_BUILD_JOBS=EMULATED_BUILD_JOBS,
                     CARGO_PROFILE_RELEASE_LTO="false",
                     CARGO_PROFILE_RELEASE_OPT_LEVEL="s",
                     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=EMULATED_CODEGEN_UNITS,
                 )
-            # aarch64 is native, so it keeps LTO enabled and pays for
-            # that in memory. The ARM runner is the same 4 vCPU / 16 GB machine
-            # as the x86_64 one, but lightcraft and vectorcraft have now lost
-            # the runner at the same point in the build, repeatedly, from a
-            # cold cache on a fresh VM each time, always during that
-            # final link. The workflow adds a swapfile for this architecture,
-            # which absorbs the peak; the two overrides here lower it. Splitting
-            # the link lets several thin-LTO backends finish and link parts at
-            # once instead of holding the whole program in one linker, and
-            # capping the job count bounds the compile phase that feeds it.
-            if self.arch == "aarch64":
-                cargo.setdefault("CARGO_BUILD_JOBS", ARM64_BUILD_JOBS)
-                cargo.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
-                                 ARM64_CODEGEN_UNITS)
+            else:
+                cargo.update(
+                    CARGO_BUILD_JOBS=NATIVE_BUILD_JOBS,
+                    CARGO_PROFILE_RELEASE_LTO="thin",
+                    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=NATIVE_CODEGEN_UNITS,
+                )
             if jobs:
                 cargo["CARGO_BUILD_JOBS"] = jobs
             # abuild's default.conf sets these same variables unconditionally.

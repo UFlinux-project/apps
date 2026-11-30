@@ -167,11 +167,13 @@ jobs:
       max-parallel: 12
       matrix: ${{ fromJSON(needs.checks.outputs.packages) }}
     runs-on: ${{ matrix.runner }}
-    # Emulated shards pay for every instruction twice, once when the compiler
-    # emits it and again when qemu interprets it, so they need a longer ceiling
-    # than a native build even with the reduced profile build.py applies. Run
-    # v2026.11.19 lost seven of them at the old flat 360 minutes.
-    timeout-minutes: ${{ matrix.emulated == 'true' && 480 || 360 }}
+    # Six hours, which is not a choice: GitHub stops a job on a hosted runner at
+    # 360 minutes whatever a workflow asks for, and the last full run proved it by
+    # losing five emulated shards at exactly six hours after this line was
+    # widened to 480. The ceiling is therefore a fact the build has to fit under
+    # rather than a number to raise, which is what scripts/build.py's emulated
+    # profile is for.
+    timeout-minutes: 360
     env:
       SOURCE_DATE_EPOCH: ${{ needs.checks.outputs.epoch }}
       # abuild signs every APK it produces, and `apk index` refuses to describe a
@@ -199,14 +201,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y qemu-user-binfmt binfmt-support
-      # The ARM runner is the same 4 vCPU / 16 GB / 14 GB SSD machine as the
-      # x86_64 one, but a few of the bigger Rust builds lose it near the end of
-      # the compile: the log stops after the last `Compiling` line with "The
-      # runner has received a shutdown signal" and exit code 143, reproducibly,
-      # from a cold cache on a fresh VM. GitHub documents that signature - a
-      # workload that runs out of RAM and swap takes the VM down before the
-      # kernel can write an OOM record, so the job cannot tell memory pressure
-      # apart from any other way to lose a runner.
+      # Every shard runs on a 4 vCPU / 16 GB / 14 GB machine, whichever
+      # architecture it is compiling for and whichever runner it got, and a few
+      # of the bigger Rust builds lose it near the end of the compile: the log
+      # stops after the last `Compiling` line with "The runner has received a
+      # shutdown signal" and exit code 143, reproducibly, from a cold cache on a
+      # fresh VM. GitHub documents that signature - a workload that runs out of
+      # RAM and swap takes the VM down before the kernel can write an OOM
+      # record, so the job cannot tell memory pressure apart from any other way
+      # to lose a runner. The last full run showed it on lightcraft on both
+      # native architectures, so this was never the ARM runner being the weaker
+      # machine: it is the same peak everywhere, and the x86_64 image ships less
+      # swap than the ARM one. An emulated shard wants the file too, for the
+      # opposite reason: its profile spends the extra cores, which is four
+      # compilers rather than two.
       #
       # So give the build somewhere to go when it runs out of memory - but not
       # by taking the space the build itself needs. Swap is disk, and the only
@@ -218,8 +226,7 @@ jobs:
       # with nothing to spare it changes nothing, which is the state the job was
       # in before. Whether the image ships swap is not documented either way, so
       # that is looked up too rather than assumed.
-      - name: Add swap for the ARM runner
-        if: matrix.runner == 'ubuntu-26.04-arm'
+      - name: Add swap for the build
         run: |
           set -eu
           # Whole GiB of swap already present. A few hundred megabytes would not
