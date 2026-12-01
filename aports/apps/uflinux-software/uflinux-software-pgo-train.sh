@@ -39,7 +39,11 @@ export XDG_RUNTIME_DIR="$scratch/runtime"
 export XDG_CONFIG_HOME="$scratch/config"
 export XDG_DATA_HOME="$scratch/data"
 export XDG_CACHE_HOME="$scratch/cache"
-export XDG_DATA_DIRS="$scratch/data"
+# The scratch tree first and the system's second, not instead of it: the store's colour scheme
+# goes through `adw::StyleManager`, which reads `org.gnome.desktop.interface` out of GSettings,
+# and a data dir that hides /usr/share leaves that lookup with no schema source at all. The run
+# then profiles a store that never read a setting and says so with two GLib criticals on the way.
+export XDG_DATA_DIRS="$scratch/data:/usr/share"
 export UFLINUX_SOFTWARE_CACHE_DIR="$scratch/cache/uflinux-software"
 # The private session bus stands in for the system bus. The helper is not installed and cannot be
 # activated by a user build, so the store's first D-Bus call fails, which is the path a machine
@@ -85,6 +89,18 @@ train_gui() {
 		exit 1
 	}
 
+	# The window rebuilds the catalogue by spawning the helper, and in a package build the helper
+	# is not installed: the environment names the one this stage built, so Refresh profiles a
+	# real refresh rather than the sentence for a missing one. The wrapper exists so that this
+	# run can tell when that child has finished, which is the difference between measuring a
+	# refresh and measuring the start of one.
+	helper=$scratch/refresh-helper
+	refreshed=$scratch/refreshed
+	printf '#!/bin/sh\n"%s" "$@"\nstatus=$?\n: >"%s"\nexit $status\n' \
+		"$seeder" "$refreshed" >"$helper"
+	chmod 755 "$helper"
+	export UFLINUX_SOFTWARE_REFRESH_HELPER="$helper"
+
 	labwc -C "$XDG_CONFIG_HOME" >"$scratch/compositor.log" 2>&1 &
 	compositor=$!
 	waited=0
@@ -97,15 +113,35 @@ train_gui() {
 		sleep 0.1
 	done
 
-	path=/org/uflinux/Software/window/1
+	app_path=/org/uflinux/Software
+	path=$app_path/window/1
+	# A call names the object path whose action group it means: the window's own for the things a
+	# person does inside it, the application's for the things the application owns, of which
+	# quitting is one. The timeout is not the 25s gdbus asks for by default: an instrumented store
+	# with a full catalogue answers a click on "show all packages" about eleven seconds after
+	# receiving it, because that is what it takes this shape of the binary to lay out 28,000 rows.
+	# It is slow rather than stuck - the same call is answered, and the run goes on to end cleanly
+	# - so a call that has not been answered yet is not a call that failed, and the shorter timeout
+	# would stop a build over a wait the finished binary does not need.
 	call() {
-		method=$1
-		shift
-		gdbus call --session --dest org.uflinux.Software --object-path "$path" \
+		group=$1
+		method=$2
+		shift 2
+		gdbus call --session --timeout 300 --dest org.uflinux.Software --object-path "$group" \
 			--method "org.gtk.Actions.$method" "$@" >/dev/null
 	}
+	actions_at() {
+		gdbus call --session --timeout 60 --dest org.uflinux.Software --object-path "$1" \
+			--method org.gtk.Actions.List 2>&1
+	}
 	activate() {
-		call Activate "$1" "${2:-[]}" '{}'
+		# Say which activation went unanswered: every one of these is a `set -e` exit with no
+		# sentence in the build log otherwise.
+		if ! call "$1" Activate "$2" "${3:-[]}" '{}'; then
+			echo "training: $binary did not answer an activation of '$2' at $1 ($shape)" >&2
+			cat "$scratch/store.log" >&2
+			exit 1
+		fi
 	}
 
 	# Three launch shapes, because a person arrives in three ways and the store answers each with
@@ -119,22 +155,25 @@ train_gui() {
 			shown) set -- --show org.gnome.Calculator ;;
 			link) set -- "appstream://org.example.NotInAnyCatalogue" ;;
 		esac
-		timeout 60 "$binary" "$@" >"$scratch/store.log" 2>&1 &
+		# The bound on the run is the refresh's own 300s plus the seconds the rest of the session
+		# takes: the timeout has to be the looser of the two, so that the run is what reports a
+		# refresh that never finished, with the store's log next to it.
+		timeout 420 "$binary" "$@" >"$scratch/store.log" 2>&1 &
 		app=$!
-		waited=0
-		until actions=$(gdbus call --session --dest org.uflinux.Software --object-path "$path" \
-			--method org.gtk.Actions.List 2>/dev/null); do
-			waited=$((waited + 1))
-			if [ "$waited" -ge 100 ] || ! kill -0 "$app" 2>/dev/null; then
+		# A minute of wall clock, not of tries: the call that answers this question is itself a
+		# round trip to a store that may still be reading the catalogue it is about to show.
+		started=$(date +%s)
+		until actions=$(actions_at "$path"); do
+			now=$(date +%s)
+			if [ $((now - started)) -ge 60 ] || ! kill -0 "$app" 2>/dev/null; then
 				echo "training: could not reach $path on the session bus ($shape): $binary" >&2
-				app=
 				cat "$scratch/store.log" >&2
 				exit 1
 			fi
-			sleep 0.1
+			sleep 0.5
 		done
-		# Not politeness: an action the window does not export is answered by nothing at all, so
-		# a renamed action would train a profile of the process starting up and exiting.
+		# Not politeness: an action that is not exported is answered by nothing at all, not by an
+		# error, so a renamed action would train a profile of the process starting up and exiting.
 		for action in search refresh show-all focus-search; do
 			case "$actions" in
 				*"'$action'"*) ;;
@@ -150,21 +189,68 @@ train_gui() {
 		# three answers the list has to be able to make, through the debounce that turns keystrokes
 		# into one query and the generation counter that drops a late answer.
 		for query in fire zzzz-nothing ""; do
-			activate search "[<'$query'>]"
+			activate "$path" search "[<'$query'>]"
 			sleep 1
 		done
-		activate show-all
+		activate "$path" show-all
 		sleep 1
-		# The refresh is the workload that has a D-Bus round trip in it, and it is the one the
-		# autostart entry runs on every login.
-		activate refresh
-		sleep 2
-		activate focus-search
+		activate "$path" focus-search
 		sleep 1
 
+		# The refresh is the workload with a child process in it, and it is the one the autostart
+		# entry runs on every login. The window answers by spawning the helper on a job thread and
+		# refuses a second one while anything else is running - the page loaded at startup may
+		# still be in flight here, which is why the request is repeated once, ten seconds in. The
+		# run then waits for the wrapper's word rather than sleeping past it: quitting over the
+		# child's head loses the profile of the heaviest thing a session does, and a mirror is
+		# allowed to take a minute. The bound is the 300s the seeding refresh gets.
+		rm -f "$refreshed"
+		activate "$path" refresh
+		waited=0
+		while [ ! -e "$refreshed" ]; do
+			waited=$((waited + 1))
+			if [ "$waited" -ge 600 ] || ! kill -0 "$app" 2>/dev/null; then
+				echo "training: the refresh the window started never reported back ($shape)" >&2
+				cat "$scratch/store.log" >&2
+				exit 1
+			fi
+			if [ "$waited" -eq 20 ]; then
+				activate "$path" refresh
+			fi
+			sleep 0.5
+		done
+
 		# A normal exit, because the LLVM and BOLT atexit hooks are what flush the profile: a
-		# killed process leaves a build that compiled three times and measured nothing.
-		gapplication quit org.uflinux.Software
+		# killed process leaves a build that compiled three times and measured nothing. There is no
+		# signal to send for that, since neither GLib nor GTK installs a handler and a signalled
+		# store dies where it stands. Quitting is the exit a person uses, and GLib exports the
+		# application's own actions at the application's object path, which is how something
+		# outside the window asks for it.
+		if ! app_actions=$(actions_at "$app_path"); then
+			echo "training: $binary would not list its actions at $app_path ($shape): $app_actions" >&2
+			cat "$scratch/store.log" >&2
+			exit 1
+		fi
+		case "$app_actions" in
+			*"'quit'"*) ;;
+			*)
+				echo "training: $binary exports no 'quit' action at $app_path: $app_actions" >&2
+				cat "$scratch/store.log" >&2
+				exit 1
+				;;
+		esac
+		activate "$app_path" quit
+		waited=0
+		while kill -0 "$app" 2>/dev/null; do
+			waited=$((waited + 1))
+			if [ "$waited" -ge 120 ]; then
+				echo "training: still running a minute after quit ($shape)" >&2
+				cat "$scratch/store.log" >&2
+				kill "$app" 2>/dev/null
+				break
+			fi
+			sleep 0.5
+		done
 		if ! wait "$app"; then
 			echo "training: the store did not exit cleanly ($shape)" >&2
 			app=

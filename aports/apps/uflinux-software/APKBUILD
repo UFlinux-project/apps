@@ -14,7 +14,7 @@ pkgname=uflinux-software
 # pkgrel: a partial release carries the previous build over from the published
 # repository and apk has to prefer the new file.
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="UFLinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -89,7 +89,7 @@ esac
 # version raises pkgrel. Both are rewritten by hand for now: `abuild -F checksum`
 # prints the archive's hash, and scripts/update-files.py is what a pinner script
 # for this recipe would look like.
-_commit="c113d2a49376f5041af99fffdb078c50979c12e3"
+_commit="7141ee9c5e771f93e3b40b68cf79086d7f7b9cd1"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
@@ -246,8 +246,8 @@ data() {
 # distfile name carries the commit, so abuild cannot reuse a cached archive from
 # an older pin.
 sha512sums="
-f6e671a75daf9eccb1b2a39dea6f0064940492c12949d7ce506b520ed243d62d0fa9f1ba15c6726cc335794a473143ceb99d046e1c441b10bb0d74204a6e44a9  uflinux-software-c113d2a49376f5041af99fffdb078c50979c12e3.tar.gz
-25aed233bff6482ff00b4db1dc2a1d54e20265514e082eb8f066e7f76264755295fb177a625c885991c227663cdd19cd8f89d07823c9a3a82b24e58d9adaae10  uflinux-software-pgo-build.sh
-6b80971a5abc01a1b51263d3066bd76d64590edb729f8650db3046688b2ae473e0dd69c56617ffd729c773d2e37c8981ebdcc3fe7b01bd07c12dbe40ea26d4e4  uflinux-software-pgo-train.sh
-a11bad6bbc3f98a4125303c3056f06f56317d15c425728a93780dcca30bc7a6e0cf1d590e75562e76af5c6215858c51e9d3d17b5c7d54b7d34493e20cfbab4db  uflinux-software-pgo-driver.py
+c86781850a765641b173b419b829bcea3ff8d91ab75d3aab5417e95f8d8ba67b53702e18e54853bcebc482b50e0140396391c26159cf95e593e0276fb2ac3f55  uflinux-software-7141ee9c5e771f93e3b40b68cf79086d7f7b9cd1.tar.gz
+7ffbfa2ec269222049b6434e677f61ad63e9f4ee99dcf58096b0542490d4cc30c13160374d57cfa6b529821b26f4ae1380567173f2992aa141f037c5e350fb18  uflinux-software-pgo-build.sh
+e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1be7298ad2dc94fc270e50c4fddc6dcf8b190a742b15b9d15  uflinux-software-pgo-train.sh
+318921bf46843bb1a2f740265268bd5dc1a9ff8d359a053b9f669968ceef158b302cdcf8a8214350388a81b1a3b0fc0a09e0fedc21855cb04f21bf6d7310e2ac  uflinux-software-pgo-driver.py
 "

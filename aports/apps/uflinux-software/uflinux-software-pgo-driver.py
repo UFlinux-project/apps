@@ -25,7 +25,7 @@ BINARIES = ['uflinux-software-refresh', 'uflinux-software']
 # python3 is deliberately absent: the mocks are python, and they resolve their interpreter from
 # PATH, so mocking it would mean a tool that runs itself and does nothing.
 TOOLS = ['cargo', 'cargo-pgo', 'llvm-bolt', 'merge-fdata', 'labwc', 'dbus-run-session',
-         'gdbus', 'gapplication', 'timeout', 'rustc', 'id']
+         'gdbus', 'timeout', 'rustc', 'id']
 
 # One file, installed under each tool's name, answering only what the build script asks it.
 MOCK = '''#!/usr/bin/env python3

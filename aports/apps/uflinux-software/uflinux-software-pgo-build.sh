@@ -38,7 +38,7 @@ if [ "$(id -u)" -eq 0 ]; then
 	echo "PGO+BOLT training must run as an ordinary user: the store writes its cache in \$HOME" >&2
 	exit 2
 fi
-for tool in cargo cargo-pgo llvm-bolt merge-fdata labwc dbus-run-session gdbus gapplication \
+for tool in cargo cargo-pgo llvm-bolt merge-fdata labwc dbus-run-session gdbus \
 	timeout python3 rustc id; do
 	command -v "$tool" >/dev/null 2>&1 || {
 		echo "PGO+BOLT requires $tool on PATH" >&2
