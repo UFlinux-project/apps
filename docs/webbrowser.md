@@ -50,6 +50,15 @@ version, architecture and origin the record says, and writes it into
 `out/packages/<arch>/` as `<name>-<version>.apk`. From there `build.py --stage
 index` indexes it beside the packages this workflow built.
 
+`gate` runs between the two, at publish time rather than when `checks` ran hours
+earlier, and asks the *deployed* site how old it is
+(`scripts/publish-gate.py`). Publishing replaces the whole repository, so the last
+run to finish wins, and a release whose slowest shard is an emulated architecture
+can arrive after a later release has already published. The browser is the package
+where that shows: the index would move back to the Firefox the older release
+pinned, which looks exactly like a fix that never happened. The gate then skips the
+publication instead.
+
 A `v*` release tag publishes for real. A draft does not: GitHub answers an
 anonymous GET of a draft's asset with 404, and a recipe cannot verify a download
 it cannot make. That is why `check` refuses a draft rather than warning about it.

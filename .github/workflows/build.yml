@@ -319,6 +319,38 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  gate:
+    # The last run to finish wins a Pages deployment, which is not always the
+    # newest release: a release whose slowest shard is a ppc64le or riscv64
+    # package can take the best part of a day, and by the time it reaches
+    # publish an evening release may have published. The gate is a separate job
+    # so that the question is asked at publish time rather than when `checks`
+    # ran hours earlier, and it runs on nothing but a two-second HTTP HEAD of
+    # the deployed index. See scripts/publish-gate.py.
+    name: check that this release is still the newest
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.full == 'true' }}
+    needs: [checks, compile]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: write
+    outputs:
+      current: ${{ steps.gate.outputs.current }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        id: pages
+      - id: gate
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          EPOCH: ${{ needs.checks.outputs.epoch }}
+          RELEASE: ${{ needs.checks.outputs.release }}
+        run: python3 scripts/publish-gate.py --base-url "$BASE_URL"
+          --epoch "$EPOCH" --release "$RELEASE"
+
   publish:
     # Gate on ci-matrix.py's own decision rather than a copy of it: publishing
     # replaces the whole repository, so it may only happen from a run that built
@@ -334,8 +366,14 @@ jobs:
     # package whose shard failed keeps the version already published. A run
     # where a package is neither built nor published fails in build.py instead
     # of quietly shrinking the repository.
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.full == 'true' }}
-    needs: [checks, compile]
+    #
+    # `gate` is the third condition: a run that built an older commit than the one
+    # already deployed publishes an older repository, and being skipped is the
+    # right outcome for it - the newer release is on the site, which is the point.
+    if: ${{ !cancelled() && needs.checks.result == 'success' &&
+      needs.checks.outputs.full == 'true' &&
+      needs.gate.outputs.current == 'true' }}
+    needs: [checks, compile, gate]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:

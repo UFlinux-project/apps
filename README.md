@@ -79,6 +79,7 @@ scripts/build.sh                 thin wrapper so `sh scripts/build.sh` works
 scripts/ci-matrix.py             the GitHub Actions matrix, from the config files
 scripts/check-distfiles.py       verify a recipe's shipped files against its sha512sums
 scripts/webbrowser-release.py    record / verify / download the republished browser APKs
+scripts/publish-gate.py          refuse to publish a repository older than the deployed one
 scripts/gen-app-recipes.py       renders the Craft APKBUILDs from the lockfile
 scripts/update-checksums.py      bumps the lockfile to the newest upstream release
 scripts/update-files.py          re-pins uflinux-files to upstream's default branch
