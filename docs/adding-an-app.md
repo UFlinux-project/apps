@@ -65,6 +65,20 @@ archive, and rewrites `_commit`, `pkgver`, `pkgrel` and `sha512sums`. The versio
 comes from `set(HARDINFO2_VERSION ...)` in the tarball's `CMakeLists.txt`, which is
 what upstream writes into the binary and its own metainfo.
 
+`uflinux-software` is bumped by `scripts/update-software.py`, that same shape
+again for the same reason: the store's repository has no releases, so the script
+resolves the head of its default branch, re-hashes that commit's archive, and
+rewrites `_commit`, `pkgver`, `pkgrel` and `sha512sums`. The version comes from
+`[workspace.package] version` in the tarball's root `Cargo.toml`, and a new commit
+usually leaves it alone, so a bump is normally `pkgrel` going up by one. Two
+details are specific to this recipe. The repository is `store` rather than
+`uflinux-software`, so the script checks that the archive unpacks to
+`store-<commit>`, which is what the recipe's `builddir` claims, and fails here
+rather than leaving abuild to find no source directory. And it identifies the
+archive's `sha512sums` line by the commit in the distfile's name rather than by the
+`uflinux-software-` prefix, because the three PGO files the recipe ships share that
+prefix and their hashes are this repository's to change, not upstream's.
+
 `mission-center` is bumped by `scripts/update-mission-center.py`, also in the
 daily run and with the same `--check` convention. Upstream does have releases, so
 that script resolves GitLab's `releases/permalink/latest`, rejects a prerelease or
