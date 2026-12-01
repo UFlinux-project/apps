@@ -14,7 +14,7 @@ pkgname=uflinux-software
 # pkgrel: a partial release carries the previous build over from the published
 # repository and apk has to prefer the new file.
 pkgver=0.1.0
-pkgrel=0
+pkgrel=1
 pkgdesc="UFLinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -89,7 +89,7 @@ esac
 # version raises pkgrel. Both are rewritten by hand for now: `abuild -F checksum`
 # prints the archive's hash, and scripts/update-files.py is what a pinner script
 # for this recipe would look like.
-_commit="137e665eafccc66ccc45207bd05e755e546b0883"
+_commit="c113d2a49376f5041af99fffdb078c50979c12e3"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
@@ -246,7 +246,7 @@ data() {
 # distfile name carries the commit, so abuild cannot reuse a cached archive from
 # an older pin.
 sha512sums="
-3cc64daf9241c8e2cf01b67bc941b965a80b63c6a69901936acc87e8473338c010ab6e78f0aba145c881afe66d7699f26921802716894363739ce2336c9e9bd8  uflinux-software-137e665eafccc66ccc45207bd05e755e546b0883.tar.gz
+f6e671a75daf9eccb1b2a39dea6f0064940492c12949d7ce506b520ed243d62d0fa9f1ba15c6726cc335794a473143ceb99d046e1c441b10bb0d74204a6e44a9  uflinux-software-c113d2a49376f5041af99fffdb078c50979c12e3.tar.gz
 25aed233bff6482ff00b4db1dc2a1d54e20265514e082eb8f066e7f76264755295fb177a625c885991c227663cdd19cd8f89d07823c9a3a82b24e58d9adaae10  uflinux-software-pgo-build.sh
 6b80971a5abc01a1b51263d3066bd76d64590edb729f8650db3046688b2ae473e0dd69c56617ffd729c773d2e37c8981ebdcc3fe7b01bd07c12dbe40ea26d4e4  uflinux-software-pgo-train.sh
 a11bad6bbc3f98a4125303c3056f06f56317d15c425728a93780dcca30bc7a6e0cf1d590e75562e76af5c6215858c51e9d3d17b5c7d54b7d34493e20cfbab4db  uflinux-software-pgo-driver.py
