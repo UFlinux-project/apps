@@ -1,6 +1,6 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 pkgname=pdfcraft
-pkgver=0.23.0
+pkgver=0.23.1
 pkgrel=0
 pkgdesc="Read, organize, combine, split and secure PDFs"
 url="https://getartcraft.com/apps/pdfcraft"
@@ -27,11 +27,11 @@ depends="
 subpackages="
 	$pkgname-doc
 	"
-source="pdfcraft-0.23.0.tar.gz::https://github.com/storytold/pdfcraft/archive/refs/tags/v0.23.0.tar.gz"
-builddir="$srcdir/pdfcraft-0.23.0"
+source="pdfcraft-0.23.1.tar.gz::https://github.com/storytold/pdfcraft/archive/refs/tags/v0.23.1.tar.gz"
+builddir="$srcdir/pdfcraft-0.23.1"
 _craft_app="pdfcraft"
 _craft_bins="pdfcraft pdfcraft-cli"
 . "$startdir/../craft-common.sh"
 sha512sums="
-71acb39b2af8ad7d683c57316d32c9c0fb64b4eee6768d6d68b50771659b4276e8982622055dd33f2b5a72ade9d07f01b40fc78965f8f6fa597fa23e46694a85  pdfcraft-0.23.0.tar.gz
+97c3b98f7074533a39805cfeeb7ed5a2f06777689b4673d3ac9e62287d7a39de90bb18a5f2fc418a73aab9a9b1a52957c3e8e3642e6ba7e553a9af7064e60aea  pdfcraft-0.23.1.tar.gz
 "
