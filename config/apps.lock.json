@@ -124,10 +124,10 @@
     },
     "pdfcraft": {
       "repo": "storytold/pdfcraft",
-      "tag": "v0.23.1",
-      "version": "0.23.1",
-      "url": "https://github.com/storytold/pdfcraft/archive/refs/tags/v0.23.1.tar.gz",
-      "sha512": "97c3b98f7074533a39805cfeeb7ed5a2f06777689b4673d3ac9e62287d7a39de90bb18a5f2fc418a73aab9a9b1a52957c3e8e3642e6ba7e553a9af7064e60aea",
+      "tag": "v0.23.2",
+      "version": "0.23.2",
+      "url": "https://github.com/storytold/pdfcraft/archive/refs/tags/v0.23.2.tar.gz",
+      "sha512": "5fecba17ec6705a933857d215fe92b6ffce9ea238bc742f56e7c8e16d97f605db32a0f06fd7b445488bc3505efe44219f147533fa9dd5787d2547b58d0b56e5e",
       "bins": [
         "pdfcraft",
         "pdfcraft-cli"
