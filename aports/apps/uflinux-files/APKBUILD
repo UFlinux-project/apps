@@ -173,5 +173,5 @@ mount_helper() {
 # Written by scripts/update-files.py. The distfile name includes the commit so
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
-60eace204b36fae683abbc597604604f9dce5293ffe88083c7703a5e5d454e2441b9abe93e79c7379d24ddf17aa29469852d474ad1af4dc468d56d9308a1326c  uflinux-files-cb2363f247c830a5aa915a548136758e8eed2a18.tar.gz
+16ab07ffbb6e120b17387587be0abad9a38daeb0f23c85e97c4bc26741f6db8dc6d7b2e3c578350b81f6e041e27f7154f8867acd9bd91fc8b9bca157eefc4c33  uflinux-files-cb2363f247c830a5aa915a548136758e8eed2a18.tar.gz
 "
