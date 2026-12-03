@@ -31,7 +31,7 @@ makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-de
 case "$CARCH:${UFLINUX_FILES_PGO:-1}" in
 	x86_64:1|aarch64:1)
 		# labwc refuses to start without an installed font, even headlessly.
-		makedepends="$makedepends llvm22 llvm22-bolt labwc font-dejavu coreutils python3"
+		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu coreutils python3"
 		_pgo=true ;;
 	*) _pgo=false ;;
 esac
@@ -102,7 +102,7 @@ build() {
 	# workspace profile strips debuginfo itself.
 	unset CARGO_PROFILE_RELEASE_DEBUG
 	if $_pgo; then
-		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm22/bin:$PATH" \
+		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
 		RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/uflinux-files" \
 			sh scripts/files-pgo-build.sh "$CTARGET"
 	else

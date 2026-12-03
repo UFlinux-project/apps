@@ -657,11 +657,11 @@ class Build:
                 "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
             }
             if pgo and {"uflinux-files", "mission-center", "uflinux-software"} & set(self.args.selected()):
-                directory = "cd /project/aports/build-tools/llvm22-bolt && "
+                directory = "cd /project/aports/build-tools/llvm23-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
                     self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild")
-                    self.chroot("sh", "-ec", "apk add /home/builder/packages/build-tools/*/llvm22-bolt-*.apk")
+                    self.chroot("sh", "-ec", "apk add /home/builder/packages/build-tools/*/llvm23-bolt-*.apk")
                 finally:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             try:

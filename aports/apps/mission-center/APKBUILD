@@ -91,12 +91,12 @@ subpackages="$pkgname-dbg"
 _b="$srcdir/build"
 _targets="$srcdir/target"
 # PGO and BOLT are only used when the build machine can run the target;
-# llvm22-bolt comes from ../build-tools/llvm22-bolt and scripts/build.py builds
+# llvm23-bolt comes from ../build-tools/llvm23-bolt and scripts/build.py builds
 # it before this recipe.
 _pgo=false
 case "$CARCH:${MISSION_CENTER_PGO:-1}" in
 	x86_64:1 | aarch64:1)
-		makedepends="$makedepends llvm22 llvm22-bolt labwc font-dejavu coreutils"
+		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu coreutils"
 		_pgo=true
 		;;
 esac
@@ -187,7 +187,7 @@ build() {
 		# instrumented and rewritten magpie, which is a throwaway copy - the app
 		# SIGKILLs its child, which never flushes a profile.
 		rm -f "$_b/src/release/missioncenter-magpie"
-		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm22/bin:$PATH" \
+		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
 		CARGO_TARGET_DIR="$_targets" \
 		RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/$pkgname-$pkgver-r$pkgrel --remap-path-prefix=$_b=/usr/src/$pkgname-$pkgver-r$pkgrel/build" \
 		MC_NVTOP_TARBALL="$srcdir/$_nvtop_commit.tar.gz" \

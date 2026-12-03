@@ -128,12 +128,12 @@ to any recipe here:
   home directory bind mount).
 - A Rust package may take profile-guided optimization followed by a BOLT layout
   rewrite, and the three GTK ones do. The gate is a `case "$CARCH:${PKGNAME_PGO:-1}"`
-  on `x86_64:1|aarch64:1`, which adds `llvm22 llvm22-bolt labwc font-dejavu
+  on `x86_64:1|aarch64:1`, which adds `llvm23 llvm23-bolt labwc font-dejavu
   coreutils` to `makedepends`: collecting a profile means running the instrumented
   binary, and the two emulated architectures build under qemu-user, where neither
   `perf record` nor BOLT follows the program. `scripts/build.py` computes the same
   condition, exports the switch into the chroot, and builds
-  `aports/build-tools/llvm22-bolt` before resolving the dependencies of any recipe
+  `aports/build-tools/llvm23-bolt` before resolving the dependencies of any recipe
   that asks for it. What a package opts into is three files beside its APKBUILD: a
   build script that runs `cargo pgo` and the BOLT pass, a training script that
   exercises the real workload, and a test of the orchestration against a mocked

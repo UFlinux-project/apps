@@ -65,7 +65,7 @@ options="net"
 # preference: collecting a profile means running the instrumented binary, and
 # ppc64le and riscv64 build under qemu-user, where `perf record` and BOLT cannot
 # follow the program. scripts/build.py sets the switch off for an emulated shard
-# and builds aports/build-tools/llvm22-bolt before resolving this recipe; on the
+# and builds aports/build-tools/llvm23-bolt before resolving this recipe; on the
 # two native shards it is on unless someone asks for it not to be, so that a
 # recipe can be built on a machine without the toolchain.
 #
@@ -76,13 +76,13 @@ options="net"
 _pgo=false
 case "$CARCH:${UFLINUX_SOFTWARE_PGO:-1}" in
 	x86_64:1 | aarch64:1)
-		# llvm22 and llvm22-bolt: the instrumented build is LLVM's, and the layout
+		# llvm23 and llvm23-bolt: the instrumented build is LLVM's, and the layout
 		# rewrite is llvm-bolt's, both from the same release so the profiles agree.
 		# labwc, font-dejavu: the headless compositor and the font the GUI training
 		# run paints with. coreutils: `realpath` and `timeout`, which busybox's
 		# applets do not cover. dbus: dbus-run-session and gdbus, the bus the window
 		# is driven over.
-		makedepends="$makedepends llvm22 llvm22-bolt labwc font-dejavu coreutils dbus"
+		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu coreutils dbus"
 		_pgo=true
 		;;
 esac
@@ -165,10 +165,10 @@ build() {
 		# The helper first, and plainly: it is not trained, and the window spawns it
 		# during its own training run, so it has to exist by the time that runs.
 		cargo build --release --frozen -p uflinux-software-system || return 1
-		# /usr/lib/llvm22/bin because that is where the llvm22-bolt package puts
+		# /usr/lib/llvm23/bin because that is where the llvm23-bolt package puts
 		# llvm-bolt and merge-fdata; the two have to be the same release as the
 		# instrumentation, which is clang 22's.
-		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm22/bin:$PATH" \
+		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
 			sh "$srcdir/uflinux-software-pgo-build.sh" "$CTARGET" "$builddir" ||
 			return 1
 	else

@@ -15,7 +15,7 @@ On a UFLinux system (the exact commands are also on the landing page of the
 published site):
 
 ```sh
-REPO="https://apps-repo.uflinux.org/apk/v3.24/uflinux-apps"
+REPO="https://apps-repo.uflinux.org/apk/v3.25/uflinux-apps"
 doas wget -qO /etc/apk/keys/uflinux3.ec384.pub "$REPO/uflinux3.ec384.pub"
 # the web browser is signed by its own project, and indexed here as published
 doas wget -qO /etc/apk/keys/uflinux-webbrowser.ec384.pub "$REPO/uflinux-webbrowser.ec384.pub"
@@ -119,7 +119,7 @@ Useful details:
 
 - Native `x86_64` and `aarch64` builds of `uflinux-files`, `mission-center` and
   `uflinux-software` train their executables with a PGO and BOLT pipeline. The build first compiles
-  the pinned `llvm22-bolt` build-tool recipe locally; it is not published as an
+  the pinned `llvm23-bolt` build-tool recipe locally; it is not published as an
   app. Training uses a headless compositor and private D-Bus sessions, and
   checks the optimized executables before packaging. Mission Center builds the
   gatherer first and trains it on its own, then trains the UI, which spawns that

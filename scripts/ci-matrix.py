@@ -70,7 +70,7 @@ def selected_packages(wanted):
 def configuration(arches, event, ref, wanted=""):
     release = event == "push" and ref.startswith("refs/tags/v")
     if release and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", ref[len("refs/tags/"):]):
-        raise ValueError("Tag must be v followed by a numeric version, e.g. v3.24.1")
+        raise ValueError("Tag must be v followed by a numeric version, e.g. v3.25.1")
     if event not in {"push", "pull_request", "workflow_dispatch", "merge_group", "schedule"}:
         raise ValueError("Unsupported event " + repr(event))
     # Only a run that is meant to be published is worth building on every

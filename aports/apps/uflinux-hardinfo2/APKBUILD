@@ -35,7 +35,7 @@ builddir="$srcdir/uflinux-hardinfo2-gtk4-$_commit"
 #
 # -fuse-ld=lld is required, not cosmetic: the GNU ld in binutils cannot consume
 # LLVM's LTO intermediate code, so a full-LTO link with the default linker
-# fails. lld is the linker clang-22 pairs with. It belongs in LDFLAGS only --
+# fails. lld is the linker clang-23 pairs with. It belongs in LDFLAGS only --
 # clang ignores it when compiling, and repeating it in CFLAGS/CXXFLAGS just
 # adds an "argument unused" warning to every translation unit.
 export CFLAGS="$CFLAGS -flto=full"
@@ -51,7 +51,7 @@ subpackages="$pkgname-doc $pkgname-lang"
 makedepends="
 	appstream
 	appstream-glib
-	clang22
+	clang23
 	cmake
 	desktop-file-utils
 	gettext
@@ -116,8 +116,8 @@ build() {
 	cmake -B build \
 		-G Ninja \
 		-DCMAKE_BUILD_TYPE=Release \
-		-DCMAKE_C_COMPILER=clang-22 \
-		-DCMAKE_CXX_COMPILER=clang++-22 \
+		-DCMAKE_C_COMPILER=clang-23 \
+		-DCMAKE_CXX_COMPILER=clang++-23 \
 		-DCMAKE_C_FLAGS_RELEASE="$CFLAGS" \
 		-DCMAKE_CXX_FLAGS_RELEASE="$CXXFLAGS" \
 		-DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS" \
