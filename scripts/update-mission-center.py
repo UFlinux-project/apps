@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Refresh aports/apps/mission-center/APKBUILD from upstream's newest release.
 
-Mission Center is not a Craft app either, but unlike uflinux-files it does
-publish tagged releases, so this resolves the newest stable one instead of
-following a branch head:
+Mission Center, unlike the branch-pinned recipes beside it, does publish
+tagged releases, so this resolves the newest stable one instead of following a
+branch head:
 
     releases/permalink/latest           the newest release, by redirect
     archive/<tag>/...tar.gz             the source, hashed and read for its
@@ -58,7 +58,7 @@ ORIGIN = "https://gitlab.com/mission-center-devs/mission-center"
 GNG = "https://gitlab.com/mission-center-devs/gng"
 APP_DETECTION = "https://gitlab.com/mission-center-devs/app-detection"
 # A release's tag is its version with a leading v, and only a plain three-part
-# version is stable: the same rule update-checksums.py applies to the Craft apps.
+# version is stable: a prerelease or a suffix is not something to pin a build to.
 STABLE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 USER_AGENT = "uflinux3-apps-update-mission-center"
 # Recipe variable -> the archive whose checksum line is keyed by that pin.
@@ -136,8 +136,8 @@ def archive_root(blob, url):
 def package_version(blob, url):
     """Read [package] version from the tarball's root Cargo.toml.
 
-    Same check update-checksums.py makes: a version that disagrees with the
-    source should fail while updating, not partway through a build.
+    A version that disagrees with the source should fail while updating, not
+    partway through a build.
     """
     root = archive_root(blob, url)
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:

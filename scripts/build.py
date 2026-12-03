@@ -40,9 +40,11 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((PROJECT / "config/repository.json").read_text())
 ARCHES = json.loads((PROJECT / "config/architectures.json").read_text())
-APPS = json.loads((PROJECT / "config/apps.lock.json").read_text())["apps"]
 BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
-PACKAGES = sorted([*APPS, "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"])
+# Every package built here, one directory and one hand-written recipe each. There
+# is no lockfile: each recipe carries its own pin and has a pinner script that
+# keeps it current, so the list is short enough to write out.
+PACKAGES = sorted(["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"])
 # Every origin a published APK may carry. Most are recipes this repository builds,
 # but the web browser arrives prebuilt from its own repository (see
 # scripts/webbrowser-release.py) and its .PKGINFO names that repository as its
@@ -448,12 +450,12 @@ class Build:
             information = entry.read_text()
             if "enabled" not in information or not re.search(r"^flags:.*F", information, re.M):
                 raise RuntimeError("binfmt entry for " + self.arch + " is not enabled with the F (fix binary) flag")
-        # The figure below is what a Craft build's target directory needs, and
-        # only the build stage creates that. Indexing reads the APKs that already
-        # exist and writes an index per architecture, so it must not demand the
-        # same headroom - that would make "build on a big disk, index anywhere"
-        # impossible and is the only thing standing between a small runner and a
-        # finished repository.
+        # The figure below is what the largest of the trained Rust builds needs for
+        # its target directory, and only the build stage creates that. Indexing
+        # reads the APKs that already exist and writes an index per architecture,
+        # so it must not demand the same headroom - that would make "build on a
+        # big disk, index anywhere" impossible and is the only thing standing
+        # between a small runner and a finished repository.
         if self.args.stage in {"packages", "all"}:
             free = shutil.disk_usage(self.args.workdir).free
             if free < MINIMUM_FREE_BYTES:
@@ -573,21 +575,21 @@ class Build:
             self.chroot("chown", "-R", "builder:builder", "/cache/cargo", "/cache/target", "/cache/distfiles")
             self.chroot("install", "-d", "-o", "builder", "-g", "builder", "/home/builder/packages", "/home/builder/.abuild")
             jobs = os.environ.get("CARGO_BUILD_JOBS", "")
-            # The Craft profiles ask for fat LTO with a single codegen unit, so
-            # the last link of the biggest binary holds the whole program in one
+            # A Rust release profile asks for fat LTO with a single codegen unit,
+            # so the last link of the biggest binary holds the whole program in one
             # compiler process. Native and emulated shards need different profile
             # overrides because they fail in different directions: one runs out
             # of memory, the other runs out of time.
             #
             #   exit 143 with "the runner has received a shutdown signal" - the
             #   VM ran out of RAM and swap and stopped responding before the
-            #   kernel could log an OOM. This is a native-shard failure. The last
-            #   full run lost lightcraft this way on both native
-            #   architectures, minutes after the last `Compiling` line, which is
-            #   the final link; aarch64 had already lost vectorcraft there. The
-            #   ARM runner ships 9 GiB of swap and still was not enough, so the
-            #   peak is above what paging can absorb, and paging is what the
-            #   step's own wall clock would have paid for.
+            #   kernel could log an OOM. This is a native-shard failure. It was
+            #   seen on the largest shards this repository has carried, on both
+            #   native architectures, minutes after the last `Compiling` line,
+            #   which is the final link. The ARM runner ships 9 GiB of swap and
+            #   still was not enough, so the peak is above what paging can
+            #   absorb, and paging is what the step's own wall clock would have
+            #   paid for.
             #
             #   exit 137 at exactly the step's `timeout` plus its --kill-after,
             #   with gigabytes still free. That SIGKILL is the timeout, not the
@@ -600,7 +602,7 @@ class Build:
             # module and links it as one process no matter how many cores are
             # idle or how many units the compile phase was cut into. That is why
             # the aarch64 override this replaces, which split units but kept fat
-            # LTO, did not save lightcraft: thin LTO is the part that actually
+            # LTO, did not fix it: thin LTO is the part that actually
             # keeps the link in pieces, so it is now the answer for both native
             # architectures, not just the one that had already shown the
             # failure.

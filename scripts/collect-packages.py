@@ -8,7 +8,7 @@ the architecture is taken from the artifact directory that download-artifact
 creates. The APKs are written back out as out/packages/<arch>/*.apk, which is
 what "build.py --stage index" expects.
 
-The same filename is expected to turn up under several architectures: anicraft is
+The same filename is expected to turn up under several architectures: mission-center is
 built once per architecture and named the same every time, and abuild builds
 -doc and the completion subpackages as noarch, which the build stage collects
 into the building architecture's own directory so that every architecture's

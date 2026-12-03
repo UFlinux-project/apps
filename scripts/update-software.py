@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Refresh aports/apps/uflinux-software/APKBUILD from upstream's default branch.
 
-uflinux-software is not a Craft app: the store's repository publishes no releases
-and no tags, so there is no "latest version" to resolve. The only addressable
-thing upstream publishes is a commit, so this pins the recipe to the head of the
-default branch and re-hashes the archive of that commit - the same shape as
-update-files.py, against a repository whose name is not the package's.
+The store's repository publishes no releases and no tags, so there is no
+"latest version" to resolve. The only addressable thing upstream publishes is a
+commit, so this pins the recipe to the head of the default branch and re-hashes
+the archive of that commit - the same shape as update-files.py, against a
+repository whose name is not the package's.
 
     git ls-remote --symref <repo> HEAD      default branch name and its head sha
     archive/<sha>.tar.gz                    the source, hashed and read for its
@@ -31,7 +31,7 @@ the commit in its distfile's name rather than by the `uflinux-software-` prefix,
 which `uflinux-software-pgo-build.sh` has too, so a rewrite can only ever move
 the one hash that belongs to the archive.
 
-The GitHub REST API is deliberately not used, as in update-checksums.py:
+The GitHub REST API is deliberately not used:
 unauthenticated requests are limited to 60/hour per IP and shared runners
 routinely exceed that, while these endpoints are not rate limited.
 
@@ -105,8 +105,8 @@ def fetch(url):
 def workspace_version(blob, url, commit):
     """Read [workspace.package] version from the tarball's root Cargo.toml.
 
-    Same check update-checksums.py makes: a version that disagrees with the
-    source should fail while updating, not partway through a build. The archive
+    A version that disagrees with the source should fail while updating, not
+    partway through a build. The archive
     root is checked in the same pass, because the recipe's builddir is built from
     the same name and would otherwise be where the surprise surfaces.
     """

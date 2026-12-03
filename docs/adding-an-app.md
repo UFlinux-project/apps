@@ -6,49 +6,38 @@ exception is `uflinux-webbrowser`: it has no recipe, it is pinned in
 bumping it is one command rather than a recipe change - see
 [webbrowser.md](webbrowser.md).
 
-## Craft apps
+## Bumping a version
 
-Their recipes are generated. `scripts/gen-app-recipes.py` holds the per-app
-deltas (description, extra `-dev` packages, optional cargo features, whether
-upstream ships a man page) and `config/apps.lock.json` holds the version, the
-tarball hash and the binary names. The common phases live in
-`aports/apps/craft-common.sh`, which each recipe sources, so a change to how
-Craft apps are built applies to every Craft recipe.
-
-### Bumping a version
-
-Usually nothing needs to happen: `.github/workflows/update.yml` runs the script
-below once a day and releases the result. Bump by hand to pin an app to an older
-version than the newest release, to unpin one, or to get a fix out without waiting
-for the next scheduled run.
+Usually nothing needs to happen: `.github/workflows/update.yml` runs the four
+scripts below once a day and releases the result. Bump by hand to pin a package
+below what upstream offers, or to get a fix out without waiting for the next
+scheduled run.
 
 ```sh
-python3 scripts/update-checksums.py            # all apps
-python3 scripts/update-checksums.py --app photocraft
+python3 scripts/update-files.py            # one package's recipe
+python3 scripts/update-software.py --check # the same comparison, writing nothing
 ```
 
-The script asks GitHub for the newest non-prerelease release of each app,
-downloads the tarball, reads `[workspace.package] version` from its root
-`Cargo.toml` and refuses to record a tag whose version does not match — that
-cross-check is what keeps a mis-tagged release from producing a package whose
-`pkgver` lies. It then rewrites the lockfile and runs the recipe generator, so
-the commit it leaves behind is exactly what CI expects. It writes nothing unless
-every app resolved: one unreachable repository leaves the lockfile alone and exits
-nonzero, which is why the update workflow reports it instead of releasing a bump
-that quietly omits an app.
+Each script resolves what its upstream publishes, downloads the archive, reads the
+version out of the source (`[workspace.package] version` in the root `Cargo.toml`,
+or `set(HARDINFO2_VERSION ...)` in `CMakeLists.txt`) and refuses to record an
+archive whose version disagrees with the pin - that cross-check is what keeps a
+mis-tagged release from producing a package whose `pkgver` lies. A script writes
+nothing unless everything resolved: one unreachable repository leaves every recipe
+alone and exits nonzero, which is why the update workflow reports it instead of
+releasing a bump that quietly omits a package.
 
-`python3 scripts/update-checksums.py --check` does the same comparison without
-writing anything. The build workflow runs it on every run and turns a stale
-lockfile into a warning annotation rather than a failure: a release published
-yesterday is not a defect in the change being built, and it should not hold up
-publishing the other packages. Now that the update workflow releases
-daily, that annotation is a backstop - it goes off if the update workflow is
-broken or disabled, not in the normal course of events. A checksum that is simply
-*wrong* is a different matter - abuild verifies it and fails the build.
+`--check` makes the comparison without writing. The build workflow runs it for
+every package on every run and turns a stale pin into a warning annotation rather
+than a failure: a release published yesterday is not a defect in the change being
+built, and it should not hold up publishing the other packages. Now that the
+update workflow releases daily, that annotation is a backstop - it goes off if the
+update workflow is broken or disabled, not in the normal course of events. A
+checksum that is simply *wrong* is a different matter - abuild verifies it and
+fails the build.
 
-`uflinux-files` is not in the lockfile and is not touched by any of this. It is
-still bumped automatically, but by `scripts/update-files.py` in the same daily
-run: upstream has no releases, so that script resolves the head of the upstream
+`uflinux-files` is bumped by `scripts/update-files.py` in that same daily run:
+upstream has no releases, so that script resolves the head of the upstream
 repository's default branch with `git ls-remote --symref`, re-hashes the archive
 of that commit, and rewrites `_commit`, `pkgver`, `pkgrel` and `sha512sums` in the
 recipe. A commit that also raises the workspace version becomes a new `pkgver`
@@ -84,79 +73,23 @@ daily run and with the same `--check` convention. Upstream does have releases, s
 that script resolves GitLab's `releases/permalink/latest`, rejects a prerelease or
 a tag whose archive does not carry the matching `[package] version`, and rewrites
 `pkgver`, `pkgrel` and the four archive checksums it owns in the recipe. The three
-gitlinks are the reason it needs its own script rather than a variant of the
-Craft one: the release archive omits them, so it reads the gatherer's commit out
-of the tag's tree with a blobless `git fetch --filter=blob:none` plus
+gitlinks are the reason it needs its own script: the release archive omits
+them, so it reads the gatherer's commit out of the tag's tree with a blobless
+`git fetch --filter=blob:none` plus
 `git ls-tree`, then the app-detection commit out of the gatherer's tree the same
 way. The nvtop snapshot the gatherer unpacks while it compiles is vendored here
 and hashed as a distfile, so the script compares the commit named by the
 gatherer's `nvtop.json` against `_nvtop_commit` and reports `failed` when they
 differ - a new nvtop pin means downloading and vendoring a new tarball by hand.
 
-### Adding an app
+## Adding a package
 
-1. Add it to `APPS` in `scripts/gen-app-recipes.py`: the description, and any of
-   `bins` (defaults to `<app>` and `<app>-cli`), `feats`, `man` and `mk` — the
-   extra `makedepends`, using the `DEP_*` names already defined there.
-2. Run the generator. It fetches nothing and only writes the recipe:
-
-   ```sh
-   python3 scripts/gen-app-recipes.py
-   ```
-
-3. Add the app to `config/apps.lock.json` by running the update script for it.
-   The generator cross-checks the app set against the lockfile and fails if the
-   two disagree, so an app missing from either side is caught immediately.
-4. Build it once locally (`sudo scripts/build.sh --arch x86_64 --package <app>`)
-   before opening the pull request. `abuild` will tell you about a missing
-   `makedepend` or an unexpected file left in the recipe directory.
-
-If the new app needs a shared library that Alpine packages, add the `-dev`
-package to `mk` and the runtime package to the recipe's `depends`: the point of
-this repository is that an installed app reuses the libraries the base system
-already has.
-
-### UI fonts and translations
-
-Every Craft build logs one warning that is expected:
-
-```
-warning: UI fonts: no craft-fonts found (set CRAFT_FONTS_DIR or clone
-storytold/craft-fonts next to the repo); using the built-in fallback fonts
-```
-
-Each app's `build.rs` looks for two optional build inputs that upstream's release
-workflow supplies from `craft-common-actions`: a `craft-fonts` checkout
-(`CRAFT_FONTS_DIR`, `CRAFT_FONTS_REQUIRED=1`), whose Inter and JetBrains Mono
-replace egui's bundled faces, and a `craft-i18n` checkout (`CRAFT_I18N_DIR`),
-which turns the interface catalogs in. We build without either, so our packages
-use the fallback fonts and are English-only.
-
-This is a considered trade, not an oversight. `craft-fonts` has no releases, so
-it can only be pinned by commit, and the pin differs per app: the Craft apps
-presently name several different revisions, each a 29-39 MB tarball, which would
-have to be vendored, hashed and bumped separately for every application. Worse,
-the pins are not self-consistent - several of them predate the Latin catalog
-entirely and contain no `Inter-Regular.ttf` at all, so honoring them literally
-would still leave the warning standing. `craft-i18n` is pinned by a
-`craft-i18n.rev` file that only `pdfcraft` and `wordcraft` currently have.
-
-If that stops being the right answer, the mechanism is contained: put a
-`.noauto` tarball in each recipe's `$source`, unpack it to
-`aports/apps/craft-fonts` - which every app's `discover()` finds, since it walks
-up four directories from the manifest - and export `CRAFT_FONTS_DIR` in
-`craft-common.sh`. `update-checksums.py` would then have to learn to read
-`craft-fonts-ref` out of each app's `release.yml`, so the lockfile tracks
-upstream's choice rather than ours.
-
-## A package of its own
-
-`uflinux-files`, `uflinux-hardinfo2`, `mission-center` and `uflinux-software` are
-the non-generated cases: hand-written recipes, with the pin and the checksums
-maintained here. Files and Mission Center are adapted from the packaging upstream
-already ships; hardinfo2 and the software centre publish none at all, so their
-recipes are written from that project's build options. The rules that apply to any
-recipe here:
+Every recipe here is hand-written, with its pin and its checksums maintained in
+this repository: `uflinux-files`, `uflinux-hardinfo2`, `mission-center` and
+`uflinux-software`. Files and Mission Center are adapted from the packaging
+upstream already ships; hardinfo2 and the software centre publish none at all, so
+their recipes are written from that project's build options. The rules that apply
+to any recipe here:
 
 - One directory per package under `aports/apps/`, and nothing in it that is not
   listed in `$source`. abuild only warns about a stray file, so the warning is
@@ -187,8 +120,8 @@ recipe here:
   abort the build halfway through, reported as a syntax error inside `abuild`
   itself. CI checks every shell file in the repository — `find aports scripts`
   restricted to `*.sh` and `APKBUILD`, pruning `src`/`pkg`/`tmp` — which is
-  deliberately a walk and not a glob, because `aports/apps/*/*.sh` misses
-  `aports/apps/craft-common.sh`, the helper every generated recipe sources.
+  deliberately a walk and not a glob, so that a helper script added beside a
+  recipe is covered without the step having to name it.
   Locally:
   `podman run --rm --privileged -v "$PWD":/p:ro alpine busybox ash -n /p/aports/...`
   (`--privileged` because SELinux otherwise denies the container read access to a
@@ -215,8 +148,10 @@ recipe here:
 
 ## How CI decides what to build
 
-`scripts/ci-matrix.py` reads the three config files and emits the build matrix
-plus the outputs the publish job needs:
+`scripts/ci-matrix.py` reads `config/architectures.json` and
+`config/repository.json`, the package list it writes the matrix from, and the
+event it was triggered on, and emits the build matrix plus the outputs the
+publish job needs:
 
 - a tag `v*`, a manual run or the weekly schedule builds every package for every
   architecture and publishes the result. Tags are dates
@@ -250,14 +185,15 @@ than the workflow: it compares the target against the runner's own `uname -m` an
 when qemu-user is involved, sets `CARGO_BUILD_JOBS=1` so instruction translation
 stays inside the runner's memory. Emulated builds disable cross-crate
 LTO and use `EMULATED_CODEGEN_UNITS` to split code generation into smaller units.
-On ppc64le, a cold `vectorcraft` build previously spent the entire 330-minute
+On ppc64le, a cold build of the largest Rust package this repository has carried
+previously spent the entire 330-minute
 build step in its final link. The driver writes the overrides to abuild's user
 config, which loads after Alpine's default Cargo settings. The same settings
-apply to the Craft apps, UFLinux Files and Mission Center.
+apply to every Rust package built here.
 
 aarch64 is the one native 64-bit architecture where the profile is not the whole
-story. `lightcraft` and `vectorcraft` failed there by losing the runner rather
-than by failing: the log stops mid-compile with "The runner has received a
+story. The biggest shards this repository has carried failed there by losing the
+runner rather than by failing: the log stops mid-compile with "The runner has received a
 shutdown signal" and exit code 143, at the same point, repeatedly,
 from a cold cache on a fresh VM each time, always during that final link. GitHub
 documents that signature - a workload which exhausts RAM and swap takes the VM
@@ -287,14 +223,9 @@ variable to its two `cargo` invocations rather than exporting it; its PGO helper
 script does export it, safely, because a script is a child process and the value
 dies with it.
 
-The three apps that ship a man page (`cadcraft`, `photocraft`, `soundcraft`) build
-their documentation generator as a second `cargo` run, which is upstream's own
-arrangement and costs a large part of the graph a second compile - see the comment
-in `craft-common.sh`. That is the main reason those three shards are the slow ones.
-
 Every shard uploads its own artifact, and `collect-packages.py` keeps the
 architectures strictly apart, because the same package name is expected to appear
-in several of them: `anicraft-0.1.0-r0.apk` is built once per architecture, and
+in several of them: `mission-center-1.2.0-r0.apk` is built once per architecture, and
 abuild builds `-doc` and the completion subpackages as `subpkgarch=noarch`, which
 the build stage files into the *building* architecture's directory anyway. Each
 architecture's directory is therefore self-contained, and `apk index

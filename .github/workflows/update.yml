@@ -1,23 +1,23 @@
 name: Check for upstream updates
 
-# build.yml turns config/apps.lock.json into a published APK repository. This is
-# the other half: the job that keeps that file pointing at the newest stable
-# upstream release. Once a day it resolves the newest release of every Craft app
-# and, if any of them moved, commits the bump (lockfile plus the recipes the
-# lockfile generates), tags it and hands the tag to build.yml, which builds the
-# bumped packages and replaces the published repository. When nothing has moved
-# nothing is pushed, so a quiet day costs one cheap job.
+# build.yml turns the recipes under aports/apps into a published APK repository.
+# This is the other half: the job that keeps every pin in those recipes pointing at
+# the newest stable upstream release. Once a day it resolves what each package's
+# upstream offers and, if anything moved, commits the bump, tags it and hands the
+# tag to build.yml, which builds the bumped packages and replaces the published
+# repository. When nothing has moved nothing is pushed, so a quiet day costs one
+# cheap job.
 #
 # The release rebuilds only the packages that were bumped: build.yml takes the
 # names from the tag's dispatch input and fills the rest of the repository from
 # the deployment already online. That is only safe when every staged change
-# belongs to a bumped package, so a change to anything shared - the common
-# recipe helper, the architecture list - releases a full build instead.
+# belongs to a bumped package, so a change to anything shared - the architecture
+# list, a recipe's helper script - releases a full build instead.
 #
 # uflinux-files, uflinux-hardinfo2, uflinux-software and mission-center are
 # checked by scripts/update-files.py, scripts/update-hardinfo2.py,
 # scripts/update-software.py and scripts/update-mission-center.py in the same run,
-# because a bump of any of them is released exactly like a Craft bump and should
+# because a bump of any of them is released the same way and should
 # not need its own commit, tag and matrix run. The scripts differ only in what
 # they resolve against: uflinux-files, uflinux-hardinfo2 and uflinux-software have
 # no releases, so their scripts follow the head of the upstream repository's
@@ -86,8 +86,7 @@ jobs:
           # nonzero exit can never have left a half-finished bump behind. Keep
           # the log: the `updated` lines are the release notes, and the `failed`
           # lines are the only description of what went wrong.
-          python3 scripts/update-checksums.py >"$log" 2>&1 || status=$?
-          python3 scripts/update-files.py >>"$log" 2>&1 || status=$?
+          python3 scripts/update-files.py >"$log" 2>&1 || status=$?
           python3 scripts/update-hardinfo2.py >>"$log" 2>&1 || status=$?
           python3 scripts/update-software.py >>"$log" 2>&1 || status=$?
           python3 scripts/update-mission-center.py >>"$log" 2>&1 || status=$?
@@ -102,20 +101,20 @@ jobs:
               # Squeeze the script's column padding out of the annotation.
               sed -n 's|^failed *\([^:]*\): *\(.*\)$|::error::\1: \2|p' "$log"
             else
-              # The only other way to get here is the recipe generator the script
-              # runs after writing, which leaves the lockfile modified.
+              # The scripts name a package whenever they can say what went wrong,
+              # so getting here without one means one died before it looked at
+              # upstream at all.
               echo "::error::an update script exited $status without naming a" \
-                "package; the lockfile may be modified but uncommitted."
+                "package; no recipe was rewritten."
             fi
             echo "Nothing was committed, so the published repository is unchanged." \
               >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-          # The lockfile and the recipes are one change: the script regenerates
-          # the recipes itself, and build.yml fails a run whose recipes do not
-          # match its lockfile, so committing only half of it breaks the next
-          # build rather than this one.
+          # A pin and the checksums beside it are one change: each script rewrites
+          # both lines of its own recipe and nothing else, so a recipe is never
+          # committed pointing at an archive whose hash it no longer records.
           git add -A config aports
           echo "dry_run=${DRY_RUN:-false}" >> "$GITHUB_OUTPUT"
 
@@ -127,15 +126,14 @@ jobs:
 
           # Which packages the release should rebuild. The `updated` lines say
           # what was bumped; a staged path that is not one of their recipes means
-          # something shared moved (the architecture list, the recipe helper this
-          # repository hand-writes), which can change a package without changing
+          # something shared moved (the architecture list, the repository config),
+          # which can change a package without changing
           # its recipe, so the whole set gets rebuilt in that case. An empty list
           # is exactly that instruction: build.yml reads it as "every package".
           bumped="$(sed -n 's|^updated *\([^ ]*\) .*|\1|p' "$log" | sort -u | paste -sd, -)"
           packages="$bumped"
           while read -r path; do
             case "$path" in
-              config/apps.lock.json) ;;
               aports/apps/*/APKBUILD)
                 name="${path#aports/apps/}"
                 name="${name%/APKBUILD}"

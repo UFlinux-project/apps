@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Refresh aports/apps/uflinux-hardinfo2/APKBUILD from upstream's default branch.
 
-uflinux-hardinfo2 is not a Craft app: upstream publishes no releases and no
-tags, so there is no "latest version" to resolve. The only addressable thing is
-a commit, so this pins the recipe to the head of the default branch and
-re-hashes the archive of that commit.
+Upstream publishes no releases and no tags for uflinux-hardinfo2, so there is
+no "latest version" to resolve. The only addressable thing is a commit, so this
+pins the recipe to the head of the default branch and re-hashes the archive of
+that commit.
 
     git ls-remote --symref <repo> HEAD      default branch name and its head sha
     archive/<sha>.tar.gz                    the source, hashed and read for its
@@ -18,7 +18,7 @@ raises pkgrel instead, which matters because a release that rebuilds only this
 package carries the previous build over from the published repository: without a
 higher version-release apk would keep offering the older file.
 
-The GitHub REST API is deliberately not used, as in update-checksums.py:
+The GitHub REST API is deliberately not used:
 unauthenticated requests are limited to 60/hour per IP and shared runners
 routinely exceed that, while these endpoints are not rate limited.
 
@@ -85,8 +85,8 @@ def fetch(url):
 def cmake_version(blob, url, commit):
     """Read HARDINFO2_VERSION from the tarball's root CMakeLists.txt.
 
-    Same check update-checksums.py makes: a version that disagrees with the
-    source should fail while updating, not partway through a build. The archive
+    A version that disagrees with the source should fail while updating, not
+    partway through a build. The archive
     root is checked too, so a change in how GitHub names the tree is noticed
     here rather than by abuild failing to find builddir.
     """

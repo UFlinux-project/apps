@@ -39,17 +39,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# uflinux-files, uflinux-hardinfo2, mission-center and uflinux-software are not
-# Craft apps and are not version-locked in apps.lock.json: their pins live in
-# their own recipes, which dependency_digest() already hashes.
-EXTRA_PACKAGES = ["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"]
+# Every package this repository builds. Each recipe carries its own pin, and
+# dependency_digest() already hashes the recipes, so nothing is version-locked in
+# a separate file the matrix would have to read.
+PACKAGES = ["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"]
 
 
-def package_names(apps):
-    return sorted([*apps, *EXTRA_PACKAGES])
+def package_names():
+    return sorted(PACKAGES)
 
 
-def selected_packages(apps, wanted):
+def selected_packages(wanted):
     """The packages to build, narrowed by an explicit request if there was one.
 
     An auto-update release names the packages it bumped so the run does not
@@ -57,7 +57,7 @@ def selected_packages(apps, wanted):
     a silently ignored typo, because the run would then publish a repository
     that quietly lacks the new version.
     """
-    all_packages = package_names(apps)
+    all_packages = package_names()
     if not wanted:
         return all_packages
     requested = [name for name in wanted.replace(" ", "").split(",") if name]
@@ -67,7 +67,7 @@ def selected_packages(apps, wanted):
     return sorted(set(requested))
 
 
-def configuration(arches, apps, event, ref, wanted=""):
+def configuration(arches, event, ref, wanted=""):
     release = event == "push" and ref.startswith("refs/tags/v")
     if release and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", ref[len("refs/tags/"):]):
         raise ValueError("Tag must be v followed by a numeric version, e.g. v3.24.1")
@@ -80,7 +80,7 @@ def configuration(arches, apps, event, ref, wanted=""):
     unknown = [arch for arch in selected if arch not in arches]
     if unknown:
         raise ValueError("architectures.json is missing " + " ".join(unknown))
-    built = selected_packages(apps, wanted)
+    built = selected_packages(wanted)
     return {
         # The index job needs no matrix of its own: it indexes whatever
         # architectures collect-packages.py found in the artifact spool.
@@ -110,17 +110,15 @@ def dependency_digest(arches, repository):
     digest.update(json.dumps({"arches": arches, "repository": repository}, sort_keys=True).encode())
     for recipe in sorted((ROOT / "aports/apps").glob("*/APKBUILD")):
         digest.update(recipe.read_bytes().split(b"sha512sums=")[0])
-    digest.update((ROOT / "aports/apps/craft-common.sh").read_bytes())
     return digest.hexdigest()
 
 
 def main():
     arches = json.loads((ROOT / "config/architectures.json").read_text())
     repository = json.loads((ROOT / "config/repository.json").read_text())
-    apps = json.loads((ROOT / "config/apps.lock.json").read_text())["apps"]
     epoch = subprocess.check_output(["git", "log", "-1", "--format=%ct"], text=True).strip()
     outputs = {
-        **configuration(arches, apps,
+        **configuration(arches,
                         os.environ.get("EVENT", ""),
                         os.environ.get("REF", ""),
                         os.environ.get("PACKAGES", "")),

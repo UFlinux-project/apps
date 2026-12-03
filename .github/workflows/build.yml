@@ -56,11 +56,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y shellcheck busybox-static
           # Every shell file we ship, found rather than globbed: the recipes, the
-          # helper they source (which sits beside the package directories, not
-          # inside one, so `aports/apps/*/*.sh` misses it), and the scripts a
-          # recipe installs rather than sources. The prunes keep a local build's
-          # unpacked source tree out of the way: on CI it does not exist, but the
-          # same command should be runnable after building in place.
+          # helper scripts that sit beside one, and the scripts a recipe installs
+          # rather than sources. A walk rather than a glob so that a new file
+          # anywhere under aports/ is covered without editing this step. The
+          # prunes keep a local build's unpacked source tree out of the way: on CI
+          # it does not exist, but the same command should be runnable after
+          # building in place.
           mapfile -t shell_files < <(
             find aports scripts \
               \( -name src -o -name pkg -o -name tmp \) -prune -o \
@@ -93,45 +94,26 @@ jobs:
           # Every workflow, not just the one that publishes: update.yml has the
           # same embedded shell to lint and the same runner labels to check.
           "$(go env GOPATH)/bin/actionlint" -config-file .github/actionlint.yaml .github/workflows/*.yml
-      - name: Check that generated recipes are committed
-        run: |
-          python3 scripts/gen-app-recipes.py
-          # git status, not git diff: adding an app to the lockfile without
-          # committing its new recipe produces an untracked file, which a diff
-          # does not see, and the failure would otherwise surface once per
-          # architecture as "APKBUILD: No such file or directory".
-          git add -A aports
-          git diff --cached --quiet -- aports || {
-            echo 'recipes are stale or missing, run: python3 scripts/gen-app-recipes.py' >&2
-            git status --short -- aports
-            exit 1
-          }
       - name: Check that shipped distfiles match their checksums
         run: python3 scripts/check-distfiles.py
-      - name: Check that the lockfile tracks upstream
-        # Informational, and deliberately not fatal: a release published
-        # yesterday is not a defect in the change being built, and it must not
-        # hold up publication of everything else. The weekly schedule run is
-        # where this annotation is meant to show up. A hash that is simply wrong
-        # is caught by abuild during the build, not here: checking it means
-        # downloading the tarball. The files a recipe ships rather than
-        # downloads are checked by the step above, without a download.
-        run: python3 scripts/update-checksums.py --check ||
-          echo "::warning::config/apps.lock.json is behind upstream, run scripts/update-checksums.py"
       - name: Check that uflinux-files tracks upstream
-        # Same rule as the lockfile check above: uflinux-files has no releases,
-        # so being behind the file manager's default branch is normal and only
-        # the daily update job is meant to act on it.
+        # Informational, and deliberately not fatal: a release published yesterday
+        # is not a defect in the change being built, and it must not hold up
+        # publication of everything else. The weekly schedule run is where this
+        # annotation is meant to show up. uflinux-files has no releases, so being
+        # behind the file manager's default branch is normal and only the daily
+        # update job is meant to act on it. A checksum that is simply wrong is a
+        # different matter: abuild verifies it and fails the build.
         run: python3 scripts/update-files.py --check ||
           echo "::warning::uflinux-files is behind upstream's default branch, run scripts/update-files.py"
       - name: Check that uflinux-hardinfo2 tracks upstream
-        # Same rule as the lockfile check above: uflinux-hardinfo2 has no
+        # Same rule as the step above: uflinux-hardinfo2 has no
         # releases, so being behind the fork's default branch is normal and only
         # the daily update job is meant to act on it.
         run: python3 scripts/update-hardinfo2.py --check ||
           echo "::warning::uflinux-hardinfo2 is behind upstream's default branch, run scripts/update-hardinfo2.py"
       - name: Check that uflinux-software tracks upstream
-        # Same rule as the lockfile check above: the store has no releases, so
+        # Same rule as two steps above: the store has no releases, so
         # being behind its default branch is normal and only the daily update job
         # is meant to act on it.
         run: python3 scripts/update-software.py --check ||
@@ -217,17 +199,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y qemu-user-binfmt binfmt-support
       # Every shard runs on a 4 vCPU / 16 GB / 14 GB machine, whichever
-      # architecture it is compiling for and whichever runner it got, and a few
-      # of the bigger Rust builds lose it near the end of the compile: the log
+      # architecture it is compiling for and whichever runner it got, and the
+      # bigger Rust builds can lose it near the end of the compile: the log
       # stops after the last `Compiling` line with "The runner has received a
       # shutdown signal" and exit code 143, reproducibly, from a cold cache on a
       # fresh VM. GitHub documents that signature - a workload that runs out of
       # RAM and swap takes the VM down before the kernel can write an OOM
       # record, so the job cannot tell memory pressure apart from any other way
-      # to lose a runner. The last full run showed it on lightcraft on both
-      # native architectures, so this was never the ARM runner being the weaker
-      # machine: it is the same peak everywhere, and the x86_64 image ships less
-      # swap than the ARM one. An emulated shard wants the file too, for the
+      # to lose a runner. It was first shown on the largest shards this
+      # repository has carried, on both native architectures, so this was never
+      # the ARM runner being the weaker machine: it is the same peak everywhere,
+      # and the x86_64 image ships less swap than the ARM one. An emulated shard
+      # wants the file too, for the
       # opposite reason: its profile spends the extra cores, which is four
       # compilers rather than two.
       #

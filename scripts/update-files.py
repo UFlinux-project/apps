@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Refresh aports/apps/uflinux-files/APKBUILD from upstream's default branch.
 
-uflinux-files is not a Craft app: it has no releases and no tags, so there is no
-"latest version" to resolve. The only addressable thing upstream publishes is a
-commit, so this pins the recipe to the head of the default branch and re-hashes
-the archive of that commit.
+uflinux-files has no releases and no tags, so there is no "latest version"
+to resolve. The only addressable thing upstream publishes is a commit, so this
+pins the recipe to the head of the default branch and re-hashes the archive of
+that commit.
 
     git ls-remote --symref <repo> HEAD      default branch name and its head sha
     archive/<sha>.tar.gz                    the source, hashed and read for its
@@ -16,7 +16,7 @@ matters because a release that rebuilds only this package carries the previous
 build over from the published repository: without a higher version-release apk
 would keep offering the older file.
 
-The GitHub REST API is deliberately not used, as in update-checksums.py:
+The GitHub REST API is deliberately not used:
 unauthenticated requests are limited to 60/hour per IP and shared runners
 routinely exceed that, while these endpoints are not rate limited.
 
@@ -83,8 +83,8 @@ def fetch(url):
 def workspace_version(blob, url, commit):
     """Read [workspace.package] version from the tarball's root Cargo.toml.
 
-    Same check update-checksums.py makes: a version that disagrees with the
-    source should fail while updating, not partway through a build.
+    A version that disagrees with the source should fail while updating, not
+    partway through a build.
     """
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
         names = archive.getnames()
