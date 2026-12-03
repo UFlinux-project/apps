@@ -61,7 +61,7 @@ makedepends="
 	libsoup3-dev
 	libx11-dev
 	linux-headers
-	lld22
+	lld23
 	lm-sensors-dev
 	pkgconf
 	samurai
