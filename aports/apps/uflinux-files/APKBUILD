@@ -106,9 +106,12 @@ build() {
 		# and BOLT refuses to rewrite a binary that carries it: the padding is a
 		# promise about where a branch and its target sit relative to a page
 		# boundary, and rewriting the layout is exactly what breaks that promise.
-		# The mitigation is not otherwise part of this system - Alpine's linker does
-		# not ask for it, so no C or C++ binary here has it - so the answer is to let
-		# the rewrite drop it, which is the alternative llvm-bolt's own error names.
+		# What the rewrite drops is the padding's promise that a branch and its
+		# target cannot straddle a page boundary; llvm-bolt inlines each veneer at
+		# the branch that used it, so the branch still goes where it was told.  The
+		# promise only ever mattered on Cortex-A53, where breaking it costs a wrong
+		# speculative fetch, and no C or C++ binary in this archive carries it,
+		# because Alpine's own linker does not ask for the mitigation.
 		# cargo-pgo can replace llvm-bolt's whole flag set but not add to it, so the
 		# pipeline gets a llvm-bolt that passes this one flag on.
 		case "$CTARGET" in
