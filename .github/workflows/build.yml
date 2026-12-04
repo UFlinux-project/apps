@@ -371,6 +371,9 @@ jobs:
       contents: read
       pages: write
       id-token: write
+      # Only to delete this run's own leftover Pages artifact; see
+      # scripts/clear-pages-artifact.py.
+      actions: write
     concurrency:
       group: release-publication
       cancel-in-progress: false
@@ -457,6 +460,14 @@ jobs:
                 "missing from this release if they never were."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Clear a Pages artifact from an earlier attempt
+        # A re-run of a run that had already reached this job leaves a second
+        # artifact named github-pages behind, and the deploy step refuses to pick
+        # between two. Retrying a transient Pages failure is the cheap way to
+        # recover a release whose sixteen shards already built, so make it work.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/clear-pages-artifact.py
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: out/pages
