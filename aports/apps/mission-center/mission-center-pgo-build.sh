@@ -116,11 +116,11 @@ export CARGO_INCREMENTAL=0
 # BOLT needs symbols and relocations until its final rewrite. abuild strips
 # the installed artifact later. cargo-pgo adds --emit-relocs for the BOLT steps.
 export CARGO_PROFILE_RELEASE_STRIP=none
-# Alpine enables packed relative relocations by default. LLVM 22 BOLT has
+# Alpine enables packed relative relocations by default. LLVM 23 BOLT has
 # RELR addend rewriting bugs; use ordinary RELA relocations for the entire
 # pipeline, overriding an earlier packaging flag without dropping other flags.
 RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-Wl,-z,nopack-relative-relocs"
-# BOLT 22 mistakes `.warm` inside legacy Rust names such as
+# BOLT mistakes `.warm` inside legacy Rust names such as
 # `tantivy..reader..warming` for a split-function suffix. v0 mangling avoids
 # those embedded dotted paths. Use it for all PGO and BOLT compilations.
 RUSTFLAGS="$RUSTFLAGS -Csymbol-mangling-version=v0"

@@ -165,10 +165,28 @@ build() {
 		# The helper first, and plainly: it is not trained, and the window spawns it
 		# during its own training run, so it has to exist by the time that runs.
 		cargo build --release --frozen -p uflinux-software-system || return 1
+		# Rust asks the linker for the Cortex-A53 erratum 843419 padding on AArch64,
+		# and BOLT refuses to rewrite a binary that carries it: the padding is a
+		# promise about where a branch and its target sit relative to a page
+		# boundary, and rewriting the layout is exactly what breaks that promise.
+		# The mitigation is not otherwise part of this system - Alpine's linker does
+		# not ask for it, so no C or C++ binary here has it - so the answer is to let
+		# the rewrite drop it, which is the alternative llvm-bolt's own error names.
+		# cargo-pgo can replace llvm-bolt's whole flag set but not add to it, so the
+		# pipeline gets a llvm-bolt that passes this one flag on.  The mock driver in
+		# check() brings its own llvm-bolt and does not see this one.
+		case "$CTARGET" in
+			aarch64-*)
+				mkdir -p "$srcdir/bolt-shim" || return 1
+				printf '#!/bin/sh\nexec /usr/lib/llvm23/bin/llvm-bolt --drop-cortex-a53-843419-veneers "$@"\n' \
+					>"$srcdir/bolt-shim/llvm-bolt" || return 1
+				chmod +x "$srcdir/bolt-shim/llvm-bolt" || return 1
+				;;
+		esac
 		# /usr/lib/llvm23/bin because that is where the llvm23-bolt package puts
 		# llvm-bolt and merge-fdata; the two have to be the same release as the
-		# instrumentation, which is clang 22's.
-		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
+		# instrumentation, which is clang 23's.
+		PATH="$srcdir/bolt-shim:$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
 			sh "$srcdir/uflinux-software-pgo-build.sh" "$CTARGET" "$builddir" ||
 			return 1
 	else

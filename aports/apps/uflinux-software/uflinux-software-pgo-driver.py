@@ -48,7 +48,7 @@ elif tool == 'id':
     print(os.environ['TEST_UID'])
 elif tool == 'cargo':
     # Asserted here, in the child, because what matters is what the real compiler was asked to
-    # do: BOLT 22 misreads a legacy Rust symbol without the v0 mangling, rewrites RELR addends
+    # do: BOLT misreads a legacy Rust symbol without the v0 mangling, rewrites RELR addends
     # wrongly, and on musl/aarch64 never flushes at all without the fini workaround.
     if '-Csymbol-mangling-version=v0' not in flags:
         fail('RUSTFLAGS lost the v0 mangling: ' + flags)

@@ -66,11 +66,11 @@ export CARGO_PROFILE_RELEASE_STRIP=none
 # The training run reads the alias table out of the source tree, the same file the package
 # installs, so the classifier decides what an application is from the data that ships.
 export UFLINUX_SOFTWARE_DATA_DIR="${UFLINUX_SOFTWARE_DATA_DIR:-$root/data}"
-# Alpine enables packed relative relocations by default and LLVM 22 BOLT rewrites RELR addends
+# Alpine enables packed relative relocations by default and LLVM 23 BOLT rewrites RELR addends
 # wrongly, so the whole pipeline is linked with ordinary RELA relocations. This is appended so
 # it wins over the flag abuild puts in front of it without dropping anything else.
 RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-Wl,-z,nopack-relative-relocs"
-# BOLT 22 reads `.warm` inside a legacy Rust symbol name as a split-function suffix, and this
+# BOLT reads `.warm` inside a legacy Rust symbol name as a split-function suffix, and this
 # workspace links tantivy, whose module paths produce exactly those names.
 RUSTFLAGS="$RUSTFLAGS -Csymbol-mangling-version=v0"
 export RUSTFLAGS

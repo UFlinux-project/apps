@@ -146,6 +146,31 @@ prepare() {
 	fi
 
 	cd "$builddir" || return 1
+	# rustix 1.1.4 does not compile on the two architectures where it takes its libc
+	# backend, which on Linux are the ones outside the small set linux-raw-sys
+	# covers: ppc64le and riscv64.  The libc crate has grown the STATX_ATTR_*
+	# constants that rustix's own shim for older libc also declares, and rustix
+	# brought both into one module with globs, so every one of them is ambiguous and
+	# the crate fails with twenty-five errors.  Upstream answered by naming the
+	# constants it means instead of globbing them, released in 1.1.5 and current in
+	# 1.1.6, so the lock is moved there: the shipped archives predate the fix.  The
+	# same fix is what Alpine's rustix-statx-1.1.5.patch carries in their Firefox,
+	# where the lock cannot move; here it can, so no crate copy is modified.
+	local manifest dir
+	for manifest in Cargo.toml subprojects/magpie/Cargo.toml; do
+		dir=$(dirname "$manifest")
+		grep -q 'name = "rustix"' "$dir/Cargo.lock" || continue
+		cargo update --manifest-path "$manifest" -p rustix --precise 1.1.6 ||
+			cargo update --manifest-path "$manifest" -p rustix ||
+			return 1
+		# Anything older than 1.1.5 fails again for the same reason; say it here
+		# rather than at compile time, on the two architectures that need it.
+		grep -qE 'version = "(1\.1\.[5-9]|1\.[2-9][0-9]*\.[0-9]+|[2-9][0-9]*\.[0-9]+\.[0-9]+)"' \
+			"$dir/Cargo.lock" || {
+			echo "rustix is not at a version that carries the STATX fix" >&2
+			return 1
+		}
+	done
 	cargo fetch --locked --target="$CTARGET" || return 1
 	cargo fetch --locked --target="$CTARGET" --manifest-path \
 		subprojects/magpie/Cargo.toml || return 1
@@ -181,13 +206,32 @@ build() {
 	PATH="$srcdir/noop-bin:$PATH" meson compile -C "$_b" || return 1
 
 	if $_pgo; then
+		# Rust asks the linker for the Cortex-A53 erratum 843419 padding on AArch64,
+		# and BOLT refuses to rewrite a binary that carries it: the padding is a
+		# promise about where a branch and its target sit relative to a page
+		# boundary, and rewriting the layout is exactly what breaks that promise.
+		# The mitigation is not otherwise part of this system - Alpine's linker does
+		# not ask for it, so no C or C++ binary here has it - so the answer is to let
+		# the rewrite drop it, which is the alternative llvm-bolt's own error names.
+		# cargo-pgo can replace llvm-bolt's whole flag set but not add to it, so the
+		# pipeline gets a llvm-bolt that passes this one flag on.  Only the rewrite
+		# sees it: the instrumented binary that ships the mitigation in its own
+		# layout is a build intermediate.
+		case "$CTARGET" in
+			aarch64-*)
+				mkdir -p "$srcdir/bolt-shim" || return 1
+				printf '#!/bin/sh\nexec /usr/lib/llvm23/bin/llvm-bolt --drop-cortex-a53-843419-veneers "$@"\n' \
+					>"$srcdir/bolt-shim/llvm-bolt" || return 1
+				chmod +x "$srcdir/bolt-shim/llvm-bolt" || return 1
+				;;
+		esac
 		# Drop the gatherer stub: the application spawns it during training, and
 		# a stub would leave it without a gatherer to talk to.  The driver is
 		# ordered gatherer-first, so MC_TRAIN_MAGPIE points at the finished
 		# instrumented and rewritten magpie, which is a throwaway copy - the app
 		# SIGKILLs its child, which never flushes a profile.
 		rm -f "$_b/src/release/missioncenter-magpie"
-		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
+		PATH="$srcdir/bolt-shim:$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
 		CARGO_TARGET_DIR="$_targets" \
 		RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/$pkgname-$pkgver-r$pkgrel --remap-path-prefix=$_b=/usr/src/$pkgname-$pkgver-r$pkgrel/build" \
 		MC_NVTOP_TARBALL="$srcdir/$_nvtop_commit.tar.gz" \
