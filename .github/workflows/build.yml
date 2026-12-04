@@ -130,6 +130,8 @@ jobs:
         # only cheap place to notice that the pinned release was unpublished,
         # replaced, or left a draft. Every build shard would still succeed
         # without it - the failure would be the publication, an hour later.
+        # A record whose packages are on hold prints the reason instead of asking
+        # the release anything, which is the absence said out loud.
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/webbrowser-release.py check
@@ -397,7 +399,9 @@ jobs:
         # published, like any other package whose shard failed.
         #
         # A failure here fails the publication rather than publishing a
-        # repository that quietly lost its web browser.
+        # repository that quietly lost its web browser. A record on hold is not
+        # that: it says the release publishes no browser, and the step agrees and
+        # leaves the index without one.
         run: |
           command -v zstd >/dev/null || {
             sudo apt-get update

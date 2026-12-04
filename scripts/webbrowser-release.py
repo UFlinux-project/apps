@@ -54,6 +54,18 @@ def configuration():
     return json.loads(CONFIG.read_text())
 
 
+def on_hold(config):
+    """Whether the record says this repository publishes no browser, on purpose.
+
+    The browser is republished rather than built, so there are weeks in which the
+    release this repository would pin cannot be indexed here: a baseline move
+    leaves the published APKs naming libraries the new baseline no longer has.
+    Saying so in the record keeps `check` and `fetch` reporting a decision instead
+    of failing on an absence or, worse, passing over one silently.
+    """
+    return bool(config.get("hold"))
+
+
 def get(url, token=None, timeout=600, accept="application/vnd.github+json"):
     request = urllib.request.Request(url)
     request.add_header("Accept", accept)
@@ -220,6 +232,10 @@ def cmd_update(args):
                    # Every package in one release is at one version, and that
                    # version is Firefox's own plus the -rN suffix abuild appends.
                    "firefox": next(iter(packages.values()))["version"].split("-r")[0]})
+    # Recording a release that can be indexed here is what ending a hold means;
+    # leaving the note behind would say the repository publishes no browser while
+    # the record two lines below lists four architectures of it.
+    config.pop("hold", None)
     CONFIG.write_text(json.dumps(config, indent=2) + "\n")
     print(f"recorded {sum(len(entry['arches']) for entry in packages.values())} APKs "
           f"from {args.release} in {CONFIG.relative_to(PROJECT)}")
@@ -238,6 +254,13 @@ def cmd_check(args):
     key = PROJECT / config["signing_key"]
     if not key.is_file():
         raise SystemExit(f"{config['signing_key']}: the browser's public key is missing")
+    if not config.get("packages") and on_hold(config):
+        # Nothing to ask the release about: this repository publishes no browser
+        # until the hold is lifted, and the reason is in the record rather than in
+        # this step's absence.
+        print(f"web browser on hold, so this repository indexes none: "
+              f"{config['hold']}")
+        return
     arches = set(json.loads((PROJECT / "config/architectures.json").read_text()))
     body, assets, base, _ = release(config["repository"], config["release"], token)
     if body.get("draft"):
@@ -275,6 +298,11 @@ def cmd_fetch(args):
     key = PROJECT / config["signing_key"]
     if not key.is_file():
         raise SystemExit(f"{config['signing_key']}: the browser's public key is missing")
+    if not config.get("packages") and on_hold(config):
+        # The publication loses nothing by this: an index without a browser is
+        # what the hold in the record says this release publishes.
+        print(f"web browser on hold, so nothing to fetch: {config['hold']}")
+        return
     spool = Path(args.to)
     built = sorted(path.name for path in spool.glob("*") if path.is_dir()) \
         if spool.is_dir() else []

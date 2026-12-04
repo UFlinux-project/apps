@@ -1,81 +1,13 @@
 {
   "schema": 1,
-  "note": "Prebuilt APKs of the UFLinux Web Browser, published by the uflinux-webbrowser repository and indexed here as part of this repository. Written by scripts/webbrowser-release.py update; scripts/webbrowser-release.py check asks the release whether this record is still what it publishes, and its fetch command verifies the APKs into the spool that build.py --stage index reads. build.py trusts signing_key for every architecture it indexes and publishes it beside the repository. `packages` lists what must be in the release, so a release that lost one is an error rather than a smaller repository.",
+  "note": "Prebuilt APKs of the UFLinux Web Browser, published by the uflinux-webbrowser repository and indexed here as part of this repository. Written by scripts/webbrowser-release.py update; scripts/webbrowser-release.py check asks the release whether this record is still what it publishes, and its fetch command verifies the APKs into the spool that build.py --stage index reads. build.py trusts signing_key for every architecture it indexes and publishes it beside the repository. `packages` lists what must be in the release, so a release that lost one is an error rather than a smaller repository. An empty `packages` beside a `hold` is the same absence said on purpose, and check and fetch report the reason and pass; an empty `packages` with no `hold` is a mistake.",
   "repository": "UFlinux-project/uflinux-webbrowser",
   "release": "v153.8.0-r1",
   "release_url": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/tag/v153.8.0-r1",
   "download_base": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/download/v153.8.0-r1",
   "firefox": "153.8.0",
+  "hold": "the v153.8.0-r1 APKs were built against Alpine 3.24 and name that baseline's ffmpeg, nss and icu, so indexing them here would publish a browser a 3.25 system cannot install. v153.8.0-r4 rebuilds them on 3.25; `webbrowser-release.py update` records that release and lifts this hold. Meanwhile the images install Alpine's own firefox-esr (the uflinux repository's scripts/builder.py), which 3.25 publishes for all four architectures, so a desktop always has a browser.",
   "origin": "uflinux-webbrowser",
   "signing_key": "keys/uflinux-webbrowser.ec384.pub",
-  "packages": {
-    "uflinux-webbrowser": {
-      "version": "153.8.0-r1",
-      "arches": {
-        "aarch64": {
-          "asset": "uflinux-webbrowser-153.8.0-r1.aarch64.apk.zst",
-          "sha512": "31d0641a599ae629cc5a66ad59ba8f37811233bbe3258731290fd30f6b1128bb99f25f5b628ddf6d0d3c95323fe4fb90dc1fc61c0f4f3a8fd87cd6fc13d43c81",
-          "apk_sha512": "59b6af643cac84bf2db187720e29be862d480f567b6a000ef8ade85a75afd8282d3083dfaae3b61e7caa9f8f0848ea2e4993f37719884c8a17c28cabac066860",
-          "size": 94073274
-        },
-        "x86_64": {
-          "asset": "uflinux-webbrowser-153.8.0-r1.x86_64.apk.zst",
-          "sha512": "8f3ba3472ab2a95557de4b3243fca65e71811aa64ccb93605093941dde6565609e671ffdc3c2d0aba571c114c04d3cc4476619a6aab31dc68d0679938a6b43bf",
-          "apk_sha512": "7dbfc147d18e615acc209e1605f08ce91495c77c8d50685c1203ccdb8e8b9a487f702ec252fc07b4c157d12223d05c7b8e4eb75e3e28382cebfcb82f68f4078f",
-          "size": 98603400
-        }
-      }
-    },
-    "uflinux-webbrowser-codec-filter": {
-      "version": "153.8.0-r1",
-      "arches": {
-        "aarch64": {
-          "asset": "uflinux-webbrowser-codec-filter-153.8.0-r1.aarch64.apk.zst",
-          "sha512": "6a7265abaa722f551d5096da6669dbe3f585ace2b6b2204d24a79c57032f0c71bca9d8cbcf930ce57460bb006e1860c4b316cb50f461d9a437119c0859e7b4da",
-          "apk_sha512": "0a12335d479c3aa2f62997f20cd5ed25eafa09dc116f0427b3cbabb53534b6fbaecb6d211d454e0a31c7245c262d412e28277d25f34d18c4f79f03c9898f31d9",
-          "size": 38549
-        },
-        "x86_64": {
-          "asset": "uflinux-webbrowser-codec-filter-153.8.0-r1.x86_64.apk.zst",
-          "sha512": "88ee752205c0f1653f042bc22e1faaf8d72276494d8584c2e314daba78c3c0da87c856748499f9a2b6539597ef10e530283091747c27bb7302f5dd8adc315af6",
-          "apk_sha512": "087200d8ebe5517ed1e4f69418e58291ba6007872cd63abd3b6bb6dbfa125a857375ec09228244dd76d2c4d8857c821eee6e98237a8422f6f3828bd1908df2cd",
-          "size": 38028
-        }
-      }
-    },
-    "uflinux-webbrowser-intl": {
-      "version": "153.8.0-r1",
-      "arches": {
-        "aarch64": {
-          "asset": "uflinux-webbrowser-intl-153.8.0-r1.aarch64.apk.zst",
-          "sha512": "a489a9a8e0f4b68ccacc99974809d8d61e13764179c0e243cc347f1dc3ad084ca9b78404d803b91a9f324e6b1f6bc1ab682b9d6fded790e511321151c95d4cbf",
-          "apk_sha512": "7a33c7964a7b3542c8ef8f90529870f6ec5aac5236ebc81dba8f9fde0ac77d3cad8482ca21c212d087ed8c3adb690953191e55f2b595242a4c11abe9b8969d77",
-          "size": 909
-        },
-        "x86_64": {
-          "asset": "uflinux-webbrowser-intl-153.8.0-r1.x86_64.apk.zst",
-          "sha512": "b17aa25d73078926121af9cc45ee8f4bc42fa1b2d8831fa6d930f5992d439bfb9f86059da3cfb789012f8028e51da693f86da6fd404e4f715a23d317f2048450",
-          "apk_sha512": "0aaec22b4802c6a222bbb2ccd8bb280067ad0c61c05fdabfa79a450e2967668398225f78e2fa035d3f0af8d8c8bb516a9fa6efd332c1e1236654af25ddd618c2",
-          "size": 909
-        }
-      }
-    },
-    "uflinux-webbrowser-ublock": {
-      "version": "153.8.0-r1",
-      "arches": {
-        "aarch64": {
-          "asset": "uflinux-webbrowser-ublock-153.8.0-r1.aarch64.apk.zst",
-          "sha512": "d2d9732c9b716a7a9e31d1ab60a26ebf68b6e5afb7036605c143b6af2ab1500037e7551e661749f0eba8b0bd7e53ff183c636664964aa2b3e8aa0501c9b91d41",
-          "apk_sha512": "b5a30b4098679f80d75f69a175262bafcacaa8034ca097935bb2d5a377698ee29faaa21eb4f1fb52d3800bed1c31b419f23d4058d99e59e9a5953e7db4b39fed",
-          "size": 4358856
-        },
-        "x86_64": {
-          "asset": "uflinux-webbrowser-ublock-153.8.0-r1.x86_64.apk.zst",
-          "sha512": "f69413e33c048c7f45f145ee0116a958bce49fff25eead6e9cfd6bdb3f8bddfea1a8f7bdb0da344dea8496acf93afe042c866fb899aad74279117a29fb2e0611",
-          "apk_sha512": "61bf7ff9d3edadd4422eb249973687414f93fe6c8ac476c4666abae3c5ca95f9ab6633bc0487247201f2d926f2b992d2d0ad3e1ce93e67f027027d4a14bf8831",
-          "size": 4358856
-        }
-      }
-    }
-  }
+  "packages": {}
 }
