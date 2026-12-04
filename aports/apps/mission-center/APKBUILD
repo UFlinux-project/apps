@@ -156,18 +156,33 @@ prepare() {
 	# 1.1.6, so the lock is moved there: the shipped archives predate the fix.  The
 	# same fix is what Alpine's rustix-statx-1.1.5.patch carries in their Firefox,
 	# where the lock cannot move; here it can, so no crate copy is modified.
-	local manifest dir
+	# Both locks can hold two rustix majors at once - 0.38 for one dependency, 1.1
+	# for another - so the spec has to name the version: `-p rustix` then matches
+	# both and cargo refuses to move either. The 1.1 entry is found by reading the
+	# lock rather than assuming which of the two comes first.
+	rustix_in() { # $1: lock file
+		awk '/^name = "rustix"$/ {
+				getline
+				if ($0 ~ /version = "1\.1\./) { gsub(/[^0-9.]/, ""); print; exit }
+			}' "$1"
+	}
+	local manifest dir have
 	for manifest in Cargo.toml subprojects/magpie/Cargo.toml; do
 		dir=$(dirname "$manifest")
-		grep -q 'name = "rustix"' "$dir/Cargo.lock" || continue
-		cargo update --manifest-path "$manifest" -p rustix --precise 1.1.6 ||
-			cargo update --manifest-path "$manifest" -p rustix ||
+		[ -f "$dir/Cargo.lock" ] || continue
+		have=$(rustix_in "$dir/Cargo.lock")
+		case $have in
+			# The releases that fail to build; 1.1.5 and later carry the fix, and
+			# another series is not this problem's concern.
+			1.1.[0-4]) ;;
+			*) continue ;;
+		esac
+		cargo update --manifest-path "$manifest" -p "rustix@$have" --precise 1.1.6 ||
 			return 1
-		# Anything older than 1.1.5 fails again for the same reason; say it here
-		# rather than at compile time, on the two architectures that need it.
-		grep -qE 'version = "(1\.1\.[5-9]|1\.[2-9][0-9]*\.[0-9]+|[2-9][0-9]*\.[0-9]+\.[0-9]+)"' \
-			"$dir/Cargo.lock" || {
-			echo "rustix is not at a version that carries the STATX fix" >&2
+		# Fail here rather than at compile time, on the two architectures that
+		# need the fix, if the lock did not actually move.
+		[ "$(rustix_in "$dir/Cargo.lock")" = 1.1.6 ] || {
+			echo "rustix is still at ${have:-none}, which does not carry the STATX fix" >&2
 			return 1
 		}
 	done
