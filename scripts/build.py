@@ -878,9 +878,20 @@ class Build:
             shutil.rmtree(self.pages, ignore_errors=True)
             (self.pages / CONFIG["repository_path"]).mkdir(parents=True)
             packages = self.out / "packages"
-            architectures = sorted(p for p in packages.glob("*") if p.name in ARCHES and p.is_dir())
-            if not architectures:
-                raise RuntimeError("No built packages to index under " + str(self.out / "packages"))
+            # Index every architecture this repository is published for, not just
+            # the ones whose shard handed over an artifact: a cancelled shard
+            # leaves no directory behind, and indexing only what arrived would
+            # delete an architecture clients still point apk at. carry_over()
+            # fills the gap with what is already published for that architecture,
+            # which is the same thing a failed package inside an arrived
+            # architecture already gets.
+            architectures = []
+            for name in sorted(ARCHES):
+                directory = packages / name
+                directory.mkdir(parents=True, exist_ok=True)
+                architectures.append(directory)
+            if not any(any(d.iterdir()) for d in architectures):
+                raise RuntimeError("No built packages to index under " + str(packages))
             if self.expect and not self.baseline:
                 # A scoped run promises every package it did not rebuild is
                 # already published, so it cannot check that promise without a
