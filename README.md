@@ -48,8 +48,8 @@ Re-signing it here would break the signature it arrives with - see
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
 | `uflinux-hardinfo2` | [uflinux-hardinfo2-gtk4](https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4) | C, GTK4 fork of hardinfo2; pinned to the head of upstream's default branch, since upstream has no releases. Built with clang and full LTO at `-Os` |
 | `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
-
 | `uflinux-rds`, `-server`, `-web`, `-system`, `-vaapi` | [uflinux-rds](https://github.com/UFlinux-project/uflinux-rds) | Rust, IronRDP-based Remote Desktop Services: the broker, the per-user session process, the web gateway and the polkit helper, split into one subpackage per privilege boundary; the browser client is a `wasm32-unknown-unknown` build embedded in the gateway. Pinned to the head of upstream's default branch, since upstream has no releases. The distribution's images install it and leave the service stopped |
+| `uflinux-rds-moonlight` | [Wolf](https://github.com/games-on-whales/wolf) | Native GameStream server and GStreamer plugins for Moonlight desktop sessions |
 | `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox](https://www.mozilla.org/firefox/) | Not built here: republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. `x86_64` and `aarch64` only |
 
 The Craft apps were built and indexed here up to and including `v2026.12.05`.
@@ -182,6 +182,12 @@ published and still what the record says),
 alike, because abuild is `ash`, not `bash`, and a bashism only shows up as a
 failed build - and `actionlint`.
 See [docs/adding-an-app.md](docs/adding-an-app.md) for the details.
+
+`uflinux-rds-moonlight` builds Wolf against Alpine's GStreamer, EGL and input
+libraries. The recipe adds the UFLinux session, desktop and greeter dependencies
+when it creates the APK. The apps build chroot can use the Alpine repositories
+alone. Before releasing Moonlight, refresh the `uflinux-rds` source pin and
+include its matching server APK, which provides `uflinux-rds-moonlight-session`.
 
 ## Releasing
 

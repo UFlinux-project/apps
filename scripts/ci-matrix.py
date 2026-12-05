@@ -43,7 +43,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # dependency_digest() already hashes the recipes, so nothing is version-locked in
 # a separate file the matrix would have to read.
 PACKAGES = ["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
-            "uflinux-software"]
+            "uflinux-rds-moonlight", "uflinux-software"]
 
 
 def package_names():

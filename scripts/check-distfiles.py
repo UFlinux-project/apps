@@ -16,6 +16,7 @@ So check it here instead:
 
 Every `source=` entry with no URL is a file that must exist in the recipe's
 directory, must be listed in `sha512sums=`, and must hash to what is listed.
+The checksum entries follow the source order because abuild checks by position.
 Every `sha512sums=` entry naming a file that exists there is checked the same
 way, so a stale entry for a file no longer referenced is also an error.
 """
@@ -34,7 +35,7 @@ APKS = sorted((ROOT / "aports" / "apps").glob("*/APKBUILD"))
 REMOTE = re.compile(r"://")
 # Top-level `name=value` assignments, enough to expand the pins a source line
 # uses: pkgver and the `_foo_commit` style hashes recipes define for themselves.
-ASSIGN = re.compile(r'^([a-zA-Z_][a-zA-Z0-9_]*)="([^$"]*)"$')
+ASSIGN = re.compile(r'^([a-zA-Z_][a-zA-Z0-9_]*)=(?:"([^$"]*)"|([a-zA-Z0-9._/-]+))$')
 VAR = re.compile(r"\$\{?([a-zA-Z_][a-zA-Z0-9_]*)\}?")
 SUM = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{128})\s+(\S+)\s*$")
 
@@ -68,7 +69,8 @@ def check(recipe):
     for line in text.splitlines():
         assignment = ASSIGN.match(line)
         if assignment:
-            variables[assignment.group(1)] = assignment.group(2)
+            name, quoted, literal = assignment.groups()
+            variables[name] = quoted if quoted is not None else literal
 
     sources = quoted_block(text, "source")
     if sources is None:
@@ -91,11 +93,15 @@ def check(recipe):
     problems = []
     wanted = {}
     referenced = set()
+    ordered_names = []
     for entry in sources:
         entry = expand(entry, variables)
         dest, sep, url = entry.partition("::")
         name, remote = (dest, url) if sep else (entry, entry)
         referenced.add(name)
+        if not sep and REMOTE.search(remote):
+            name = os.path.basename(name.split("?", 1)[0].split("#", 1)[0])
+        ordered_names.append(name)
         if REMOTE.search(remote):
             # A committed tarball for a URL source is a pre-downloaded distfile
             # under the URL's own basename; abuild uses it instead of fetching.
@@ -103,6 +109,9 @@ def check(recipe):
             referenced.add(os.path.basename(stripped.split("://", 1)[-1]))
             continue
         wanted[name] = entry
+
+    if all("$" not in name for name in ordered_names) and ordered_names != list(listed):
+        problems.append(f"{recipe}: sha512sums entries must match source order")
 
     for name in wanted:
         if not (directory / name).is_file():

@@ -1,0 +1,1302 @@
+diff --git a/cmake/BoostLoader.cmake b/cmake/BoostLoader.cmake
+index 5fcb3d1..e13c083 100644
+--- a/cmake/BoostLoader.cmake
++++ b/cmake/BoostLoader.cmake
+@@ -9,6 +9,8 @@ set(BOOST_COMPONENTS
+         align
+         json
+         system
++        uuid
++        property_tree
+ )
+ find_package(Boost ${BOOST_VERSION} COMPONENTS ${BOOST_COMPONENTS} QUIET)
+ if (NOT Boost_FOUND)
+@@ -19,9 +21,14 @@ if (NOT Boost_FOUND)
+     FetchContent_Declare(
+             Boost
+             URL "https://github.com/boostorg/boost/releases/download/boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-cmake.tar.xz"
++            OVERRIDE_FIND_PACKAGE
+     )
+     FetchContent_MakeAvailable(Boost)
+ 
++    if (NOT TARGET Boost::boost)
++        add_library(Boost::boost ALIAS boost_headers)
++    endif()
++
+     set(Boost_FOUND TRUE)
+     set(Boost_INCLUDE_DIRS "$<BUILD_INTERFACE:${Boost_SOURCE_DIR}/libs/headers/include>")
+     set(Boost_LIBRARIES "")  # cmake-lint: disable=C0103
+diff --git a/src/moonlight-server/CMakeLists.txt b/src/moonlight-server/CMakeLists.txt
+index c626ee9..2779723 100644
+--- a/src/moonlight-server/CMakeLists.txt
++++ b/src/moonlight-server/CMakeLists.txt
+@@ -74,7 +74,8 @@ target_link_libraries_system(wolf_runner PUBLIC simple-web-server)
+ # mDNS
+ FetchContent_Declare(
+         mdns_cpp
+-        GIT_REPOSITORY https://github.com/games-on-whales/mdns_cpp.git)
++        GIT_REPOSITORY https://github.com/games-on-whales/mdns_cpp.git
++        GIT_TAG 0d57ae3db73d94ab2e7ac0a799a9165c8a221c80)
+ FetchContent_MakeAvailable(mdns_cpp)
+ target_link_libraries_system(wolf_runner PUBLIC mdns_cpp::mdns_cpp)
+ 
+diff --git a/src/moonlight-server/api/endpoints.cpp b/src/moonlight-server/api/endpoints.cpp
+index e6750af..5dcd0f2 100644
+--- a/src/moonlight-server/api/endpoints.cpp
++++ b/src/moonlight-server/api/endpoints.cpp
+@@ -1,4 +1,5 @@
+ #include <api/api.hpp>
++#include <rest/uflinux-pairing.hpp>
+ #include <control/input_handler.hpp>
+ #include <core/docker.hpp>
+ #include <rtp/udp-ping.hpp>
+@@ -26,6 +27,7 @@ void UnixSocketServer::endpoint_PendingPairRequest(const HTTPRequest &req, std::
+ }
+ 
+ void UnixSocketServer::endpoint_Pair(const HTTPRequest &req, std::shared_ptr<UnixSocket> socket) {
++  std::lock_guard lock(uflinux::pairing_mutex);
+   auto event = rfl::json::read<PairRequest>(req.body);
+   if (event) {
+     if (auto pair_request = state_->app_state->pairing_atom->load()->find(event.value().pair_secret)) {
+@@ -40,7 +42,7 @@ void UnixSocketServer::endpoint_Pair(const HTTPRequest &req, std::shared_ptr<Uni
+       send_http(socket, 500, rfl::json::write(res));
+     }
+   } else {
+-    logs::log(logs::warning, "[API] Invalid event: {} - {}", req.body, event.error().what());
++    logs::log(logs::warning, "[API] Invalid pairing request");
+     auto res = GenericErrorResponse{.error = event.error().what()};
+     send_http(socket, 500, rfl::json::write(res));
+   }
+@@ -74,7 +76,13 @@ void UnixSocketServer::endpoint_UnpairClient(const HTTPRequest &req, std::shared
+       return;
+     }
+ 
+-    state::unpair(this->state_->app_state->config, *client);
++    std::lock_guard lock(uflinux::session_mutex);
++    auto app_state = this->state_->app_state;
++    state::unpair(app_state->config, *client);
++    if (auto session = state::get_session_by_client(app_state->running_sessions->load(), *client)) {
++      app_state->event_bus->fire_event(immer::box<events::StopStreamEvent>(
++          events::StopStreamEvent{.session_id = session->session_id}));
++    }
+ 
+     auto res = GenericSuccessResponse{.success = true};
+     send_http(socket, 200, rfl::json::write(res));
+@@ -201,12 +209,13 @@ void UnixSocketServer::endpoint_RemoveProfile(const HTTPRequest &req, std::share
+ }
+ 
+ void UnixSocketServer::endpoint_StreamSessions(const HTTPRequest &req, std::shared_ptr<UnixSocket> socket) {
+-  auto res = StreamSessionListResponse{.success = true};
++  std::vector<std::map<std::string, std::string>> roster;
+   auto sessions = state_->app_state->running_sessions->load();
+-  for (const auto &session : sessions.get()) {
+-    res.sessions.push_back(rfl::Reflector<events::StreamSession>::from(session));
++  for (const auto &session : *sessions) {
++    roster.push_back({{"session_id", std::to_string(session.session_id)},
++                      {"state", session.detached_since->load() == 0 ? "connected" : "disconnected"}});
+   }
+-  send_http(socket, 200, rfl::json::write(res));
++  send_http(socket, 200, fmt::format(R"({{"success":true,"sessions":{}}})", rfl::json::write(roster)));
+ }
+ 
+ void UnixSocketServer::endpoint_StreamSessionAdd(const HTTPRequest &req, std::shared_ptr<UnixSocket> socket) {
+diff --git a/src/moonlight-server/api/unix_socket_server.cpp b/src/moonlight-server/api/unix_socket_server.cpp
+index d83e3a9..0971ced 100644
+--- a/src/moonlight-server/api/unix_socket_server.cpp
++++ b/src/moonlight-server/api/unix_socket_server.cpp
+@@ -1,4 +1,5 @@
+ #include <api/api.hpp>
++#include <rest/uflinux-pairing.hpp>
+ 
+ namespace wolf::api {
+ 
+@@ -383,9 +384,10 @@ void UnixSocketServer::send_http(std::shared_ptr<UnixSocket> socket,
+ }
+ 
+ void UnixSocketServer::send_data(std::shared_ptr<UnixSocket> socket, std::string_view data) {
++  auto message = std::make_shared<std::string>(data);
+   boost::asio::async_write(socket->socket,
+-                           boost::asio::buffer(data),
+-                           [this, socket](const boost::system::error_code &ec, std::size_t /*length*/) {
++                           boost::asio::buffer(*message),
++                           [this, socket, message](const boost::system::error_code &ec, std::size_t /*length*/) {
+                              if (ec) {
+                                logs::log(logs::error, "[API] Error sending data: {}", ec.message());
+                                close(*socket);
+@@ -394,7 +396,18 @@ void UnixSocketServer::send_data(std::shared_ptr<UnixSocket> socket, std::string
+ }
+ 
+ void UnixSocketServer::handle_request(const HTTPRequest &req, std::shared_ptr<UnixSocket> socket) {
+-  logs::log(logs::debug, "[API] Received request: {} {} - {}", rfl::enum_to_string(req.method), req.path, req.body);
++  logs::log(logs::debug, "[API] Received request: {} {}", rfl::enum_to_string(req.method), req.path);
++
++  if (req.path == "/api/v1/uflinux/pin" && req.method == HTTPMethod::POST) {
++    send_http(socket, 200, fmt::format(R"({{"success":true,"pin":"{}"}})", uflinux::show_pin()));
++    return;
++  }
++  if (req.path != "/api/v1/clients" && req.path != "/api/v1/pair/pending" &&
++      req.path != "/api/v1/pair/client" && req.path != "/api/v1/unpair/client" &&
++      req.path != "/api/v1/sessions" && req.path != "/api/v1/sessions/stop") {
++    send_http(socket, 404, R"({"success":false,"error":"Unsupported operation"})");
++    return;
++  }
+ 
+   if (!state_->http.handle_request(req, socket)) {
+     send_http(socket, 404, "");
+diff --git a/src/moonlight-server/control/control.cpp b/src/moonlight-server/control/control.cpp
+index 48fb414..98f3e29 100644
+--- a/src/moonlight-server/control/control.cpp
++++ b/src/moonlight-server/control/control.cpp
+@@ -106,22 +106,17 @@ std::optional<events::StreamSession> get_current_session(const enet_clients_map
+   if (enet_event.type == ENET_EVENT_TYPE_CONNECT) {
+     // A new connection, we should check if there's a session that matches the current client
+     for (const StreamSession &session : *running_sessions->load()) {
+-      if (session.enet_secret_payload == enet_event.data) {
+-        return session;
+-      }
+-    }
+-    logs::log(logs::warning,
+-              "[ENET] Unable to find a session that matches the client secret {}, matching by IP",
+-              enet_event.data);
+-    for (const StreamSession &session : *running_sessions->load()) {
+-      if (session.ip == client_ip) {
++      if (session.enet_secret_payload == enet_event.data && session.ip == client_ip) {
+         return session;
+       }
+     }
+   } else {
+     // The connection has already been established, we'll check for a match in our connected client map
+     if (auto client = connected_clients.find(enet_event.peer)) {
+-      return client->get();
++      auto current = state::get_session_by_id(running_sessions->load(), client->get().session_id);
++      if (current && current->enet_secret_payload == client->get().enet_secret_payload) {
++        return *current;
++      }
+     }
+   }
+   return std::nullopt;
+@@ -171,6 +166,7 @@ void run_control(int port,
+           break;
+         case ENET_EVENT_TYPE_CONNECT:
+           logs::log(logs::debug, "[ENET] connected client: {}:{}", client_ip, client_port);
++          client_session->detached_since->store(0);
+           connected_clients.update([peer = event.peer, client_session](const enet_clients_map &m) {
+             return m.set(peer, client_session.value());
+           });
+@@ -180,6 +176,7 @@ void run_control(int port,
+         case ENET_EVENT_TYPE_DISCONNECT:
+           logs::log(logs::debug, "[ENET] disconnected client: {}:{}", client_ip, client_port);
+           connected_clients.update([peer = event.peer](const enet_clients_map &m) { return m.erase(peer); });
++          client_session->detached_since->store(std::chrono::steady_clock::now().time_since_epoch().count());
+           event_bus->fire_event(
+               immer::box<PauseStreamEvent>(PauseStreamEvent{.session_id = client_session->session_id}));
+           break;
+@@ -212,17 +209,14 @@ void run_control(int port,
+                 break;
+               }
+               auto decrypted = decrypt_packet(*enc_pkt, client_session->aes_key);
++              if (decrypted.size() < sizeof(ControlPacket)) break;
+               auto sub_type = ((ControlPacket *)decrypted.data())->type;
+ 
+-              logs::log(logs::trace,
+-                        "[ENET] decrypted sub_type: {} HEX: {}",
+-                        packet_type_to_str(sub_type),
+-                        crypto::str_to_hex(decrypted));
+-
+               if (sub_type == TERMINATION) {
++                client_session->detached_since->store(std::chrono::steady_clock::now().time_since_epoch().count());
+                 event_bus->fire_event(
+                     immer::box<PauseStreamEvent>(PauseStreamEvent{.session_id = client_session->session_id}));
+-              } else if (sub_type == INPUT_DATA) {
++              } else if (sub_type == INPUT_DATA && client_session->detached_since->load() == 0) {
+                 immer::box<std::shared_ptr<ENetPeer>> enet_client = {to_shared_ptr(event.peer)};
+                 handle_input(client_session.value(), enet_client, (INPUT_PKT *)decrypted.data());
+               } else if (sub_type == IDR_FRAME) {
+diff --git a/src/moonlight-server/events/events.hpp b/src/moonlight-server/events/events.hpp
+index 1ab1c2d..8062bd7 100644
+--- a/src/moonlight-server/events/events.hpp
++++ b/src/moonlight-server/events/events.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <atomic>
+ 
+ #define BOOST_THREAD_PROVIDES_FUTURE_CONTINUATION
+ #define BOOST_THREAD_PROVIDES_FUTURE
+@@ -405,6 +406,8 @@ using EventsVariant = std::variant<immer::box<PlugDeviceEvent>,
+  * can start working their magic.
+  */
+ struct StreamSession {
++  // 0 is an attached client; positive values are monotonic time points.
++  std::shared_ptr<std::atomic<int64_t>> detached_since = std::make_shared<std::atomic<int64_t>>(0);
+   moonlight::DisplayMode display_mode;
+   int audio_channel_count;
+ 
+diff --git a/src/moonlight-server/platforms/hw_linux.cpp b/src/moonlight-server/platforms/hw_linux.cpp
+index 9a77293..e78cbc5 100644
+--- a/src/moonlight-server/platforms/hw_linux.cpp
++++ b/src/moonlight-server/platforms/hw_linux.cpp
+@@ -1,3 +1,4 @@
++#include <filesystem>
+ #include "hw.hpp"
+ #include <arpa/inet.h>
+ #include <fcntl.h>
+@@ -214,9 +215,7 @@ std::string get_render_node_name(std::string_view render_node) {
+     return ""; // Error resolving path
+   }
+ 
+-  std::string path_copy(resolved_path);
+-  char *base = basename(&path_copy[0]); // Get mutable data from string
+-  return std::string(base);
++  return std::filesystem::path(resolved_path).filename().string();
+ }
+ 
+ std::string get_ip_address(ifaddrs *ifa) {
+diff --git a/src/moonlight-server/rest/endpoints.hpp b/src/moonlight-server/rest/endpoints.hpp
+index f0f006a..d841b7f 100644
+--- a/src/moonlight-server/rest/endpoints.hpp
++++ b/src/moonlight-server/rest/endpoints.hpp
+@@ -1,3 +1,6 @@
++#include <rest/uflinux-pairing.hpp>
++#include <charconv>
++#include <rtsp/uflinux-display-mode.hpp>
+ #pragma once
+ 
+ #include <control/control.hpp>
+@@ -393,12 +396,25 @@ auto create_run_session(const SimpleWeb::CaseInsensitiveMultimap &headers,
+                         const state::PairedClient &current_client,
+                         immer::box<state::AppState> state,
+                         const events::App &run_app) {
+-  auto display_mode_str = utils::split(get_header(headers, "mode").value_or("1920x1080x60"), 'x');
+-  moonlight::DisplayMode display_mode = {std::stoi(display_mode_str[0].data()),
+-                                         std::stoi(display_mode_str[1].data()),
+-                                         std::stoi(display_mode_str[2].data()),
+-                                         state->config->support_hevc,
+-                                         state->config->support_av1};
++  auto mode_header = get_header(headers, "mode").value_or("1920x1080x60");
++  auto display_mode_str = utils::split(mode_header, 'x');
++  moonlight::DisplayMode display_mode = {1920, 1080, 60, state->config->support_hevc, state->config->support_av1};
++  if (display_mode_str.size() == 3) {
++    auto mode = [](auto field, int fallback) {
++      int value = 0;
++      auto end = field.data() + field.size();
++      auto result = std::from_chars(field.data(), end, value);
++      return result.ec == std::errc{} && result.ptr == end ? value : fallback;
++    };
++    auto width = mode(display_mode_str[0], 1920);
++    auto height = mode(display_mode_str[1], 1080);
++    auto fps = mode(display_mode_str[2], 60);
++    if (uflinux::valid_display_mode(width, height, fps)) {
++      display_mode.width = width;
++      display_mode.height = height;
++      display_mode.refreshRate = fps;
++    }
++  }
+ 
+   auto surround_info = std::stoi(get_header(headers, "surroundAudioInfo").value_or("196610"));
+   int channelCount = surround_info & (0xffff /* last 16 bits */);
+@@ -412,6 +428,7 @@ auto create_run_session(const SimpleWeb::CaseInsensitiveMultimap &headers,
+                                             get_header(headers, "rikeyid").value());
+ 
+   base_session->ip = client_ip;
++  base_session->detached_since->store(std::chrono::steady_clock::now().time_since_epoch().count());
+   return std::move(base_session);
+ }
+ 
+@@ -430,6 +447,11 @@ void launch(const std::shared_ptr<typename SimpleWeb::Server<SimpleWeb::HTTPS>::
+             const std::shared_ptr<typename SimpleWeb::Server<SimpleWeb::HTTPS>::Request> &request,
+             const state::PairedClient &current_client,
+             const immer::box<state::AppState> &state) {
++  std::lock_guard lock(uflinux::session_mutex);
++  if (!state::get_client_via_ssl(state->config, current_client.client_cert)) {
++    server_error<SimpleWeb::HTTPS>(response);
++    return;
++  }
+   log_req<SimpleWeb::HTTPS>(request);
+ 
+   SimpleWeb::CaseInsensitiveMultimap headers = request->parse_query_string();
+@@ -463,15 +485,25 @@ void resume(const std::shared_ptr<typename SimpleWeb::Server<SimpleWeb::HTTPS>::
+             const std::shared_ptr<typename SimpleWeb::Server<SimpleWeb::HTTPS>::Request> &request,
+             const state::PairedClient &current_client,
+             const immer::box<state::AppState> &state) {
++  std::lock_guard lock(uflinux::session_mutex);
++  if (!state::get_client_via_ssl(state->config, current_client.client_cert)) {
++    server_error<SimpleWeb::HTTPS>(response);
++    return;
++  }
+   log_req<SimpleWeb::HTTPS>(request);
+ 
+   auto client_ip = get_client_ip<SimpleWeb::HTTPS>(request);
+   auto old_session = state::get_session_by_client(state->running_sessions->load(), current_client);
+   if (old_session) {
++    if (old_session->detached_since->load() == 0) {
++      server_error<SimpleWeb::HTTPS>(response);
++      return;
++    }
+     auto new_session =
+         create_run_session(request->parse_query_string(), client_ip, current_client, state, *old_session->app);
+     // Carry over the old session display handle
+     new_session->wayland_display = std::move(old_session->wayland_display);
++    new_session->audio_sink = std::move(old_session->audio_sink);
+     // Carry over the old session devices, they'll be already plugged into the container
+     new_session->mouse = std::move(old_session->mouse);
+     new_session->keyboard = std::move(old_session->keyboard);
+@@ -496,6 +528,11 @@ void cancel(const std::shared_ptr<typename SimpleWeb::Server<SimpleWeb::HTTPS>::
+             const std::shared_ptr<typename SimpleWeb::Server<SimpleWeb::HTTPS>::Request> &request,
+             const state::PairedClient &current_client,
+             const immer::box<state::AppState> &state) {
++  std::lock_guard lock(uflinux::session_mutex);
++  if (!state::get_client_via_ssl(state->config, current_client.client_cert)) {
++    server_error<SimpleWeb::HTTPS>(response);
++    return;
++  }
+   log_req<SimpleWeb::HTTPS>(request);
+ 
+   auto client_session = state::get_session_by_client(state->running_sessions->load(), current_client);
+diff --git a/src/moonlight-server/rest/servers.cpp b/src/moonlight-server/rest/servers.cpp
+index 28818c2..a3db8f9 100644
+--- a/src/moonlight-server/rest/servers.cpp
++++ b/src/moonlight-server/rest/servers.cpp
+@@ -1,3 +1,4 @@
++#include <rest/uflinux-pairing.hpp>
+ #include <boost/property_tree/json_parser.hpp>
+ #include <events/events.hpp>
+ #include <immer/atom.hpp>
+@@ -6,15 +7,6 @@
+ 
+ namespace HTTPServers {
+ 
+-/**
+- * A bit of magic here, it'll load up the pin.html via Cmake (look for `make_includable`)
+- */
+-constexpr char const *pin_html =
+-#include "html/pin.include.html"
+-
+-    ;
+-
+-namespace bt = boost::property_tree;
+ using namespace wolf::core;
+ 
+ /**
+@@ -35,36 +27,12 @@ void startServer(HttpServer *server, const immer::box<state::AppState> state, in
+ 
+   auto pairing_atom = state->pairing_atom;
+ 
+-  server->resource["^/pin/$"]["GET"] = [](auto resp, auto req) { resp->write(pin_html); };
+-  server->resource["^/pin/$"]["POST"] = [pairing_atom](auto resp, auto req) {
+-    try {
+-      bt::ptree pt;
+-
+-      read_json(req->content, pt);
+-
+-      auto pin = pt.get<std::string>("pin");
+-      auto secret = pt.get<std::string>("secret");
+-      logs::log(logs::debug, "Received POST /pin/ pin:{} secret:{}", pin, secret);
+-
+-      auto pair_request = pairing_atom->load()->at(secret);
+-      pair_request->user_pin->set_value(pin);
+-      resp->write("OK");
+-      pairing_atom->update([&secret](auto m) { return m.erase(secret); });
+-    } catch (const std::exception &e) {
+-      *resp << "HTTP/1.1 400 Bad Request\r\nContent-Length: " << strlen(e.what()) << "\r\n\r\n" << e.what();
+-    }
+-  };
+-
+   server->resource["^/unpair$"]["GET"] = [&state](auto resp, auto req) {
+-    SimpleWeb::CaseInsensitiveMultimap headers = req->parse_query_string();
++    auto headers = req->parse_query_string();
+     auto client_id = get_header(headers, "uniqueid");
+-    auto client_ip = req->remote_endpoint().address().to_string();
+-    auto cache_key = client_id.value() + "@" + client_ip;
+-
+-    logs::log(logs::info, "Unpairing: {}", cache_key);
+-    auto client = state->pairing_cache->load()->at(cache_key);
+-    state::unpair(state->config, state::PairedClient{.client_cert = client.client_cert});
+-
++    if (client_id) {
++      endpoints::remove_pair_session(state, std::string(*client_id) + "@" + req->remote_endpoint().address().to_string());
++    }
+     XML xml;
+     xml.put("root.<xmlattr>.status_code", 200);
+     send_xml<SimpleWeb::HTTP>(resp, SimpleWeb::StatusCode::success_ok, xml);
+@@ -72,14 +40,22 @@ void startServer(HttpServer *server, const immer::box<state::AppState> state, in
+ 
+   auto pair_handler = state->event_bus->register_handler<immer::box<events::PairSignal>>(
+       [pairing_atom](const immer::box<events::PairSignal> pair_sig) {
+-        pairing_atom->update([&pair_sig](const immer::map<std::string, immer::box<events::PairSignal>> &m) {
+-          auto secret = crypto::str_to_hex(crypto::random(8));
+-          auto http_port = std::to_string(state::get_port(state::HTTP_PORT));
+-          logs::log(logs::info, "Insert pin at http://{}:{}/pin/#{}", pair_sig->host_ip, http_port, secret);
++        std::lock_guard lock(uflinux::pairing_mutex);
++        if (auto pin = uflinux::take_pin()) {
++          pair_sig->user_pin->set_value(*pin);
++          return;
++        }
++        if (pairing_atom->load()->size() >= 32) {
++          pair_sig->user_pin->set_exception(boost::copy_exception(std::runtime_error("Too many pending pairing requests")));
++          return;
++        }
++        auto secret = crypto::str_to_hex(crypto::random(8));
++        pairing_atom->update([&pair_sig, &secret](const immer::map<std::string, immer::box<events::PairSignal>> &m) {
+           // filter out any other (dangling) pair request from the same client
+           auto t_map = m.transient();
+           for (auto [key, value] : m) {
+             if (value->client_ip == pair_sig->client_ip) {
++              value->user_pin->set_exception(boost::copy_exception(std::runtime_error("Pairing replaced")));
+               t_map.erase(key);
+             }
+           }
+@@ -87,6 +63,14 @@ void startServer(HttpServer *server, const immer::box<state::AppState> state, in
+           t_map.set(secret, pair_sig);
+           return t_map.persistent();
+         });
++        std::thread([pairing_atom, secret]() {
++          std::this_thread::sleep_for(std::chrono::seconds(60));
++          std::lock_guard lock(uflinux::pairing_mutex);
++          if (auto request = pairing_atom->load()->find(secret)) {
++            request->get().user_pin->set_exception(boost::copy_exception(std::runtime_error("Pairing expired")));
++            pairing_atom->update([&](auto map) { return map.erase(secret); });
++          }
++        }).detach();
+       });
+ 
+   // Start server
+diff --git a/src/moonlight-server/rest/uflinux-pairing.hpp b/src/moonlight-server/rest/uflinux-pairing.hpp
+new file mode 100644
+index 0000000..f1fccc7
+--- /dev/null
++++ b/src/moonlight-server/rest/uflinux-pairing.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include <chrono>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <crypto/crypto.hpp>
++#include <fmt/format.h>
++
++namespace uflinux {
++inline std::mutex pairing_mutex;
++inline std::recursive_mutex session_mutex;
++inline std::optional<std::string> displayed_pin;
++inline std::chrono::steady_clock::time_point pin_expires;
++
++inline std::string show_pin() {
++  std::lock_guard lock(pairing_mutex);
++  unsigned value;
++  do {
++    auto bytes = crypto::random(2);
++    value = (static_cast<unsigned char>(bytes[0]) << 8) | static_cast<unsigned char>(bytes[1]);
++  } while (value >= 60000 || value % 10000 == 0);
++  displayed_pin = fmt::format("{:04}", value % 10000);
++  pin_expires = std::chrono::steady_clock::now() + std::chrono::seconds(60);
++  return *displayed_pin;
++}
++
++// Called with pairing_mutex held. A displayed PIN arms a single handshake.
++inline std::optional<std::string> take_pin() {
++  auto pin = std::move(displayed_pin);
++  displayed_pin.reset();
++  return std::chrono::steady_clock::now() < pin_expires ? pin : std::nullopt;
++}
++}
+diff --git a/src/moonlight-server/rtsp/commands.hpp b/src/moonlight-server/rtsp/commands.hpp
+index e3614a5..e084edf 100644
+--- a/src/moonlight-server/rtsp/commands.hpp
++++ b/src/moonlight-server/rtsp/commands.hpp
+@@ -1,3 +1,4 @@
++#include <rtsp/uflinux-display-mode.hpp>
+ #pragma once
+ 
+ #include <chrono>
+@@ -174,11 +175,14 @@ announce(const RTSP_PACKET &req, const events::StreamSession &session) {
+   auto csc = args["x-nv-video[0].encoderCscMode"].value_or(0);
+ 
+   // Video session
+-  moonlight::DisplayMode display = {.width = args["x-nv-video[0].clientViewportWd"].value(),
+-                                    .height = args["x-nv-video[0].clientViewportHt"].value(),
+-                                    .refreshRate = args["x-nv-video[0].maxFPS"].value(),
+-                                    .hevc_supported = video_format_hevc,
+-                                    .av1_supported = video_format_av1};
++  auto width = args["x-nv-video[0].clientViewportWd"].value_or(session.display_mode.width);
++  auto height = args["x-nv-video[0].clientViewportHt"].value_or(session.display_mode.height);
++  auto fps = args["x-nv-video[0].maxFPS"].value_or(session.display_mode.refreshRate);
++  if (!uflinux::valid_display_mode(width, height, fps)) {
++    return error_msg(400, "Unsupported resolution or frame rate", req.seq_number);
++  }
++  moonlight::DisplayMode display = {.width = width, .height = height, .refreshRate = fps,
++                                     .hevc_supported = video_format_hevc, .av1_supported = video_format_av1};
+ 
+   std::string gst_pipeline;
+   if (video_format_av1) {
+diff --git a/src/moonlight-server/rtsp/net.hpp b/src/moonlight-server/rtsp/net.hpp
+index edcbf23..d8f45b8 100644
+--- a/src/moonlight-server/rtsp/net.hpp
++++ b/src/moonlight-server/rtsp/net.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <charconv>
+ 
+ #include "boost/algorithm/hex.hpp"
+ #include <boost/asio.hpp>
+@@ -70,14 +71,23 @@ public:
+       host_option = host->second;
+     }
+     for (const events::StreamSession &session : sessions) {
+-      if (session.rtsp_fake_ip == packet.request.uri.ip || host_option == session.rtsp_fake_ip) {
+-        logs::log(logs::debug, "[RTSP] found session by matching payload: {}", session.rtsp_fake_ip);
+-        return session;
+-      } else if ((host_option == "0.0.0.0" || host_option.empty()) && session.ip == user_ip) {
+-        logs::log(logs::debug, "[RTSP] found session by matching IP: {}", session.ip);
++      if (session.ip == user_ip &&
++          (session.rtsp_fake_ip == packet.request.uri.ip || host_option == session.rtsp_fake_ip)) {
+         return session;
+       }
+     }
++    // Older Moonlight versions use a wildcard RTSP Host. Only select a
++    // session by address if there is exactly one possible match. Control and
++    // media still require the per-transport tokens.
++    if (host_option == "0.0.0.0" || host_option.empty()) {
++      std::optional<events::StreamSession> candidate;
++      for (const auto &session : sessions) {
++        if (session.ip != user_ip) continue;
++        if (candidate) return std::nullopt;
++        candidate = session;
++      }
++      return candidate;
++    }
+     return std::nullopt;
+   }
+ 
+@@ -170,9 +180,20 @@ public:
+           auto content_length_pos = full_raw_msg.find("Content-length: ");
+           if (content_length_pos != std::string::npos) {
+             content_length_pos += 16; //"Content-length: "sv.size();
+-            auto content_lenght_end = full_raw_msg.find("\r\n", content_length_pos);
+-            auto total_length_str = full_raw_msg.substr(content_length_pos, content_lenght_end - content_length_pos);
+-            auto total_length = std::stoi(total_length_str) + content_lenght_end + 2; // 2 for the \r\n
++            auto length_end = full_raw_msg.find("\r\n", content_length_pos);
++            if (length_end == std::string::npos) {
++              self->close();
++              return;
++            }
++            auto begin = full_raw_msg.data() + content_length_pos;
++            auto end = full_raw_msg.data() + length_end;
++            std::size_t length = 0;
++            auto number = std::from_chars(begin, end, length);
++            if (number.ec != std::errc{} || number.ptr != end || length > max_msg_size) {
++              self->close();
++              return;
++            }
++            auto total_length = length + length_end + 2;
+             if (total_bytes_transferred < total_length) {
+               self->prev_read_ = full_raw_msg;
+               self->prev_read_bytes_ += bytes_transferred;
+diff --git a/src/moonlight-server/rtsp/uflinux-display-mode.hpp b/src/moonlight-server/rtsp/uflinux-display-mode.hpp
+new file mode 100644
+index 0000000..b303ec8
+--- /dev/null
++++ b/src/moonlight-server/rtsp/uflinux-display-mode.hpp
+@@ -0,0 +1,11 @@
++#pragma once
++#include <cstdint>
++
++namespace uflinux {
++inline bool valid_display_mode(int width, int height, int fps) {
++  return width >= 256 && width <= 3840 && height >= 256 && height <= 3840 &&
++         width % 2 == 0 && height % 2 == 0 && fps > 0 && fps <= 120 &&
++         std::int64_t(width) * height <= 8294400 && std::int64_t(width) * height * fps <= 497664000;
++}
++
++}
+diff --git a/src/moonlight-server/runners/process.cpp b/src/moonlight-server/runners/process.cpp
+index 5edbb99..e4a144c 100644
+--- a/src/moonlight-server/runners/process.cpp
++++ b/src/moonlight-server/runners/process.cpp
+@@ -1,3 +1,7 @@
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <set>
+ #include <boost/asio/io_context.hpp>
+ #include <control/control.hpp>
+ #include <events/events.hpp>
+@@ -20,8 +24,6 @@ void RunProcess::run(std::string_view session_id,
+                      std::string_view render_node) {
+   logs::log(logs::debug, "[PROCESS] Starting process: {}", this->run_cmd);
+ 
+-  std::future<std::string> std_out = {}, err_out = {};
+-  boost::asio::io_context ios;
+   bp::child child_proc;
+   bp::group group_proc;
+ 
+@@ -34,11 +36,6 @@ void RunProcess::run(std::string_view session_id,
+     child_proc = bp::child(this->run_cmd,
+                            env,
+                            bp::std_in.close(),
+-#if BOOST_VERSION < 108800
+-                           bp::std_out > std_out,
+-                           bp::std_err > err_out,
+-                           ios,
+-#endif
+                            group_proc);
+ 
+   } catch (const std::system_error &e) {
+@@ -60,11 +57,39 @@ void RunProcess::run(std::string_view session_id,
+         }
+       });
+ 
+-  // This will stop here until the process is over
+-#if BOOST_VERSION < 108800
+-  ios.run();
+-#endif
+-  child_proc.wait(); // to avoid a zombie process & get the exit code
++  auto registry = std::filesystem::path(host_xdg_runtime_dir) / ("input-" + std::string(session_id));
++  std::mutex device_mutex;
++  std::set<std::string> devices;
++  auto update = [&](const auto &event, bool add) {
++    std::lock_guard lock(device_mutex);
++    for (const auto &properties : event.udev_events) {
++      auto name = properties.find("DEVNAME");
++      if (name == properties.end() || !name->second.starts_with("/dev/input/event")) continue;
++      if (add) devices.insert(name->second);
++      else devices.erase(name->second);
++    }
++    auto temporary = registry;
++    temporary += ".tmp";
++    {
++      std::ofstream file(temporary);
++      for (const auto &device : devices) file << device << '\n';
++    }
++    std::error_code error;
++    std::filesystem::rename(temporary, registry, error);
++  };
++  auto unplug_handler = this->ev_bus->register_handler<immer::box<UnplugDeviceEvent>>(
++      [&](const immer::box<UnplugDeviceEvent> &event) {
++        if (event->session_id == session_id) update(*event, false);
++      });
++  while (child_proc.running()) {
++    if (auto event = plugged_devices_queue->pop(std::chrono::milliseconds(80))) {
++      if (event->get().session_id == session_id) update(event->get(), true);
++    }
++  }
++  child_proc.wait();
++  unplug_handler.unregister();
++  std::error_code error;
++  std::filesystem::remove(registry, error);
+ 
+   auto ex_code = child_proc.exit_code();
+   if (ex_code != 0) {
+@@ -74,6 +99,7 @@ void RunProcess::run(std::string_view session_id,
+   }
+ 
+   terminate_handler.unregister();
++  terminate_lobby_handler.unregister();
+ }
+ 
+ } // namespace process
+\ No newline at end of file
+diff --git a/src/moonlight-server/sessions/moonlight.cpp b/src/moonlight-server/sessions/moonlight.cpp
+index f031fdf..43f1c98 100644
+--- a/src/moonlight-server/sessions/moonlight.cpp
++++ b/src/moonlight-server/sessions/moonlight.cpp
+@@ -2,6 +2,7 @@
+ #include <immer/array_transient.hpp>
+ #include <immer/map_transient.hpp>
+ #include <immer/vector_transient.hpp>
++#include <rest/uflinux-pairing.hpp>
+ #include <sessions/common.hpp>
+ #include <sessions/handlers.hpp>
+ #include <state/sessions.hpp>
+@@ -17,7 +18,7 @@ using session_devices = immer::map<std::string /* session_id */, std::shared_ptr
+  * Returns the RTPPingType event
+  */
+ template <typename RTPPingType>
+-immer::box<RTPPingType> wait_for_ping(std::shared_ptr<events::EventBusType> ev_bus, const auto &sess) {
++std::optional<RTPPingType> wait_for_ping(std::shared_ptr<events::EventBusType> ev_bus, const auto &sess) {
+   auto ping_promise = std::make_shared<std::promise<RTPPingType>>();
+   auto ping_future = ping_promise->get_future();
+   auto resolved = std::make_shared<std::atomic_bool>(false);
+@@ -25,9 +26,7 @@ immer::box<RTPPingType> wait_for_ping(std::shared_ptr<events::EventBusType> ev_b
+   auto handler = ev_bus->register_handler<immer::box<RTPPingType>>(
+       [sess, ping_promise, resolved](const immer::box<RTPPingType> &ping_ev) {
+         // Check if this ping is for our session
+-        if (sess->rtp_secret_payload == ping_ev->payload || // Secret payload matching
+-            (!ping_ev->payload.has_value() && ping_ev->client_ip == sess->client_ip &&
+-             ping_ev->client_port == sess->port)) { // Legacy IP+port matching when no payload has been passed
++        if (sess->rtp_secret_payload == ping_ev->payload && ping_ev->client_ip == sess->client_ip) {
+           bool expected = false;
+           if (resolved->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+             // Resolve the promise with the ping event data
+@@ -36,13 +35,10 @@ immer::box<RTPPingType> wait_for_ping(std::shared_ptr<events::EventBusType> ev_b
+         }
+       });
+ 
+-  // Wait for the promise to be fulfilled
+-  auto ping_ev = ping_future.get();
+-
+-  // Unregister the handler since we only need it once
++  auto ready = ping_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+   handler.unregister();
+-
+-  return ping_ev;
++  if (!ready) return std::nullopt;
++  return ping_future.get();
+ }
+ 
+ immer::vector<immer::box<events::EventBusHandlers>>
+@@ -226,10 +222,14 @@ setup_moonlight_handlers(const immer::box<state::AppState> &app_state,
+ 
+           // Runner process ended
+           if (run_session->stop_stream_when_over) {
+-            run_session->stream_session->wayland_display->store(nullptr);
+-
+-            app_state->event_bus->fire_event(immer::box<events::StopStreamEvent>(
+-                events::StopStreamEvent{.session_id = run_session->stream_session->session_id}));
++            std::lock_guard lock(uflinux::session_mutex);
++            auto id = run_session->stream_session->session_id;
++            auto current = state::get_session_by_id(app_state->running_sessions->load(), id);
++            if (current && current->wayland_display == run_session->stream_session->wayland_display) {
++              current->wayland_display->store(nullptr);
++              app_state->event_bus->fire_event(immer::box<events::StopStreamEvent>(
++                  events::StopStreamEvent{.session_id = id}));
++            }
+           }
+         }).detach();
+       }));
+@@ -240,6 +240,7 @@ setup_moonlight_handlers(const immer::box<state::AppState> &app_state,
+         // Start a thread that will wait for the RTP ping event
+         std::thread([sess, ev_bus, gst_context]() {
+           auto ping_ev = wait_for_ping<events::RTPVideoPingEvent>(ev_bus, sess);
++          if (!ping_ev) return;
+ 
+           // Start streaming
+           streaming::start_streaming_video(sess,
+@@ -256,6 +257,7 @@ setup_moonlight_handlers(const immer::box<state::AppState> &app_state,
+         // Start a thread that will wait for the RTP ping event
+         std::thread([sess, ev_bus, audio_server]() {
+           auto ping_ev = wait_for_ping<events::RTPAudioPingEvent>(ev_bus, sess);
++          if (!ping_ev) return;
+ 
+           // Start streaming
+           auto audio_server_name = audio_server ? audio::get_server_name(audio_server->server)
+diff --git a/src/moonlight-server/state/default/config.v7.toml b/src/moonlight-server/state/default/config.v7.toml
+index 2c96b4e..e05a18d 100644
+--- a/src/moonlight-server/state/default/config.v7.toml
++++ b/src/moonlight-server/state/default/config.v7.toml
+@@ -1,321 +1,20 @@
+-# The name that will be displayed in Moonlight
+-hostname = "Wolf"
+-# The version of this config file
++hostname = "UFLinux"
+ config_version = 7
+-# A list of paired clients that will be allowed to stream
+ paired_clients = []
+ 
+-######################
+-# Profiles: a list of different profiles, each with a list of apps
+-######################
+-# The default profile, this is what is going to be showed in Moonlight clients
+ [[profiles]]
+ id = "moonlight-profile-id"
+ 
+ [[profiles.apps]]
++title = "Desktop"
+ start_virtual_compositor = true
+-title = 'Wolf UI'
+-icon_png_path = "https://raw.githubusercontent.com/games-on-whales/wolf-ui/refs/heads/main/src/Icons/wolf_ui_icon.png"
+-
+-[profiles.apps.runner]
+-base_create_json = '''{
+-      "HostConfig": {
+-        "IpcMode": "host",
+-        "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN", "SYS_ADMIN", "SYS_NICE"],
+-        "Privileged": false,
+-        "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-      }
+-    }'''
+-devices = []
+-env = [
+-    'GOW_REQUIRED_DEVICES=/dev/input/event* /dev/dri/* /dev/nvidia*',
+-    'WOLF_SOCKET_PATH=/var/run/wolf/wolf.sock',
+-    'WOLF_UI_AUTOUPDATE=False',
+-    'LOGLEVEL=INFO'
+-]
+-image = 'ghcr.io/games-on-whales/wolf-ui:main'
+-mounts = [
+-    '/var/run/wolf/wolf.sock:/var/run/wolf/wolf.sock'
+-]
+-name = 'Wolf-UI'
+-ports = []
+-type = 'docker'
+-
+-[[profiles.apps]]
+-title = "Test ball"
+-icon_png_path = "https://raw.githubusercontent.com/games-on-whales/wolf/refs/heads/stable/docs/images/test_ball_icon.png"
+-start_virtual_compositor = false
+-start_audio_server = false
++start_audio_server = true
++support_hdr = false
+ 
+ [profiles.apps.runner]
+ type = "process"
+-run_cmd = "sh -c \"while :; do echo 'running...'; sleep 10; done\""
+-
+-[profiles.apps.video]
+-source = """
+-videotestsrc pattern=ball flip=true is-live=true !
+-video/x-raw, framerate={fps}/1
+-\
+-"""
+-
+-[profiles.apps.audio]
+-source = "audiotestsrc wave=ticks is-live=true"
+-
+-# An example profile that will be shown in our Wolf UI
+-[[profiles]]
+-id = "user"
+-name = "User"
+-
+-[[profiles.apps]]
+-title = "Firefox"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/firefox/assets/icon.png"
+-start_virtual_compositor = true
+-
+-[profiles.apps.runner]
+-type = "docker"
+-name = "WolfFirefox"
+-image = "ghcr.io/games-on-whales/firefox:fedora"
+-mounts = []
+-env = [
+-    "RUN_SWAY=1",
+-    "MOZ_ENABLE_WAYLAND=1",
+-    "GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/* /dev/nvidia*",
+-]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "Privileged": false,
+-    "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN"],
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = "RetroArch"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/retroarch/assets/icon.png"
+-start_virtual_compositor = true
+-
+-[profiles.apps.runner]
+-type = "docker"
+-name = "WolfRetroarch"
+-image = "ghcr.io/games-on-whales/retroarch:fedora"
+-mounts = []
+-env = [
+-    "RUN_SWAY=true",
+-    "GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/* /dev/nvidia*",
+-]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN", "SYS_ADMIN", "SYS_NICE"],
+-    "Privileged": false,
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = "Steam"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/steam/assets/icon.png"
+-start_virtual_compositor = true
+-
+-[profiles.apps.runner]
+-type = "docker"
+-name = "WolfSteam"
+-image = "ghcr.io/games-on-whales/steam:fedora"
+-mounts = []
+-env = [
+-    "PROTON_LOG=1",
+-    "RUN_SWAY=true",
+-    "GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/* /dev/nvidia*",
+-]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "CapAdd": ["SYS_ADMIN", "SYS_NICE", "SYS_PTRACE", "NET_RAW", "MKNOD", "NET_ADMIN"],
+-    "SecurityOpt": ["seccomp=unconfined", "apparmor=unconfined"],
+-    "Ulimits": [{"Name":"nofile", "Hard":10240, "Soft":10240}],
+-    "Privileged": false,
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = "Pegasus"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/pegasus/assets/icon.png"
+-start_virtual_compositor = true
+-
+-[profiles.apps.runner]
+-type = "docker"
+-name = "WolfPegasus"
+-image = "ghcr.io/games-on-whales/pegasus:fedora"
+-mounts = []
+-env = [
+-    "RUN_SWAY=1",
+-    "GOW_REQUIRED_DEVICES=/dev/input/event* /dev/dri/* /dev/nvidia*",
+-]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN", "SYS_ADMIN", "SYS_NICE"],
+-    "Privileged": false,
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = "Lutris"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/lutris/assets/icon.png"
+-start_virtual_compositor = true
++run_cmd = "/usr/libexec/uflinux-moonlight-session --runner"
+ 
+-[profiles.apps.runner]
+-type = "docker"
+-name = "WolfLutris"
+-image = "ghcr.io/games-on-whales/lutris:fedora"
+-mounts = ["lutris:/var/lutris/:rw"]
+-env = [
+-    "RUN_SWAY=1",
+-    "GOW_REQUIRED_DEVICES=/dev/input/event* /dev/dri/* /dev/nvidia* /var/lutris/",
+-]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "CapAdd": ["SYS_ADMIN", "SYS_NICE", "SYS_PTRACE", "NET_RAW", "MKNOD", "NET_ADMIN"],
+-    "SecurityOpt": ["seccomp=unconfined", "apparmor=unconfined"],
+-    "Ulimits": [{"Name":"nofile", "Hard":524288, "Soft":524288}],
+-    "Privileged": false,
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = "Prismlauncher"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/prismlauncher/assets/icon.png"
+-start_virtual_compositor = true
+-
+-[profiles.apps.runner]
+-type = "docker"
+-name = "Prismlauncher"
+-image = "ghcr.io/games-on-whales/prismlauncher:fedora"
+-mounts = []
+-env = [
+-    "RUN_SWAY=1",
+-    "GOW_REQUIRED_DEVICES=/dev/input/event* /dev/dri/* /dev/nvidia* /var/lutris/",
+-]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN", "SYS_ADMIN", "SYS_NICE"],
+-    "Privileged": false,
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = 'Desktop (xfce)'
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/xfce/assets/icon.png"
+-
+-[profiles.apps.runner]
+-type = 'docker'
+-name = 'WolfXFCE'
+-image = 'ghcr.io/games-on-whales/xfce:fedora'
+-env = ['GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/* /dev/nvidia*']
+-devices = []
+-mounts = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "Privileged": false,
+-    "CapAdd": ["SYS_ADMIN", "SYS_NICE", "SYS_PTRACE", "NET_RAW", "MKNOD", "NET_ADMIN"],
+-    "SecurityOpt": ["seccomp=unconfined", "apparmor=unconfined"],
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = "EmulationStation"
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/es-de/assets/icon.png"
+-
+-[profiles.apps.runner]
+-type = "docker"
+-name = "WolfES-DE"
+-image = "ghcr.io/games-on-whales/es-de:fedora"
+-mounts = []
+-env = ["RUN_SWAY=1", "MOZ_ENABLE_WAYLAND=1", "GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/* /dev/nvidia*", ]
+-devices = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "Privileged": false,
+-    "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN"],
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-[[profiles.apps]]
+-title = 'Kodi'
+-icon_png_path = "https://games-on-whales.github.io/wildlife/apps/kodi/assets/icon.png"
+-
+-[profiles.apps.runner]
+-type = 'docker'
+-name = 'WolfKodi'
+-image = 'ghcr.io/games-on-whales/kodi:fedora'
+-env = ['RUN_SWAY=true', 'GOW_REQUIRED_DEVICES=/dev/input/* /dev/dri/* /dev/nvidia*']
+-devices = []
+-mounts = []
+-ports = []
+-base_create_json = """
+-{
+-  "HostConfig": {
+-    "IpcMode": "host",
+-    "Privileged": false,
+-    "CapAdd": ["NET_RAW", "MKNOD", "NET_ADMIN"],
+-    "DeviceCgroupRules": ["c 13:* rmw", "c 244:* rmw"]
+-  }
+-}
+-\
+-"""
+-
+-
+-######################
+-# Gstreamer: Video/Audio encoding pipelines and streaming settings
+ [gstreamer]
+ 
+ [gstreamer.video]
+@@ -369,6 +68,14 @@ vapostproc add-borders=true !
+ video/x-raw(memory:VAMemory), format=NV12, width={width}, height={height}, pixel-aspect-ratio=1/1\
+ """
+ 
++[gstreamer.video.defaults.x264]
++video_params = "videoconvertscale ! video/x-raw, format=I420, width={width}, height={height}, pixel-aspect-ratio=1/1"
++video_params_zero_copy = "videoconvertscale ! video/x-raw, format=I420, width={width}, height={height}, pixel-aspect-ratio=1/1"
++
++[gstreamer.video.defaults.x265]
++video_params = "videoconvertscale ! video/x-raw, format=I420, width={width}, height={height}, pixel-aspect-ratio=1/1"
++video_params_zero_copy = "videoconvertscale ! video/x-raw, format=I420, width={width}, height={height}, pixel-aspect-ratio=1/1"
++
+ ######################
+ # HEVC encoders
+ # Order here matters: Wolf will try them in order and pick the first one that's not failing
+diff --git a/src/moonlight-server/streaming/streaming.cpp b/src/moonlight-server/streaming/streaming.cpp
+index 903067e..85338eb 100644
+--- a/src/moonlight-server/streaming/streaming.cpp
++++ b/src/moonlight-server/streaming/streaming.cpp
+@@ -100,7 +100,7 @@ void start_video_producer(const std::string &session_id,
+                           std::shared_ptr<boost::promise<WaylandDisplayReady>> on_ready,
+                           std::shared_ptr<events::EventBusType> event_bus) {
+   auto pipeline = fmt::format("waylanddisplaysrc name=wolf_wayland_source render_node={render_node} ! "
+-                              "{buffer_format}, width={width}, height={height}, framerate={fps}/1 ! \n"    //
++                              "capsfilter name=uflinux_display_mode caps=\"{buffer_format}, width={width}, height={height}, framerate={fps}/1\" ! "    //
+                               "interpipesink sync=true async=false name={session_id}_video max-buffers=1", //
+                               fmt::arg("buffer_format", buffer_format),
+                               fmt::arg("render_node", render_node),
+@@ -125,6 +125,21 @@ void start_video_producer(const std::string &session_id,
+     gst_bus_set_sync_handler(bus, bus_sync_handler, ctx_data_ptr.get(), nullptr);
+     gst_object_unref(bus);
+ 
++    auto resize_handler = event_bus->register_handler<immer::box<events::VideoSession>>(
++        [session_id, pipeline, buffer_format = std::string(buffer_format)](const immer::box<events::VideoSession> &ev) {
++          if (std::to_string(ev->session_id) != session_id) return;
++          auto filter = gst_bin_get_by_name(GST_BIN(pipeline.get()), "uflinux_display_mode");
++          if (!filter) return;
++          auto mode = ev->display_mode;
++          auto caps = gst_caps_from_string(fmt::format("{},width={},height={},framerate={}/1",
++                                                       buffer_format, mode.width, mode.height, mode.refreshRate).c_str());
++          if (caps) {
++            g_object_set(filter, "caps", caps, nullptr);
++            gst_caps_unref(caps);
++          }
++          gst_object_unref(filter);
++        });
++
+     auto stop_handler = event_bus->register_handler<immer::box<events::StopStreamEvent>>(
+         [session_id, pipeline](const immer::box<events::StopStreamEvent> &ev) {
+           if (std::to_string(ev->session_id) == session_id) {
+@@ -141,7 +156,7 @@ void start_video_producer(const std::string &session_id,
+           }
+         });
+ 
+-    return immer::array<immer::box<events::EventBusHandlers>>{std::move(stop_handler), std::move(stop_lobby_handler)};
++    return immer::array<immer::box<events::EventBusHandlers>>{std::move(stop_handler), std::move(stop_lobby_handler), std::move(resize_handler)};
+   });
+ }
+ 
+diff --git a/src/moonlight-server/wolf.cpp b/src/moonlight-server/wolf.cpp
+index 27c4a15..69b88fe 100644
+--- a/src/moonlight-server/wolf.cpp
++++ b/src/moonlight-server/wolf.cpp
+@@ -1,3 +1,5 @@
++#include <rest/uflinux-pairing.hpp>
++#include <state/sessions.hpp>
+ #include <api/api.hpp>
+ #include <atomic>
+ #include <audio/pulse_router.hpp>
+@@ -78,17 +80,6 @@ state::Host get_host_config(std::string_view pkey_filename, std::string_view cer
+   std::string host_base_state_folder = local_base_state_folder;
+   std::string host_xdg_runtime_dir = utils::get_env("XDG_RUNTIME_DIR", "/tmp/sockets");
+ 
+-  docker::DockerAPI docker_api(utils::get_env("WOLF_DOCKER_SOCKET", "/var/run/docker.sock"));
+-  if (auto container = introspect::get_current_container(docker_api)) {
+-    host_base_state_folder =
+-        introspect::get_host_path_for(*container, local_base_state_folder).value_or(local_base_state_folder);
+-    host_xdg_runtime_dir =
+-        introspect::get_host_path_for(*container, host_xdg_runtime_dir).value_or(host_xdg_runtime_dir);
+-  } else {
+-    logs::log(logs::warning,
+-              "Unable to get the container that is running Wolf, automatic mounts matching is disabled.");
+-  }
+-
+   return {state::DISPLAY_CONFIGURATIONS,
+           state::AUDIO_CONFIGURATIONS,
+           server_cert,
+@@ -130,45 +121,8 @@ std::optional<sessions::AudioServer> setup_audio_server(const std::string &host_
+   auto audio_server = audio::connect();
+   if (audio::connected(audio_server)) {
+     return {{.server = audio_server}};
+-  } else {
+-    logs::log(logs::info, "Starting PulseAudio docker container");
+-    docker::DockerAPI docker_api(utils::get_env("WOLF_DOCKER_SOCKET", "/var/run/docker.sock"));
+-    auto pulse_socket = fmt::format("{}/pulse-socket", runtime_dir);
+-
+-    /* Cleanup old leftovers, Pulse will fail to start otherwise */
+-    try {
+-      std::filesystem::remove(pulse_socket);
+-      std::filesystem::remove_all(fmt::format("{}/pulse", runtime_dir));
+-    } catch (const std::filesystem::filesystem_error &e) {
+-      logs::log(logs::warning, "Failed to remove old PulseAudio socket: {}", e.what());
+-    }
+-
+-    auto container = docker_api.create(
+-        docker::Container{
+-            .id = "",
+-            .name = "WolfPulseAudio",
+-            .image = utils::get_env("WOLF_PULSE_IMAGE", "ghcr.io/games-on-whales/pulseaudio:master"),
+-            .status = docker::CREATED,
+-            .ports = {},
+-            .mounts = {docker::MountPoint{.source = host_runtime_dir, .destination = "/tmp/pulse/", .mode = "rw"}},
+-            .env = {"XDG_RUNTIME_DIR=/tmp/pulse/", "UNAME=retro", "UID=1000", "GID=1000", "HOME=/home/retro"}},
+-        // The following is needed when using podman (or any container that uses SELINUX). This way we can access the
+-        // socket that is created by PulseAudio from other containers (including this one).
+-        R"({
+-                  "HostConfig" : {
+-                    "SecurityOpt" : ["label=disable"]
+-                  }
+-            })");
+-    if (container && docker_api.start_by_id(container.value().id)) {
+-      auto ms = std::stoi(utils::get_env("WOLF_PULSE_CONTAINER_TIMEOUT_MS", "2000"));
+-      std::this_thread::sleep_for(std::chrono::milliseconds(ms)); // TODO: Better way of knowing when ready?
+-      return {{.server = audio::connect(fmt::format("{}/pulse-socket", runtime_dir)), .container = container}};
+-    }
+   }
+-
+-  logs::log(logs::warning, "Failed to connect to any PulseAudio server, audio will not be available!");
+-
+-  return {};
++  return std::nullopt;
+ }
+ 
+ /**
+@@ -242,8 +196,7 @@ void run() {
+ 
+   auto audio_server = setup_audio_server(local_state->host->host_xdg_runtime_dir, runtime_dir);
+   // PulseAudio sink-input router (hostname -> session_id -> virtual_sink_<session>)
+-  auto pulse_router_state = std::make_shared<audio::PulseAudioRouterState>(audio_server->server);
+-  auto pulse_router_handlers = audio::setup_pulseaudio_router_handlers(local_state, pulse_router_state);
++
+   // Setup event handlers for Moonlight related events (Start/Stop stream, hotplug, etc)
+   auto moonlight_sess_handlers = sessions::setup_moonlight_handlers(local_state, runtime_dir, audio_server);
+   // Setup event handlers for player Lobbies
+@@ -253,6 +206,20 @@ void run() {
+   // SIGINT on container stop (stopsignal=INT) and waits stopwaitsecs for us to
+   // exit, so we use that window to tear everything down cleanly.
+   while (!shutdown_requested.load(std::memory_order_relaxed)) {
++    auto now = std::chrono::steady_clock::now();
++    auto sessions = local_state->running_sessions->load();
++    for (const auto &session : *sessions) {
++      auto detached = session.detached_since->load();
++      if (detached > 0 && now.time_since_epoch() - std::chrono::steady_clock::duration(detached) >= 5min) {
++        std::lock_guard lock(uflinux::session_mutex);
++        auto current = state::get_session_by_id(local_state->running_sessions->load(), session.session_id);
++        if (current && current->enet_secret_payload == session.enet_secret_payload &&
++            current->detached_since->load() == detached) {
++          local_state->event_bus->fire_event(immer::box<wolf::core::events::StopStreamEvent>(
++              wolf::core::events::StopStreamEvent{.session_id = session.session_id}));
++        }
++      }
++    }
+     std::this_thread::sleep_for(200ms);
+   }
+ 
+diff --git a/src/moonlight-protocol/nanors/assert.h b/src/moonlight-protocol/nanors/assert.h
+new file mode 100644
+--- /dev/null
++++ b/src/moonlight-protocol/nanors/assert.h
+@@ -0,0 +1,5 @@
++#ifndef WOLF_NANORS_ASSERT_H
++#define WOLF_NANORS_ASSERT_H
++/* musl redeclares __assert_fail on every inclusion of its assert.h. */
++#include_next <assert.h>
++#endif
+diff --git a/src/moonlight-protocol/nanors/rswrapper.c b/src/moonlight-protocol/nanors/rswrapper.c
+--- a/src/moonlight-protocol/nanors/rswrapper.c
++++ b/src/moonlight-protocol/nanors/rswrapper.c
+@@ -15,6 +15,10 @@
+ #define NDEBUG
+ #endif
+ 
++// Keep the libc declaration outside Clang's ISA-specific attribute scopes.
++// The local header also guards it when each variant includes rs.c.
++#include <assert.h>
++
+ #define DECORATE_FUNC_I(a, b) a##b
+ #define DECORATE_FUNC(a, b) DECORATE_FUNC_I(a, b)
+ 

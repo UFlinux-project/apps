@@ -110,6 +110,11 @@ build() {
 		UFLINUX_RDS_FEATURES="$_rds_features" \
 		RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/$pkgname" \
 			sh scripts/pgo-build.sh "$CTARGET"
+		if [ -f data/uflinux-rds-moonlight.initd ]; then
+			RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/$pkgname" \
+				cargo auditable build --release --frozen -p uflinux-rds-server \
+					--bin uflinux-moonlight-session --features pam
+		fi
 		return
 	fi
 	# --bins skips the wasm crate, which has no binary target.
@@ -127,6 +132,11 @@ package() {
 	install -Dm755 "$target/uflinux-rdsd" "$pkgdir/usr/bin/uflinux-rdsd"
 	install -Dm755 "$target/uflinux-rdsctl" "$pkgdir/usr/bin/uflinux-rdsctl"
 	install -Dm755 "$target/uflinux-rdp-session" "$pkgdir/usr/libexec/uflinux-rdp-session"
+	if [ -f data/uflinux-rds-moonlight.initd ]; then
+		install -Dm755 "$target/uflinux-moonlight-session" "$pkgdir/usr/libexec/uflinux-moonlight-session"
+		install -Dm755 data/uflinux-rds-moonlight.initd "$pkgdir/etc/init.d/uflinux-rds-moonlight"
+		install -Dm644 data/moonlight-regreet.toml "$pkgdir/usr/share/uflinux-rds-moonlight/regreet.toml"
+	fi
 	install -Dm755 "$target/uflinux-rds-web" "$pkgdir/usr/bin/uflinux-rds-web"
 	install -Dm755 "$target/uflinux-rds-system" "$pkgdir/usr/libexec/uflinux-rds-system"
 	install -Dm644 data/rds.json "$pkgdir/etc/uflinux/rds.json"
@@ -158,8 +168,13 @@ server() {
 	# LIBSEAT_BACKEND=logind - without it the session's audio policy cannot attach to
 	# the seat and logs an error on every login. Cross-package dependencies are
 	# unpinned: the versions belong to other recipes, including the distribution's.
-	depends="$pkgname=$pkgver-r$pkgrel wayland labwc xkbcli wl-clipboard pulseaudio-utils uflinux-defaults uflinux-settings-daemon dbus wireplumber-logind"
+	depends="$pkgname=$pkgver-r$pkgrel wayland labwc xkbcli wl-clipboard pulseaudio-utils uflinux-defaults uflinux-settings-daemon dbus pipewire pipewire-pulse wireplumber wireplumber-logind"
 	amove usr/libexec/uflinux-rdp-session
+	if [ -f "$pkgdir/usr/libexec/uflinux-moonlight-session" ]; then
+		provides="$pkgname-moonlight-session=$pkgver-r$pkgrel"
+		amove usr/libexec/uflinux-moonlight-session etc/init.d/uflinux-rds-moonlight
+		amove usr/share/uflinux-rds-moonlight
+	fi
 }
 
 web() {

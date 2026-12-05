@@ -1,0 +1,6 @@
+KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="uflinux-wolf", OPTIONS+="static_node=uinput"
+KERNEL=="uhid", MODE="0660", GROUP="uflinux-wolf"
+
+SUBSYSTEM=="input", ATTR{name}=="Wolf *virtual*", MODE="0600", OWNER="root", ENV{ID_SEAT}="seat9", TAG-="uaccess"
+SUBSYSTEMS=="input", ATTRS{name}=="Wolf *virtual*", MODE="0600", OWNER="root", ENV{ID_SEAT}="seat9", TAG-="uaccess"
+KERNEL=="hidraw*", ATTRS{uevent}=="*HID_NAME=Wolf *virtual*", MODE="0600", OWNER="root", ENV{ID_SEAT}="seat9", TAG-="uaccess"

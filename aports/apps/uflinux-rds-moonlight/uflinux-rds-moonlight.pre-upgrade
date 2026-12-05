@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+if ! getent group uflinux-wolf >/dev/null; then
+	addgroup -S uflinux-wolf
+fi
+if ! id -u uflinux-wolf >/dev/null 2>&1; then
+	adduser -S -D -H -h /var/lib/uflinux-rds-moonlight -s /sbin/nologin -G uflinux-wolf uflinux-wolf
+fi
+for group in render video; do
+	if getent group "$group" >/dev/null; then
+		case " $(id -Gn uflinux-wolf) " in
+			*" $group "*) ;;
+			*) addgroup uflinux-wolf "$group" ;;
+		esac
+	fi
+done

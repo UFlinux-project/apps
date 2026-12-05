@@ -1,0 +1,23 @@
+--- a/wayland-display-core/src/utils/vulkan_nv12.rs
++++ b/wayland-display-core/src/utils/vulkan_nv12.rs
+@@ -259,7 +259,10 @@
+ const TRANSITION_SLOT_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+ /// `_IOW('b', 3, struct dma_buf_import_sync_file)` from `<linux/dma-buf.h>`.
+ const fn iow(ty: u32, nr: u32, size: u32) -> libc::c_ulong {
+-    ((1u32 << 30) | (size << 16) | (ty << 8) | nr) as libc::c_ulong
++    // PowerPC uses the Linux asm-generic field positions with different
++    // direction bits. The request fits in 32 bits on all supported targets.
++    let write = if cfg!(target_arch = "powerpc64") { 4u32 << 29 } else { 1u32 << 30 };
++    (write | (size << 16) | (ty << 8) | nr) as libc::c_ulong
+ }
+ const DMA_BUF_IOCTL_IMPORT_SYNC_FILE: libc::c_ulong =
+     iow(0x62, 3, std::mem::size_of::<DmaBufImportSyncFile>() as u32);
+@@ -2058,7 +2061,7 @@
+                 flags,
+                 fd: sync_fd.as_raw_fd(),
+             };
+-            if libc::ioctl(target, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &arg as *const _) == 0 {
++            if libc::ioctl(target, DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _, &arg as *const _) == 0 {
+                 Ok(())
+             } else {
+                 Err(std::io::Error::last_os_error())

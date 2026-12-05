@@ -45,7 +45,7 @@ BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # is no lockfile: each recipe carries its own pin and has a pinner script that
 # keeps it current, so the list is short enough to write out.
 PACKAGES = sorted(["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
-                   "uflinux-software"])
+                   "uflinux-rds-moonlight", "uflinux-software"])
 # Every origin a published APK may carry. Most are recipes this repository builds,
 # but the web browser arrives prebuilt from its own repository (see
 # scripts/webbrowser-release.py) and its .PKGINFO names that repository as its

@@ -1,0 +1,99 @@
+# Maintainer: UFLinux contributors <noreply@uflinux.org>
+pkgname=uflinux-rds-moonlight
+pkgver=2026.12
+pkgrel=0
+pkgdesc="Native Wolf GameStream server for UFLinux Remote Desktop"
+url="https://github.com/games-on-whales/wolf"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="MIT AND LGPL-2.1-only"
+subpackages="$pkgname-doc"
+makedepends="cmake samurai meson cargo cargo-c git linux-headers clang23 clang23-dev lld23 llvm23
+	gstreamer-dev gst-plugins-base-dev gst-plugins-bad-dev glib-dev
+	curl-dev openssl-dev libdrm-dev pciutils-dev icu-dev pulseaudio-dev
+	libinput-dev libevdev-dev eudev-dev libxkbcommon-dev
+	mesa-dev wayland-dev wayland-protocols libx11-dev libxcb-dev pixman-dev"
+checkdepends="gstreamer-tools gst-plugins-base gst-plugins-ugly mesa-dri-gallium xkeyboard-config"
+options="net"
+install="$pkgname.pre-install $pkgname.pre-upgrade"
+_wolf=1794ab4444981d4e03f71ab729f3a1d2cafcdf4b
+_display=a4148c13a450388e5185fdbd3cb63275c85c1282
+_interpipe=0c454917cb3cf4f2b2f2729f5f72a4dee072c7c9
+source="wolf-$_wolf.tar.gz::https://codeload.github.com/games-on-whales/wolf/tar.gz/$_wolf
+	gst-wayland-display-$_display.tar.gz::https://codeload.github.com/games-on-whales/gst-wayland-display/tar.gz/$_display
+	gst-interpipe-$_interpipe.tar.gz::https://codeload.github.com/games-on-whales/gst-interpipe/tar.gz/$_interpipe
+	native.diff wayland-musl.diff 85-uflinux-wolf.rules"
+builddir="$srcdir/wolf-$_wolf"
+_display_target="${CARGO_TARGET_DIR:-$srcdir/display-build}"
+export LIBCLANG_PATH=/usr/lib/llvm23/lib
+
+prepare() {
+	default_prepare
+	patch -p1 < "$srcdir/native.diff"
+	patch -d "$srcdir/gst-wayland-display-$_display" -p1 < "$srcdir/wayland-musl.diff"
+	cargo fetch --locked --target="$CTARGET" --manifest-path "$srcdir/gst-wayland-display-$_display/Cargo.toml"
+}
+
+build() {
+	local release_flags="-O3 -DNDEBUG -flto=thin"
+	cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
+		-DCMAKE_AR=/usr/lib/llvm23/bin/llvm-ar -DCMAKE_RANLIB=/usr/lib/llvm23/bin/llvm-ranlib \
+		-DCMAKE_C_FLAGS_RELEASE="$release_flags" -DCMAKE_CXX_FLAGS_RELEASE="$release_flags" \
+		-DCMAKE_EXE_LINKER_FLAGS_RELEASE="-fuse-ld=lld -flto=thin" \
+		-DBUILD_SHARED_LIBS=OFF -DADD_STACKTRACE_INFO=OFF -DBUILD_TESTING=OFF
+	cmake --build build --target wolf --parallel "${CARGO_BUILD_JOBS:-2}"
+	meson setup "$srcdir/interpipe-build" "$srcdir/gst-interpipe-$_interpipe" \
+		--prefix=/usr --libdir=lib -Denable-gtk-doc=false
+	meson compile -C "$srcdir/interpipe-build"
+	local cuda=
+	if pkg-config --exists gstreamer-cuda-1.0; then
+		cuda=--features=cuda
+	fi
+	cargo cinstall --locked --offline --release --target="$CTARGET" --target-dir="$_display_target" \
+		-p gst-plugin-wayland-display $cuda \
+		--destdir="$srcdir/display-install" --prefix=/usr --libdir=/usr/lib \
+		--manifest-path "$srcdir/gst-wayland-display-$_display/Cargo.toml"
+}
+
+check() {
+	# The interpipe stream sync test compares timestamps from live pipelines.
+	meson test -C "$srcdir/interpipe-build" --num-processes 1 --print-errorlogs
+	local runtime="$srcdir/software-display-check"
+	install -d -m 0700 "$runtime"
+	XDG_RUNTIME_DIR="$runtime" GST_PLUGIN_PATH="$srcdir/display-install/usr/lib/gstreamer-1.0" \
+		timeout 30s gst-launch-1.0 -q waylanddisplaysrc render-node=software num-buffers=12 ! \
+		video/x-raw,width=640,height=360,framerate=30/1 ! videoconvert ! \
+		x264enc tune=zerolatency speed-preset=ultrafast ! fakesink
+}
+
+package() {
+	# Record UFLinux runtime dependencies here so the Alpine-only builder can
+	# compile this package before the session worker, greeter and desktop ship.
+	depends="uflinux-rds-moonlight-session uflinux-regreet uflinux-desktop
+		openrc dbus eudev eudev-openrc kmod pipewire pipewire-pulse
+		wireplumber pulseaudio-utils xwayland xkeyboard-config xdg-user-dirs mako font-noto
+		gstreamer>=1.28 gst-plugins-base>=1.28 gst-plugins-good gst-plugins-bad>=1.28 gst-plugins-ugly
+		mesa-egl mesa-gbm mesa-gles mesa-dri-gallium mesa-va-gallium"
+	case "$CARCH" in
+		x86_64) depends="$depends libva-intel-driver intel-media-driver" ;;
+	esac
+
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/Wolf"
+	install -Dm644 "$srcdir/gst-interpipe-$_interpipe/COPYING" "$pkgdir/usr/share/licenses/$pkgname/GstInterpipe"
+	install -Dm644 "$srcdir/gst-wayland-display-$_display/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/GstWaylandDisplay"
+	install -Dm644 "$srcdir/85-uflinux-wolf.rules" "$pkgdir/usr/lib/udev/rules.d/85-uflinux-wolf.rules"
+	install -Dm755 build/src/moonlight-server/wolf "$pkgdir/usr/libexec/uflinux-rds-wolf"
+	DESTDIR="$pkgdir" meson install -C "$srcdir/interpipe-build" --no-rebuild
+	local display_plugin=usr/lib/gstreamer-1.0/libgstwaylanddisplaysrc.so
+	install -Dm755 "$srcdir/display-install/$display_plugin" "$pkgdir/$display_plugin"
+	rm -rf "$pkgdir/usr/lib/pkgconfig"
+}
+
+sha512sums="
+2abc2eae492cae4a7fd236baeb19ef2fe966443662de0c757f07f4b85c9b003c987b6a3218fa352eb53199e590b6241e8d970e59e013d4f4c20c9e4dc259aaa6  wolf-1794ab4444981d4e03f71ab729f3a1d2cafcdf4b.tar.gz
+367c5eed8f28b685418b8cf88030e0fcc3b8f9d04e64dc34084b9271afd2d7d3315f7002c0ca35b81053cfa9793dde59a347878d885c189583fe2938a13019ff  gst-wayland-display-a4148c13a450388e5185fdbd3cb63275c85c1282.tar.gz
+c4a068ae3e4df9878f0b2e7b239877de9ed6a1877d9aaaa33bac523ecdcda72e352765c7f5cde1a4728f6a480aceaa52d6628a9c4b62752776f7af6a9a7ba930  gst-interpipe-0c454917cb3cf4f2b2f2729f5f72a4dee072c7c9.tar.gz
+a50796ef35920d2748ce7e4e4dfc94bc5a8e1e76e9dc9c2312c802df46486d25e8257c9c35de69122f8c6348aa07429c1870c8c02bc364b02b09b69c6b641337  native.diff
+f7fbfafd79b5b405ac607aebed46e6010b0521348876b24e19c1a5b60ebc80d539d7a519fa0ff6c26617b064e617ab0225027d84ce154ad0113161e369c5be55  wayland-musl.diff
+6b8d31038ca940a66c7978028484d0c51682b780993c63aba2a8e1d0b0dea8c82a13ddaa87f0ea8c0acaebd44ac7af0817d0d972812d88e9699328a4cf196c04  85-uflinux-wolf.rules
+"
