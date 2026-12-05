@@ -61,11 +61,18 @@ jobs:
           # anywhere under aports/ is covered without editing this step. The
           # prunes keep a local build's unpacked source tree out of the way: on CI
           # it does not exist, but the same command should be runnable after
-          # building in place.
+          # building in place. The package install scripts belong in this walk too:
+          # they are the first thing that runs on somebody's machine, on a machine
+          # nobody here can debug, and abuild collects them by file name rather than
+          # by being told they exist, so a typo in one is a broken install rather
+          # than a build failure.
           mapfile -t shell_files < <(
             find aports scripts \
               \( -name src -o -name pkg -o -name tmp \) -prune -o \
-              \( -name '*.sh' -o -name APKBUILD \) -print | sort
+              \( -name '*.sh' -o -name APKBUILD \
+                 -o -name '*.pre-install' -o -name '*.post-install' \
+                 -o -name '*.pre-upgrade' -o -name '*.post-upgrade' \
+                 -o -name '*.pre-deinstall' -o -name '*.post-deinstall' \) -print | sort
           )
           echo "Checking ${#shell_files[@]} shell files"
           shellcheck -S warning "${shell_files[@]}"
