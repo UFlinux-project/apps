@@ -35,11 +35,18 @@ prepare() {
 
 build() {
 	local release_flags="-O3 -DNDEBUG -flto=thin"
+	# Boost.Context 1.87 expects ppc64 as its assembly source name.
+	local context_arch="$CARCH"
+	case "$CARCH" in
+		aarch64) context_arch=arm64 ;;
+		ppc64le) context_arch=ppc64 ;;
+	esac
 	cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
 		-DCMAKE_AR=/usr/lib/llvm23/bin/llvm-ar -DCMAKE_RANLIB=/usr/lib/llvm23/bin/llvm-ranlib \
 		-DCMAKE_C_FLAGS_RELEASE="$release_flags" -DCMAKE_CXX_FLAGS_RELEASE="$release_flags" \
 		-DCMAKE_EXE_LINKER_FLAGS_RELEASE="-fuse-ld=lld -flto=thin" \
+		-DBOOST_CONTEXT_ARCHITECTURE="$context_arch" \
 		-DBUILD_SHARED_LIBS=OFF -DADD_STACKTRACE_INFO=OFF -DBUILD_TESTING=OFF
 	cmake --build build --target wolf --parallel "${CARGO_BUILD_JOBS:-2}"
 	meson setup "$srcdir/interpipe-build" "$srcdir/gst-interpipe-$_interpipe" \
