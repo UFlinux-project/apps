@@ -23,7 +23,7 @@ doas wget -qO /etc/apk/keys/uflinux-webbrowser.ec384.pub "$REPO/uflinux-webbrows
 doas mkdir -p /etc/apk/repositories.d
 printf '%s\n' "$REPO" | doas tee /etc/apk/repositories.d/uflinux-apps.list >/dev/null
 doas apk update
-doas apk add uflinux-software uflinux-files mission-center uflinux-hardinfo2 uflinux-webbrowser
+doas apk add uflinux-software uflinux-files mission-center uflinux-hardinfo2 uflinux-rds uflinux-webbrowser
 ```
 
 Packages are signed with the apps repository's ECDSA key over P-384. The
@@ -49,6 +49,7 @@ Re-signing it here would break the signature it arrives with - see
 | `uflinux-hardinfo2` | [uflinux-hardinfo2-gtk4](https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4) | C, GTK4 fork of hardinfo2; pinned to the head of upstream's default branch, since upstream has no releases. Built with clang and full LTO at `-Os` |
 | `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
 
+| `uflinux-rds`, `-server`, `-web`, `-system`, `-vaapi` | [uflinux-rds](https://github.com/UFlinux-project/uflinux-rds) | Rust, IronRDP-based Remote Desktop Services: the broker, the per-user session process, the web gateway and the polkit helper, split into one subpackage per privilege boundary; the browser client is a `wasm32-unknown-unknown` build embedded in the gateway. Pinned to the head of upstream's default branch, since upstream has no releases. The distribution's images install it and leave the service stopped |
 | `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox](https://www.mozilla.org/firefox/) | Not built here: republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. `x86_64` and `aarch64` only |
 
 The Craft apps were built and indexed here up to and including `v2026.12.05`.
@@ -81,23 +82,28 @@ scripts/webbrowser-release.py    record / verify / download the republished brow
 scripts/publish-gate.py          refuse to publish a repository older than the deployed one
 scripts/update-files.py          re-pins uflinux-files to upstream's default branch
 scripts/update-hardinfo2.py      re-pins uflinux-hardinfo2 to upstream's default branch
+scripts/update-rds.py            re-pins uflinux-rds to upstream's default branch
 scripts/update-software.py       re-pins uflinux-software to upstream's default branch
 scripts/update-mission-center.py re-pins mission-center to its newest upstream release
 scripts/collect-packages.py      turns workflow artifacts back into out/packages/<arch>/
 .github/workflows/build.yml      build every package, then publish the repository
-.github/workflows/update.yml     daily: bump the four pinned recipes, release if upstream moved
+.github/workflows/update.yml     daily: bump the five pinned recipes, release if upstream moved
 ```
 
 Every recipe here is hand-written, with its pin in the recipe itself and a pinner
 script that keeps it current: `aports/apps/uflinux-files/APKBUILD`,
 `aports/apps/uflinux-hardinfo2/APKBUILD`,
-`aports/apps/mission-center/APKBUILD` and
+`aports/apps/mission-center/APKBUILD`,
+`aports/apps/uflinux-rds/APKBUILD` and
 `aports/apps/uflinux-software/APKBUILD`. There is no generated recipe and no
 lockfile to keep in step with one, so nothing to regenerate before a commit. The
 mission-center and uflinux-software directories also
 hold the three files their PGO pipelines are made of - the driver shell script,
 the trainer and the mock-based self-test - which are `source` entries of the
-recipe rather than stray files.
+recipe rather than stray files. Remote Desktop's pipeline lives in its own
+repository instead, because it is a property of the workspace it trains: the
+recipe only puts `cargo-pgo` and the BOLT tools on `PATH` and calls
+`scripts/pgo-build.sh`.
 
 ## Building locally
 
@@ -117,13 +123,18 @@ sudo scripts/build.sh --stage index
 
 Useful details:
 
-- Native `x86_64` and `aarch64` builds of `uflinux-files`, `mission-center` and
+- Native `x86_64` and `aarch64` builds of `uflinux-files`, `mission-center`,
+  `uflinux-rds` and
   `uflinux-software` train their executables with a PGO and BOLT pipeline. The build first compiles
   the pinned `llvm23-bolt` build-tool recipe locally; it is not published as an
   app. Training uses a headless compositor and private D-Bus sessions, and
   checks the optimized executables before packaging. Mission Center builds the
   gatherer first and trains it on its own, then trains the UI, which spawns that
-  gatherer. The software centre trains the refresh helper headlessly first, on a
+  gatherer. Remote Desktop trains all five daemons and the control client by
+  starting the broker, logging in through the web gateway and opening a headless
+  session; its pipeline scripts are part of that workspace rather than of this
+  repository, because they describe how one program is used. The software centre
+  trains the refresh helper headlessly first, on a
   real index of the machine's own repositories, and then the window, which is
   seeded with the catalogue that refresh wrote and driven over its exported
   actions; its privileged helper is built plainly, because it needs root and a
@@ -159,6 +170,7 @@ Useful details:
 
 Before pushing, the checks CI runs are all local: `python3 scripts/update-files.py --check`,
 `python3 scripts/update-hardinfo2.py --check`,
+`python3 scripts/update-rds.py --check`,
 `python3 scripts/update-software.py --check`,
 `python3 scripts/update-mission-center.py --check`,
 `python3 scripts/check-distfiles.py` (the files a recipe ships rather than
@@ -175,11 +187,13 @@ See [docs/adding-an-app.md](docs/adding-an-app.md) for the details.
 
 Every day, `.github/workflows/update.yml` runs `scripts/update-files.py` for
 the file manager, `scripts/update-hardinfo2.py` for the system monitor fork,
+`scripts/update-rds.py` for the remote desktop broker,
 `scripts/update-software.py` for the software centre and
 `scripts/update-mission-center.py` for Mission Center. The file manager's upstream
 has no releases to resolve, so that script pins the recipe to the head of the
 default branch in the [UFLinux Files source repository](https://github.com/UFlinux-project/uflinux-files).
-The hardinfo2 fork and the [store repository](https://github.com/UFlinux-project/store)
+The hardinfo2 fork, [Remote Desktop Services](https://github.com/UFlinux-project/uflinux-rds) and
+the [store repository](https://github.com/UFlinux-project/store)
 have the same problem, and their scripts do the same thing there, reading the
 version out of each tarball's `CMakeLists.txt` or root `Cargo.toml` instead of a
 manifest. Mission Center does have releases, so its script resolves GitLab's

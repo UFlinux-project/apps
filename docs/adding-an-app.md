@@ -85,11 +85,12 @@ differ - a new nvtop pin means downloading and vendoring a new tarball by hand.
 ## Adding a package
 
 Every recipe here is hand-written, with its pin and its checksums maintained in
-this repository: `uflinux-files`, `uflinux-hardinfo2`, `mission-center` and
+this repository: `uflinux-files`, `uflinux-hardinfo2`, `mission-center`,
+`uflinux-rds` and
 `uflinux-software`. Files and Mission Center are adapted from the packaging
-upstream already ships; hardinfo2 and the software centre publish none at all, so
-their recipes are written from that project's build options. The rules that apply
-to any recipe here:
+upstream already ships; hardinfo2, Remote Desktop and the software centre publish
+none at all, so their recipes are written from that project's build options. The
+rules that apply to any recipe here:
 
 - One directory per package under `aports/apps/`, and nothing in it that is not
   listed in `$source`. abuild only warns about a stray file, so the warning is

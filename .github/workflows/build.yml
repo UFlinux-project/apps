@@ -124,6 +124,12 @@ jobs:
         # job is meant to act on it.
         run: python3 scripts/update-mission-center.py --check ||
           echo "::warning::mission-center is behind upstream's newest release, run scripts/update-mission-center.py"
+      - name: Check that uflinux-rds tracks upstream
+        # Same rule as the steps above: Remote Desktop Services has no releases, so
+        # being behind the broker's default branch is normal and only the daily
+        # update job is meant to act on it.
+        run: python3 scripts/update-rds.py --check ||
+          echo "::warning::uflinux-rds is behind upstream's default branch, run scripts/update-rds.py"
       - name: Check that the web browser release can be downloaded
         # The browser is not built here; it is republished from its own
         # repository's release (scripts/webbrowser-release.py), so this is the

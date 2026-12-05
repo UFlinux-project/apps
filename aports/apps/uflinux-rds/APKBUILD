@@ -1,0 +1,186 @@
+# Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
+#
+# Remote Desktop Services: the broker, the per-user session process, the web gateway
+# and the authorized system helper. Images install it and leave the service stopped;
+# Settings is what turns it on, which is why it is an application of the desktop rather
+# than part of the base system.
+#
+# The recipe and the workspace used to live in the distribution repository, and moved
+# here for 3.25. The reason they were there at all was the toolchain: the optimized
+# build needs llvm-bolt, and the distribution does not carry a BOLT package, so the
+# recipe built one out of the LLVM source tarball on every native shard. This repository
+# already builds llvm23-bolt once, from ../build-tools/llvm23-bolt, for three other
+# packages, so the same package now serves this one and the recipe lost a build step
+# that took longer than the package it was building.
+#
+# The source is https://github.com/UFlinux-project/uflinux-rds, pinned below by commit;
+# scripts/update-rds.py maintains the pin, the version and the checksum.
+pkgname=uflinux-rds
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
+url="https://github.com/UFlinux-project/uflinux-rds"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="GPL-3.0-only"
+depends="$pkgname-server=$pkgver-r$pkgrel $pkgname-web=$pkgver-r$pkgrel $pkgname-system=$pkgver-r$pkgrel
+	linux-pam openrc"
+# clang23-dev and linux-pam-dev: the `pam` crate runs bindgen, which needs an
+# unversioned libclang.so plus the libpam headers. wayland-dev: wayland-sys resolves its
+# libraries with pkg-config at build time. cmake and perl: aws-lc-sys (through rustls)
+# builds with CMake. rust-wasm, wasm-bindgen, Binaryen and Brotli: the browser client,
+# compiled in prepare() before the gateway embeds it, and precompressed with it.
+makedepends="cargo cargo-auditable pkgconf musl-dev gcc cmake perl clang23-dev linux-pam-dev
+	wayland-dev glib-dev zlib-dev zstd-dev rust-wasm wasm-bindgen binaryen brotli"
+subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
+	$pkgname-system:system $pkgname-vaapi:vaapi"
+options="net"
+# The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
+_commit="3650d6279a6186508f4c2b44f35252639a08e2d7"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+builddir="$srcdir/$pkgname-$_commit"
+# Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
+# so the vaapi feature costs nothing at build time and the runtime packages live in the
+# opt-in $pkgname-vaapi subpackage.
+_rds_features="uflinux-rds-gateway/pam,uflinux-rds-server/pam,uflinux-rds-server/h264-vaapi,uflinux-rds-server/h264-software"
+case "$CARCH:${UFLINUX_RDS_PGO:-1}" in
+	x86_64:1|aarch64:1)
+		# The training workloads run the shipped binaries against a private bus, so
+		# they need dbus and coreutils; labwc, a font and wtype come along unchanged
+		# from the recipe's distribution past, because a workload that cannot start
+		# something fails the build rather than skipping it, and that is a lesson
+		# worth paying two megabytes of makedepends for.
+		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu wtype dbus coreutils"
+		_pgo=true ;;
+	*) _pgo=false ;;
+esac
+export CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+# The workspace pins its release profile with plain assignments, which would override
+# what scripts/build.py exports for an emulated build. Assign these only when unset, so
+# the environment wins, exactly as the other Rust recipes here do.
+: "${CARGO_PROFILE_RELEASE_OPT_LEVEL:=s}"
+: "${CARGO_PROFILE_RELEASE_LTO:=fat}"
+: "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:=8}"
+: "${CARGO_PROFILE_RELEASE_PANIC:=abort}"
+export CARGO_PROFILE_RELEASE_OPT_LEVEL
+export CARGO_PROFILE_RELEASE_LTO
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+export CARGO_PROFILE_RELEASE_PANIC
+# pam-sys' bindgen invocation cannot find libclang without this on Alpine.
+export LIBCLANG_PATH=/usr/lib/llvm23/lib
+
+prepare() {
+	default_prepare
+	# The wasm client is a second target, so fetch both target graphs.
+	cargo fetch --locked --target="$CTARGET" --target wasm32-unknown-unknown
+	# The gateway embeds the client with include_bytes!, so it has to exist before
+	# anything is compiled.
+	sh scripts/build-wasm.sh
+	if $_pgo; then
+		# cargo-pgo is not packaged for Alpine, so it is built per build, and the
+		# BOLT tools it wants are llvm23-bolt's, already installed by the build
+		# script because this recipe asked for them.
+		CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
+			cargo install cargo-pgo --locked --version 0.3.0 --root "$srcdir/pgo-tools"
+	fi
+	# Source bundles normalize timestamps. Never reuse stale workspace binaries. The
+	# wasm crate is excluded: its artifact is the client embedded above.
+	local packages="-p uflinux-rds-common -p uflinux-rds-codec -p uflinux-rds-wayland
+		-p uflinux-rds-broker -p uflinux-rds-gateway -p uflinux-rds-server
+		-p uflinux-rds-ctl -p uflinux-rds-system"
+	# shellcheck disable=SC2086
+	cargo clean $packages
+	# shellcheck disable=SC2086
+	cargo clean --release $packages
+}
+
+build() {
+	# abuild enables Rust debug info when a -dbg subpackage exists.
+	unset CARGO_PROFILE_RELEASE_DEBUG
+	if $_pgo; then
+		# scripts/pgo-build.sh in the source drives cargo-pgo three times over the
+		# workspace and installs the optimized binaries where package() looks. It
+		# puts its own llvm-bolt in front of the real one on aarch64, to pass
+		# --drop-cortex-a53-843419-veneers: Alpine's linker puts the erratum
+		# workaround veneers in the binary and BOLT refuses to rewrite one until it
+		# is told to drop them, which is safe here because the rewrite replaces
+		# every branch anyway. That is the flag the recipes here set with a shim of
+		# their own; this one carries it in the workspace that needs it.
+		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
+		UFLINUX_RDS_FEATURES="$_rds_features" \
+		RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/$pkgname" \
+			sh scripts/pgo-build.sh "$CTARGET"
+		return
+	fi
+	# --bins skips the wasm crate, which has no binary target.
+	RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$builddir=/usr/src/$pkgname" \
+		cargo auditable build --workspace --bins --release --frozen \
+			--features "$_rds_features"
+}
+
+check() {
+	cargo test --workspace --frozen --features "$_rds_features"
+}
+
+package() {
+	local target="${CARGO_TARGET_DIR:-target}/release"
+	install -Dm755 "$target/uflinux-rdsd" "$pkgdir/usr/bin/uflinux-rdsd"
+	install -Dm755 "$target/uflinux-rdsctl" "$pkgdir/usr/bin/uflinux-rdsctl"
+	install -Dm755 "$target/uflinux-rdp-session" "$pkgdir/usr/libexec/uflinux-rdp-session"
+	install -Dm755 "$target/uflinux-rds-web" "$pkgdir/usr/bin/uflinux-rds-web"
+	install -Dm755 "$target/uflinux-rds-system" "$pkgdir/usr/libexec/uflinux-rds-system"
+	install -Dm644 data/rds.json "$pkgdir/etc/uflinux/rds.json"
+	# The web gateway writes its self-signed material here on first start. It is
+	# mode 0750 so the private key it creates (0640) stays unreadable by users; the
+	# broker runs as root, which owns the directory.
+	install -d -m 0750 "$pkgdir/var/lib/uflinux-rds"
+	install -Dm644 data/uflinux-rds.pam "$pkgdir/etc/pam.d/uflinux-rds"
+	install -Dm755 data/uflinux-rds.initd "$pkgdir/etc/init.d/uflinux-rds"
+	install -Dm644 data/uflinux-rds.confd "$pkgdir/etc/conf.d/uflinux-rds"
+	install -Dm644 data/org.uflinux.Rds.System1.service \
+		"$pkgdir/usr/share/dbus-1/system-services/org.uflinux.Rds.System1.service"
+	install -Dm644 data/org.uflinux.Rds.System1.conf \
+		"$pkgdir/usr/share/dbus-1/system.d/org.uflinux.Rds.System1.conf"
+	install -Dm644 data/org.uflinux.rds.policy \
+		"$pkgdir/usr/share/polkit-1/actions/org.uflinux.rds.policy"
+	install -Dm644 data/60-uflinux-rds.rules \
+		"$pkgdir/usr/share/polkit-1/rules.d/60-uflinux-rds.rules"
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
+
+server() {
+	pkgdesc="Per-user RDP session process for UFLinux Remote Desktop Services"
+	# A session runs the distro launcher, so the subpackage pulls in the chain it
+	# execs: uflinux-session and uflinux-compositor (uflinux-defaults), the renderer
+	# probe (uflinux-settings-daemon), dbus-run-session (dbus), labwc itself, and the
+	# logind session tracker wireplumber needs once a session exports
+	# LIBSEAT_BACKEND=logind - without it the session's audio policy cannot attach to
+	# the seat and logs an error on every login. Cross-package dependencies are
+	# unpinned: the versions belong to other recipes, including the distribution's.
+	depends="$pkgname=$pkgver-r$pkgrel wayland labwc xkbcli wl-clipboard pulseaudio-utils uflinux-defaults uflinux-settings-daemon dbus wireplumber-logind"
+	amove usr/libexec/uflinux-rdp-session
+}
+
+web() {
+	pkgdesc="Web client gateway for UFLinux Remote Desktop Services"
+	depends="$pkgname=$pkgver-r$pkgrel"
+	amove usr/bin/uflinux-rds-web
+}
+
+system() {
+	pkgdesc="Authorized UFLinux Remote Desktop system helper"
+	depends="polkit-elogind dbus elogind glib openrc busybox-openrc $pkgname=$pkgver-r$pkgrel"
+	amove usr/libexec/uflinux-rds-system usr/share/dbus-1/system-services usr/share/dbus-1/system.d
+	amove usr/share/polkit-1
+}
+
+vaapi() {
+	pkgdesc="Hardware H.264 encoding support for UFLinux Remote Desktop Services"
+	depends="$pkgname-server=$pkgver-r$pkgrel ffmpeg openh264 libva"
+	install -d "$subpkgdir"
+}
+
+sha512sums="
+27bb7fe42faef5ce37f020a4b0dcc65dfe7b46c302dc45f00b2f626a922272524cdcbaf2b895fa69df5731a9c076eaa0a92bb7700b12803cae47e89b5cc581ff  uflinux-rds-3650d6279a6186508f4c2b44f35252639a08e2d7.tar.gz
+"

@@ -42,7 +42,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every package this repository builds. Each recipe carries its own pin, and
 # dependency_digest() already hashes the recipes, so nothing is version-locked in
 # a separate file the matrix would have to read.
-PACKAGES = ["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"]
+PACKAGES = ["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
+            "uflinux-software"]
 
 
 def package_names():

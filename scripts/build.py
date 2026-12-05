@@ -44,7 +44,8 @@ BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # Every package built here, one directory and one hand-written recipe each. There
 # is no lockfile: each recipe carries its own pin and has a pinner script that
 # keeps it current, so the list is short enough to write out.
-PACKAGES = sorted(["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-software"])
+PACKAGES = sorted(["mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
+                   "uflinux-software"])
 # Every origin a published APK may carry. Most are recipes this repository builds,
 # but the web browser arrives prebuilt from its own repository (see
 # scripts/webbrowser-release.py) and its .PKGINFO names that repository as its
@@ -649,14 +650,16 @@ class Build:
             # Build its Alpine tool package locally before resolving the PGO
             # recipes' dependencies; it is not available in the Alpine
             # repositories, and every hand-written recipe that uses it - Files,
-            # Mission Center, the software centre - installs it.
+            # Mission Center, the software centre, Remote Desktop - installs it.
             pgo = not emulated and self.arch in {"x86_64", "aarch64"}
             pgo_env = {
                 "UFLINUX_FILES_PGO": "1" if pgo else "0",
                 "MISSION_CENTER_PGO": "1" if pgo else "0",
+                "UFLINUX_RDS_PGO": "1" if pgo else "0",
                 "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
             }
-            if pgo and {"uflinux-files", "mission-center", "uflinux-software"} & set(self.args.selected()):
+            if pgo and {"uflinux-files", "mission-center", "uflinux-rds",
+                        "uflinux-software"} & set(self.args.selected()):
                 directory = "cd /project/aports/build-tools/llvm23-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
