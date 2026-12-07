@@ -1,0 +1,497 @@
+diff --git a/platform-linux/src/bin/missioncenter-telemetry.rs b/platform-linux/src/bin/missioncenter-telemetry.rs
+new file mode 100644
+index 0000000..26a46e0
+--- /dev/null
++++ b/platform-linux/src/bin/missioncenter-telemetry.rs
+@@ -0,0 +1,155 @@
++use std::collections::BTreeMap;
++use std::io::{BufRead, BufReader};
++use std::process::{Command, Stdio};
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++#[path = "../cpu/power_draw.rs"]
++mod power_draw;
++
++type NetworkTotals = Vec<(u32, u64, u64)>;
++
++struct Telemetry {
++    snapshot: Option<NetworkTotals>,
++    power_draw: Option<power_draw::PowerDraw>,
++    last_power_sample: Instant,
++    watts: Option<f32>,
++    last_request: Instant,
++}
++
++struct Service(Arc<Mutex<Telemetry>>);
++
++#[zbus::interface(name = "org.uflinux.MissionCenter.Telemetry1")]
++impl Service {
++    fn network_totals(&self) -> (bool, NetworkTotals) {
++        let mut state = self.0.lock().unwrap();
++        state.last_request = Instant::now();
++        (
++            state.snapshot.is_some(),
++            state.snapshot.clone().unwrap_or_default(),
++        )
++    }
++
++    fn cpu_power(&self) -> (bool, f64) {
++        let mut state = self.0.lock().unwrap();
++        state.last_request = Instant::now();
++        if state.last_power_sample.elapsed() >= Duration::from_secs(1) {
++            state.watts = state
++                .power_draw
++                .as_mut()
++                .and_then(power_draw::PowerDraw::update);
++            state.last_power_sample = Instant::now();
++        }
++        (
++            state.watts.is_some(),
++            f64::from(state.watts.unwrap_or_default()),
++        )
++    }
++}
++
++fn totals(line: &str) -> Option<(u32, u64, u64)> {
++    let (process, received) = line.rsplit_once('\t')?;
++    let (process, sent) = process.rsplit_once('\t')?;
++    let (process, uid) = process.rsplit_once('/')?;
++    uid.parse::<u32>().ok()?;
++    let (_, pid) = process.rsplit_once('/')?;
++    let pid = pid.parse::<u32>().ok().filter(|pid| *pid != 0)?;
++    let bytes = |value: &str| {
++        let value = value.parse::<f64>().ok()?;
++        (value.is_finite() && value >= 0.0 && value < u64::MAX as f64).then_some(value as u64)
++    };
++    Some((pid, bytes(sent)?, bytes(received)?))
++}
++
++#[tokio::main(flavor = "current_thread")]
++async fn main() -> anyhow::Result<()> {
++    let now = Instant::now();
++    let state = Arc::new(Mutex::new(Telemetry {
++        snapshot: None,
++        power_draw: power_draw::PowerDraw::default(),
++        last_power_sample: now,
++        watts: None,
++        last_request: now,
++    }));
++    let _bus = zbus::connection::Builder::system()?
++        .name("org.uflinux.MissionCenter.Telemetry1")?
++        .serve_at(
++            "/org/uflinux/MissionCenter/Telemetry1",
++            Service(state.clone()),
++        )?
++        .build()
++        .await?;
++
++    let mut child = Command::new("/usr/sbin/nethogs")
++        .args(["-t", "-v", "2", "-C"])
++        .env_clear()
++        .env("LC_ALL", "C")
++        .stdin(Stdio::null())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::null())
++        .spawn()
++        .ok();
++    let reader = child
++        .as_mut()
++        .and_then(|child| child.stdout.take())
++        .map(|stdout| {
++            let state = state.clone();
++            std::thread::spawn(move || {
++                let mut reader = BufReader::new(stdout);
++                let mut line = Vec::new();
++                let mut frame = BTreeMap::<u32, (u64, u64)>::new();
++                let mut refreshing = false;
++                while reader
++                    .read_until(b'\n', &mut line)
++                    .is_ok_and(|count| count != 0)
++                {
++                    let text = String::from_utf8_lossy(&line);
++                    let text = text.trim_end();
++                    if text == "Refreshing:" {
++                        if refreshing {
++                            let snapshot = std::mem::take(&mut frame)
++                                .into_iter()
++                                .map(|(pid, (sent, received))| (pid, sent, received))
++                                .collect();
++                            state.lock().unwrap().snapshot = Some(snapshot);
++                        }
++                        refreshing = true;
++                    } else if refreshing && frame.len() < 32768 {
++                        if let Some((pid, sent, received)) = totals(text) {
++                            let total = frame.entry(pid).or_default();
++                            total.0 = total.0.saturating_add(sent);
++                            total.1 = total.1.saturating_add(received);
++                        }
++                    }
++                    line.clear();
++                }
++                state.lock().unwrap().snapshot = None;
++            })
++        });
++    while state.lock().unwrap().last_request.elapsed() < Duration::from_secs(30) {
++        tokio::time::sleep(Duration::from_secs(1)).await;
++    }
++    if let Some(mut child) = child {
++        let _ = child.kill();
++        let _ = child.wait();
++    }
++    if let Some(reader) = reader {
++        let _ = reader.join();
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::totals;
++
++    #[test]
++    fn trace_keeps_only_pid_and_totals() {
++        assert_eq!(
++            totals("/usr/bin/app/42/1000\t1.2e+06\t99"),
++            Some((42, 1_200_000, 99))
++        );
++        assert_eq!(totals("unknown/0/0\t100\t0"), None);
++        assert_eq!(totals("Invalid\t1\t2"), None);
++    }
++}
+diff --git a/platform-linux/src/cpu/mod.rs b/platform-linux/src/cpu/mod.rs
+index d1f8afb..6a922ee 100644
+--- a/platform-linux/src/cpu/mod.rs
++++ b/platform-linux/src/cpu/mod.rs
+@@ -22,23 +22,46 @@ use magpie_platform::cpu::Cpu;
+ 
+ use crate::cpu_count;
+ 
+-use power_draw::PowerDraw;
+ use ticks::Ticks;
++use tokio::sync::watch;
+ 
+ mod cache;
+ #[allow(clippy::module_inception)]
+ mod cpu;
+ mod cpufreq;
+-mod power_draw;
+ mod system;
+ mod ticks;
+ mod virt;
+ 
++fn monitor_power() -> watch::Receiver<Option<f32>> {
++    let (sender, receiver) = watch::channel(None);
++    crate::util::async_runtime().spawn(async move {
++        while !sender.is_closed() {
++            let watts = async {
++                let bus = zbus::Connection::system().await.ok()?;
++                let proxy = crate::telemetry::TelemetryProxy::new(&bus).await.ok()?;
++                let (available, watts) =
++                    tokio::time::timeout(std::time::Duration::from_secs(2), proxy.cpu_power())
++                        .await
++                        .ok()?
++                        .ok()?;
++                available.then_some(watts as f32)
++            }
++            .await;
++            if sender.send(watts).is_err() {
++                break;
++            }
++            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
++        }
++    });
++    receiver
++}
++
+ pub struct CpuCache {
+     info: Cpu,
+     ticks_prev: Ticks,
+     core_ticks_prev: Vec<Ticks>,
+-    power_draw: Option<PowerDraw>,
++    power_draw: watch::Receiver<Option<f32>>,
+ 
+     refresh_fn: fn(&mut Self),
+ }
+@@ -113,11 +136,7 @@ impl CpuCache {
+         info.frequency_driver = cpufreq::driver();
+         info.frequency_governor = cpufreq::governor();
+         info.power_preference = cpufreq::power_preference();
+-        info.power_draw_w = if let Some(power_draw) = &mut self.power_draw {
+-            power_draw.update()
+-        } else {
+-            None
+-        };
++        info.power_draw_w = *self.power_draw.borrow();
+     }
+ }
+ 
+@@ -135,7 +154,7 @@ impl magpie_platform::cpu::CpuCache for CpuCache {
+             info,
+             ticks_prev: Ticks::default(),
+             core_ticks_prev: core_ticks,
+-            power_draw: PowerDraw::default(),
++            power_draw: monitor_power(),
+ 
+             refresh_fn: Self::update_static_info,
+         }
+diff --git a/platform-linux/src/lib.rs b/platform-linux/src/lib.rs
+index 8f4b5a1..2f37b58 100644
+--- a/platform-linux/src/lib.rs
++++ b/platform-linux/src/lib.rs
+@@ -54,3 +54,5 @@ impl magpie_platform::DataCacheTypes for DataCacheTypes {
+     type ServiceCache = services::ServiceCache;
+     type ServicesManager = services::ServiceManager;
+ }
++
++mod telemetry;
+diff --git a/platform-linux/src/processes/mod.rs b/platform-linux/src/processes/mod.rs
+index f9326ae..36ef313 100644
+--- a/platform-linux/src/processes/mod.rs
++++ b/platform-linux/src/processes/mod.rs
+@@ -24,10 +24,8 @@ use std::io::Read;
+ use std::time::Instant;
+ 
+ use arrayvec::ArrayString;
+-use regex::RegexBuilder;
+ use tokio::sync::mpsc::error::TryRecvError;
+ use tokio::sync::mpsc::{channel, Receiver, Sender};
+-use virtual_terminal::Output;
+ 
+ use magpie_platform::processes::{NetworkStatsError, PermissionsError, Process};
+ 
+@@ -68,30 +66,10 @@ fn open_cmdline(pid: u32) -> Option<std::fs::File> {
+ }
+ 
+ #[derive(Debug, Default)]
+-pub struct NethogsRecord {
+-    pub _name: String,
+-    pub pid: u32,
+-    pub _device_name: String,
+-    pub sent_bytes: u64,
+-    pub recv_bytes: u64,
+-}
+-
+-impl NethogsRecord {
+-    pub fn new(
+-        name: String,
+-        pid: u32,
+-        device_name: String,
+-        sent_bytes: u64,
+-        recv_bytes: u64,
+-    ) -> Self {
+-        Self {
+-            _name: name,
+-            pid,
+-            _device_name: device_name,
+-            sent_bytes,
+-            recv_bytes,
+-        }
+-    }
++struct NethogsRecord {
++    pid: u32,
++    sent_bytes: u64,
++    recv_bytes: u64,
+ }
+ 
+ fn exe_path(pid: u32) -> ArrayString<20> {
+@@ -117,101 +95,38 @@ pub struct ProcessCache {
+     process_stats: HashMap<u32, ProcessStats>,
+     network_stats_error: Option<NetworkStatsError>,
+ 
+-    nethogs_reciever: Receiver<NethogsRecord>,
++    nethogs_reciever: Receiver<Option<Vec<NethogsRecord>>>,
+     nethogs_process_lut: HashMap<u32, NethogsRecord>,
+ 
+     memory_maps: MemoryMaps,
+ }
+ 
+-async fn run_nethogs(sender: Sender<NethogsRecord>) {
+-    let cmd = virtual_terminal::Command::new("nethogs")
+-        .terminal_size((250, 1000))
+-        .arg("-v")
+-        .arg("2")
+-        .arg("-C");
+-
+-    let mut nethogs_term = vt100::Parser::new(1000, 250, 0);
+-
+-    let out_rx = cmd.out_rx();
+-    async_runtime().spawn(cmd.run());
+-
+-    let nethogs_regex = match RegexBuilder::new(
+-        r"^\s*(\d+|\?) (.{8}) (.*?)\s+(.{0,16})([ \d.]{12})([ \d.]{12})[Bb]",
+-    )
+-    .multi_line(true)
+-    .build()
+-    {
+-        Ok(p) => p,
+-        Err(e) => {
+-            log::warn!("Failed to build nethogs regex {}", e);
+-            return;
++async fn monitor_network(sender: Sender<Option<Vec<NethogsRecord>>>) {
++    loop {
++        let snapshot = async {
++            let bus = zbus::Connection::system().await.ok()?;
++            let proxy = crate::telemetry::TelemetryProxy::new(&bus).await.ok()?;
++            let (available, totals) =
++                tokio::time::timeout(std::time::Duration::from_secs(2), proxy.network_totals())
++                    .await
++                    .ok()?
++                    .ok()?;
++            available.then(|| {
++                totals
++                    .into_iter()
++                    .map(|(pid, sent_bytes, recv_bytes)| NethogsRecord {
++                        pid,
++                        sent_bytes,
++                        recv_bytes,
++                    })
++                    .collect()
++            })
+         }
+-    };
+-
+-    // TODO report the difference between no nethogs and no perms
+-    // let mut is_alive = false;
+-
+-    while let Ok(msg) = out_rx.recv().await {
+-        match msg {
+-            Output::Pid(pid) => {
+-                log::debug!("Nethogs PID: {}", pid);
+-                // is_alive = true;
+-            }
+-            Output::Stdout(out) => {
+-                nethogs_term.process(&out);
+-
+-                let (_, cursor_col) = nethogs_term.screen().cursor_position();
+-
+-                if cursor_col == 0 {
+-                    for (_, [pid, _user, command_line, iface, sent_b, recv_b]) in nethogs_regex
+-                        .captures_iter(nethogs_term.screen().contents().as_str())
+-                        .map(|c| c.extract())
+-                    {
+-                        if pid == "?" {
+-                            continue;
+-                        }
+-
+-                        let pid = match pid.parse::<u32>() {
+-                            Ok(pid) => pid,
+-                            _ => {
+-                                continue;
+-                            }
+-                        };
+-
+-                        let sent_b = match sent_b.trim().parse::<f64>() {
+-                            Ok(sent_b) => sent_b as u64,
+-                            _ => continue,
+-                        };
+-
+-                        let recv_b = match recv_b.trim().parse::<f64>() {
+-                            Ok(recv_b) => recv_b as u64,
+-                            _ => continue,
+-                        };
+-
+-                        // ignore result, just keep sending
+-                        let _ = sender
+-                            .send(NethogsRecord::new(
+-                                command_line.into(),
+-                                pid,
+-                                iface.into(),
+-                                sent_b,
+-                                recv_b,
+-                            ))
+-                            .await;
+-                    }
+-                }
+-            }
+-            Output::Error(err) => {
+-                log::warn!("Nethogs stderr: {}", err);
+-            }
+-            Output::Terminated(e) => {
+-                if let Some(code) = e {
+-                    log::warn!("Nethogs exited with code {}", code);
+-                }
+-
+-                break;
+-            }
++        .await;
++        if sender.send(snapshot).await.is_err() {
++            break;
+         }
++        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+     }
+ }
+ 
+@@ -220,9 +135,9 @@ impl magpie_platform::processes::ProcessCache for ProcessCache {
+     where
+         Self: Sized,
+     {
+-        let (tx, rx): (Sender<NethogsRecord>, Receiver<NethogsRecord>) = channel(1000);
++        let (tx, rx) = channel(2);
+ 
+-        async_runtime().spawn(run_nethogs(tx));
++        async_runtime().spawn(monitor_network(tx));
+ 
+         Self {
+             processes: HashMap::new(),
+@@ -255,30 +170,24 @@ impl magpie_platform::processes::ProcessCache for ProcessCache {
+         let now = Instant::now();
+ 
+         let nethogs_process_lut = &mut self.nethogs_process_lut;
+-        let mut has_cleared = false;
+-
+         loop {
+-            match self.nethogs_reciever.try_recv() {
++            let snapshot = match self.nethogs_reciever.try_recv() {
+                 Err(TryRecvError::Empty) => break,
+-                Err(TryRecvError::Disconnected) => {
+-                    log::debug!("Nethogs process channel closed");
+-                    self.network_stats_error =
+-                        Some(NetworkStatsError::PermissionsError(PermissionsError {}));
+-                    break;
+-                }
+-                Ok(item) => {
+-                    if !has_cleared {
+-                        nethogs_process_lut.clear();
+-                        has_cleared = true;
+-                    }
+-                    nethogs_process_lut.insert(item.pid, item);
+-                    self.network_stats_error = None;
+-                }
++                Err(TryRecvError::Disconnected) => None,
++                Ok(snapshot) => snapshot,
++            };
++            nethogs_process_lut.clear();
++            self.network_stats_error = if let Some(rows) = snapshot {
++                nethogs_process_lut.extend(rows.into_iter().map(|row| (row.pid, row)));
++                None
++            } else {
++                Some(NetworkStatsError::PermissionsError(PermissionsError {}))
++            };
++            if self.nethogs_reciever.is_closed() {
++                break;
+             }
+         }
+ 
+-        log::debug!("LUT: {:?}", nethogs_process_lut);
+-
+         let proc = match std::fs::read_dir("/proc") {
+             Ok(proc) => proc,
+             Err(e) => {
+diff --git a/platform-linux/src/telemetry.rs b/platform-linux/src/telemetry.rs
+new file mode 100644
+index 0000000..500ed88
+--- /dev/null
++++ b/platform-linux/src/telemetry.rs
+@@ -0,0 +1,11 @@
++use zbus::proxy;
++
++#[proxy(
++    interface = "org.uflinux.MissionCenter.Telemetry1",
++    default_service = "org.uflinux.MissionCenter.Telemetry1",
++    default_path = "/org/uflinux/MissionCenter/Telemetry1"
++)]
++pub(crate) trait Telemetry {
++    fn network_totals(&self) -> zbus::Result<(bool, Vec<(u32, u64, u64)>)>;
++    fn cpu_power(&self) -> zbus::Result<(bool, f64)>;
++}

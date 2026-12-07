@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=6
+pkgrel=8
 pkgdesc="UFLinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -89,14 +89,16 @@ esac
 # Upstream has no tags, so a commit is the pin, and a new commit at the same
 # version raises pkgrel. scripts/update-software.py rewrites this, pkgver, pkgrel
 # and the archive's hash in the sha512sums at the foot of this file, when the
-# store's default branch moves. The other three hashes there are not its to
-# touch: those files are shipped by this repository rather than downloaded.
+# store's default branch moves. The other hashes cover files shipped by this
+# repository.
 _commit="3ddaa22ff657cb555a4bde76ab447433222a131a"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
+	alpine-cdn.patch
+	login-refresh-kernel-index.patch
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -274,4 +276,6 @@ e3b95fe71c3a460483f5f3c0ed6054558e2faaeaef65bcdc576635010537a069220bd8b5fb616dd5
 2004e3185a624e0e418a5f1a53f22e5920f136a5180acb30001a9365a52ed16dd34a463266dafa74103abc972a037ee9641f2f159c4f6d45bec65faad5774435  uflinux-software-pgo-build.sh
 e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1be7298ad2dc94fc270e50c4fddc6dcf8b190a742b15b9d15  uflinux-software-pgo-train.sh
 12c572f3a4115ba87e61f55769f89c809fb3a0c4f0a400fb22ef4ba2367c6b8adbc781887449035c7d480a2ac40f5539446c08764134ebab80dcbf05aa6f1c05  uflinux-software-pgo-driver.py
+9474a9c5d3843fcb1ece0d550c926ea1280cb7b932d5733caa10c09637f106d8d7a66c4653b250bbca9ea4db8663f0279e428862308b8dcbd9ebbf03e6a2c2c1  alpine-cdn.patch
+35cd3a2667b7af548b77a8c1a57648eb74cd3f09234be88d2307530b5ab96330acbfb56d853c3958b6fcf2ada6ac2bbd7898683816503fcc94de69392e6292a4  login-refresh-kernel-index.patch
 "

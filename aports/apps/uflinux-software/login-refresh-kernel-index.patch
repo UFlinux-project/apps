@@ -1,0 +1,1158 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 3a8f90a..a2d4c03 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2714,6 +2714,7 @@ dependencies = [
+ name = "uflinux-software-refresh"
+ version = "0.1.0"
+ dependencies = [
++ "gio",
+  "serde",
+  "serde_json",
+  "ufstore-apk",
+@@ -2807,6 +2808,7 @@ version = "0.1.0"
+ dependencies = [
+  "flate2",
+  "tar",
++ "tempfile",
+  "ufstore-apk",
+  "ufstore-catalog",
+  "ufstore-core",
+diff --git a/crates/uflinux-software-refresh/Cargo.toml b/crates/uflinux-software-refresh/Cargo.toml
+index 7c52d18..dd2e6fa 100644
+--- a/crates/uflinux-software-refresh/Cargo.toml
++++ b/crates/uflinux-software-refresh/Cargo.toml
+@@ -14,6 +14,7 @@ name = "uflinux-software-refresh"
+ path = "src/main.rs"
+ 
+ [dependencies]
++gio.workspace = true
+ ufstore-core.workspace = true
+ ufstore-apk.workspace = true
+ ufstore-catalog.workspace = true
+diff --git a/crates/uflinux-software-refresh/src/main.rs b/crates/uflinux-software-refresh/src/main.rs
+index 9f3694c..8c5be30 100644
+--- a/crates/uflinux-software-refresh/src/main.rs
++++ b/crates/uflinux-software-refresh/src/main.rs
+@@ -63,6 +63,7 @@ struct Arguments {
+     /// decides whether it happens at all. The systemd unit passes it, at login and from the
+     /// timer; a person at a terminal, and the store's Refresh button, do not.
+     unattended: bool,
++    login: bool,
+     /// `--json`: the format of the summary, which is a separate choice from the command,
+     /// so `status --json` asks about the last run and prints it keyed.
+     json: bool,
+@@ -85,6 +86,10 @@ impl Arguments {
+                 "--offline" => args.offline = true,
+                 "--no-flatpak" => args.no_flatpak = true,
+                 "--unattended" => args.unattended = true,
++                "--login" => {
++                    args.unattended = true;
++                    args.login = true;
++                }
+                 "--json" => args.json = true,
+                 other if other.starts_with("--arch=") => {
+                     args.arch = Some(other["--arch=".len()..].to_string());
+@@ -134,7 +139,7 @@ fn main() -> ExitCode {
+             eprintln!("uflinux-software-refresh: {message}");
+             eprintln!(
+                 "usage: uflinux-software-refresh [refresh|status] [--offline] [--no-flatpak] \
+-                 [--unattended] [--arch=NAME] [--cache=DIR]"
++                 [--unattended|--login] [--arch=NAME] [--cache=DIR]"
+             );
+             return ExitCode::FAILURE;
+         }
+@@ -201,79 +206,179 @@ fn run(args: &Arguments) -> Result<bool, String> {
+             lock.lock()
+                 .map_err(|error| format!("Could not lock the refresh cache: {error}"))?;
+ 
+-            let sources = sources();
+-            if sources.is_empty() {
+-                eprintln!(
+-                    "uflinux-software-refresh: no apk repositories are configured in {}",
+-                    paths::apk_dir().join("repositories").display()
+-                );
+-            }
+-            // Run hub discovery alongside APK indexing, then join the offers before publishing.
+-            let flatpak = if args.no_flatpak {
+-                None
+-            } else {
+-                if args.json && std::env::var_os("UFLINUX_STORE_REPORT_PROGRESS").is_some() {
+-                    eprintln!("store-progress: Reading Flatpak sources");
++            let mut retry = args.login && !args.offline;
++            loop {
++                let sources = sources();
++                if sources.is_empty() {
++                    eprintln!(
++                        "uflinux-software-refresh: no apk repositories are configured in {}",
++                        paths::apk_dir().join("repositories").display()
++                    );
++                }
++                // Run hub discovery alongside APK indexing, then join the offers before publishing.
++                let flatpak = if args.no_flatpak {
++                    None
++                } else {
++                    if args.json && std::env::var_os("UFLINUX_STORE_REPORT_PROGRESS").is_some() {
++                        eprintln!("store-progress: Reading Flatpak sources");
++                    }
++                    Some(scan_installations(cache.root().to_path_buf(), args.offline))
++                };
++                let installed = Installed::load().ok();
++                let meta = MetaIndex::build(&ComponentMeta::scan_all(), &DesktopEntry::scan_all());
++                let aliases = published_aliases().unwrap_or_else(Aliases::builtin);
++
++                let mut request = Refresh::new(&sources, &preferences, cache.clone())
++                    .with_metadata(meta)
++                    .with_aliases(aliases)
++                    .offline(args.offline)
++                    .with_fetch(Fetch::new());
++                let flatpak_report = if let Some((arrived, report)) = flatpak {
++                    request = request.with_flatpak_from(arrived);
++                    Some(report)
++                } else {
++                    None
++                };
++                if let Some(installed) = &installed {
++                    request = request.with_installed(installed);
++                }
++                if let Some(arch) = &args.arch {
++                    request.arch.clone_from(arch);
+                 }
+-                Some(scan_installations(cache.root().to_path_buf(), args.offline))
+-            };
+-            let installed = Installed::load().ok();
+-            let meta = MetaIndex::build(&ComponentMeta::scan_all(), &DesktopEntry::scan_all());
+-            let aliases = published_aliases().unwrap_or_else(Aliases::builtin);
+-
+-            let mut request = Refresh::new(&sources, &preferences, cache.clone())
+-                .with_metadata(meta)
+-                .with_aliases(aliases)
+-                .offline(args.offline)
+-                .with_fetch(Fetch::new());
+-            let flatpak_report = if let Some((arrived, report)) = flatpak {
+-                request = request.with_flatpak_from(arrived);
+-                Some(report)
+-            } else {
+-                None
+-            };
+-            if let Some(installed) = &installed {
+-                request = request.with_installed(installed);
+-            }
+-            if let Some(arch) = &args.arch {
+-                request.arch.clone_from(arch);
+-            }
+ 
+-            let mut progress = printer(args.json);
+-            let mut report = request
+-                .refresh(&mut progress, &Cancel::new())
+-                .map_err(|error| error.message())?;
+-            if let Some(rows) = flatpak_report.and_then(|rows| rows.recv().ok()) {
+-                report
++                let mut progress = printer(args.json);
++                let mut report = request
++                    .refresh(&mut progress, &Cancel::new())
++                    .map_err(|error| error.message())?;
++                let mut fresh = report
+                     .sources
+-                    .extend(rows.into_iter().map(|row| ufstore_index::SourceReport {
+-                        key: row.key,
+-                        url: row.url,
+-                        change: if row.issue.is_some() {
+-                            ufstore_index::Change::Failed
+-                        } else if args.offline {
+-                            ufstore_index::Change::Cached
+-                        } else {
+-                            ufstore_index::Change::Updated
+-                        },
+-                        records: row.records,
+-                        bytes: 0,
+-                        message: row.issue,
++                    .iter()
++                    .filter(|source| matches!(source.change, Change::Updated | Change::Unchanged))
++                    .map(|source| source.key.clone())
++                    .collect::<std::collections::HashSet<_>>();
++                if let Some(rows) = flatpak_report.and_then(|rows| rows.recv().ok()) {
++                    fresh.extend(
++                        rows.iter()
++                            .filter(|row| row.refs_current)
++                            .map(|row| row.key.clone()),
++                    );
++                    report.sources.extend(rows.into_iter().map(|row| {
++                        ufstore_index::SourceReport {
++                            key: row.key,
++                            url: row.url,
++                            change: if row.issue.is_some() {
++                                ufstore_index::Change::Failed
++                            } else if args.offline {
++                                ufstore_index::Change::Cached
++                            } else {
++                                ufstore_index::Change::Updated
++                            },
++                            records: row.records,
++                            bytes: 0,
++                            message: row.issue,
++                        }
+                     }));
++                }
++                if retry && fresh.is_empty() && report.has_problems() {
++                    retry = false;
++                    thread::sleep(std::time::Duration::from_secs(15));
++                    continue;
++                }
++                let json = Json::of(&report);
++                ufstore_core::atomic::write_json(&cache.refresh_report_path(), &json)
++                    .map_err(|error| error.message())?;
++                if args.login && !args.offline && !fresh.is_empty() {
++                    let updates = confirmed_updates(&cache, &fresh)?;
++                    if updates > 0 {
++                        if let Err(error) = notify_updates(updates) {
++                            eprintln!(
++                                "uflinux-software-refresh: could not notify about updates: {error}"
++                            );
++                        }
++                    }
++                }
++                if args.json {
++                    print!(
++                        "{}",
++                        serde_json::to_string(&json).map_err(|error| error.to_string())?
++                    );
++                } else {
++                    print_summary(&report);
++                }
++                return Ok(report.has_problems());
+             }
+-            if args.json {
+-                print!(
+-                    "{}",
+-                    serde_json::to_string(&Json::of(&report)).map_err(|error| error.to_string())?
+-                );
+-            } else {
+-                print_summary(&report);
+-            }
+-            Ok(report.has_problems())
+         }
+     }
+ }
+ 
++fn confirmed_updates(
++    cache: &CacheLayout,
++    fresh: &std::collections::HashSet<String>,
++) -> Result<usize, String> {
++    let bytes = std::fs::read(cache.catalog_path()).map_err(|error| error.to_string())?;
++    let catalogue = ufstore_catalog::read(&bytes).map_err(|error| error.message())?;
++    Ok((0..catalogue.len())
++        .filter(|&index| {
++            catalogue.has_update_at(index)
++                && catalogue.entry_at(index).is_some_and(|entry| {
++                    entry.offerings.iter().any(|offer| {
++                        offer.is_update()
++                            && match offer.kind {
++                                SourceKind::Apk => fresh.contains(&offer.source_key),
++                                SourceKind::Flatpak => {
++                                    let scope = if offer.scope.unwrap_or_default()
++                                        == ufstore_core::Scope::User
++                                    {
++                                        "user"
++                                    } else {
++                                        "system"
++                                    };
++                                    fresh.contains(&format!("{} ({scope})", offer.source_key))
++                                }
++                            }
++                    })
++                })
++        })
++        .count())
++}
++
++fn notify_updates(updates: usize) -> Result<(), gio::glib::Error> {
++    use gio::prelude::*;
++
++    let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)?;
++    let body = if updates == 1 {
++        "1 update is available".into()
++    } else {
++        format!("{updates} updates are available")
++    };
++    let hints =
++        std::collections::HashMap::from([("desktop-entry", "org.uflinux.Software".to_variant())]);
++    connection.call_sync(
++        Some("org.freedesktop.Notifications"),
++        "/org/freedesktop/Notifications",
++        "org.freedesktop.Notifications",
++        "Notify",
++        Some(
++            &(
++                "Store",
++                0u32,
++                "org.uflinux.Software",
++                "Software updates",
++                body,
++                Vec::<String>::new(),
++                hints,
++                -1i32,
++            )
++                .to_variant(),
++        ),
++        None,
++        gio::DBusCallFlags::NONE,
++        3000,
++        None::<&gio::Cancellable>,
++    )?;
++    Ok(())
++}
++
+ /// Gathers the flatpak offers on a thread of this program's own and returns the end of the
+ /// channel the answer arrives on, which [`Refresh::with_flatpak_from`] joins when it needs them.
+ ///
+@@ -346,12 +451,7 @@ fn sources() -> Vec<Source> {
+ /// The name the repository page shows: the repository's own name, which is the last path
+ /// element of its URL and the word a person uses for it.
+ fn title_of(line: &ufstore_apk::repositories::RepoLine) -> String {
+-    line.url
+-        .trim_end_matches('/')
+-        .rsplit('/')
+-        .next()
+-        .filter(|last| !last.is_empty())
+-        .map_or_else(|| line.url.clone(), str::to_string)
++    line.title()
+ }
+ 
+ /// The published package-to-component overlay, if the distro ships one.
+@@ -679,6 +779,8 @@ mod tests {
+         assert_eq!(args.command, Command::Status);
+         assert!(args.offline);
+         assert!(args.no_flatpak);
++        assert!(args.unattended);
++        assert!(!args.login);
+         assert_eq!(args.arch.as_deref(), Some("armhf"));
+         assert_eq!(args.cache, Some(std::path::PathBuf::from("/tmp/c")));
+ 
+@@ -690,6 +792,14 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn login_refresh_respects_the_background_preference() {
++        let args = Arguments::parse(["refresh".into(), "--login".into()].into_iter()).unwrap();
++        assert_eq!(args.command, Command::Refresh);
++        assert!(args.login);
++        assert!(args.unattended);
++    }
++
+     #[test]
+     fn a_repository_line_is_named_after_the_last_part_of_its_url() {
+         let line = ufstore_apk::repositories::RepoLine {
+diff --git a/crates/uflinux-software-system/src/apk.rs b/crates/uflinux-software-system/src/apk.rs
+index 0515d89..09eb60e 100644
+--- a/crates/uflinux-software-system/src/apk.rs
++++ b/crates/uflinux-software-system/src/apk.rs
+@@ -61,8 +61,8 @@ pub enum Verb {
+     Remove,
+     /// `apk fix <names>`, to bring the named packages to the newest indexed version.
+     Fix,
+-    /// `apk fix`, for every installed package, with the orphan rule below.
+-    FixAll,
++    /// `apk upgrade`, keeping installed packages that the indexes do not list.
++    Upgrade,
+     /// `apk update`, to refresh the indexes apk itself reads. The store's own
+     /// catalogue is fetched by the refresh helper; apk's copy is a different file and
+     /// apk is the only thing that may write it.
+@@ -74,7 +74,8 @@ impl Verb {
+         match self {
+             Self::Add => "add",
+             Self::Remove => "del",
+-            Self::Fix | Self::FixAll => "fix",
++            Self::Fix => "fix",
++            Self::Upgrade => "upgrade",
+             Self::UpdateIndexes => "update",
+         }
+     }
+@@ -82,17 +83,6 @@ impl Verb {
+     fn names_packages(self) -> bool {
+         matches!(self, Self::Add | Self::Remove | Self::Fix)
+     }
+-
+-    /// `--available`, on the one verb where it matters.
+-    ///
+-    /// It tells apk that a package no repository offers is not something to keep, so
+-    /// an upgrade of the whole machine drops the orphans instead of carrying them
+-    /// forward forever. On a targeted `apk fix vim` it is refused: dropping unrelated
+-    /// packages because someone clicked one application is the sort of surprise a
+-    /// person never forgives.
+-    fn drops_orphans(self) -> bool {
+-        self == Self::FixAll
+-    }
+ }
+ 
+ /// The arguments, in order, for one verb.
+@@ -103,7 +93,7 @@ pub fn arguments(verb: Verb, packages: &[String]) -> Vec<String> {
+ /// The same, given the `/etc` apk is to be told about, so the argv can be read
+ /// without a root, a package database or an environment.
+ fn arguments_from(verb: Verb, packages: &[String], etc: &Path) -> Vec<String> {
+-    let mut arguments = global_options(verb, etc);
++    let mut arguments = global_options(etc);
+     arguments.push(verb.word().to_string());
+     if verb.names_packages() {
+         arguments.extend(packages.iter().cloned());
+@@ -112,7 +102,7 @@ fn arguments_from(verb: Verb, packages: &[String], etc: &Path) -> Vec<String> {
+ }
+ 
+ /// The options that go before the verb.
+-fn global_options(verb: Verb, etc: &Path) -> Vec<String> {
++fn global_options(etc: &Path) -> Vec<String> {
+     let mut options = vec![
+         // `--no-progress` keeps the output to one line per step, which is what
+         // [`crate::progress`] reads; the bar apk would draw is control characters.
+@@ -121,9 +111,6 @@ fn global_options(verb: Verb, etc: &Path) -> Vec<String> {
+         // shows, and drops the per-file noise nobody reads.
+         String::from("--quiet"),
+     ];
+-    if verb.drops_orphans() {
+-        options.push(String::from("--available"));
+-    }
+     if let Some(root) = os_root(etc) {
+         options.push(String::from("--root"));
+         options.push(root);
+@@ -150,7 +137,7 @@ pub fn run(verb: Verb, packages: &[String], report: &Reporter) -> Result<()> {
+ }
+ 
+ pub fn install_file(path: &Path, unverified: bool, report: &Reporter) -> Result<()> {
+-    let mut args = global_options(Verb::Add, &paths::etc_root());
++    let mut args = global_options(&paths::etc_root());
+     if unverified {
+         args.extend(
+             [
+@@ -325,11 +312,12 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn only_the_whole_system_upgrade_tells_apk_to_drop_orphans() {
+-        let everything = words(Verb::FixAll, &[], Path::new("/etc"));
+-        assert!(everything.iter().any(|argument| argument == "--available"));
+-        // Dropping unrelated packages because someone clicked one application is the
+-        // sort of surprise a person never forgives.
++    fn whole_system_upgrade_keeps_packages_absent_from_repositories() {
++        let everything = words(Verb::Upgrade, &[], Path::new("/etc"));
++        assert_eq!(
++            as_text(&everything),
++            vec!["--no-progress", "--quiet", "upgrade"]
++        );
+         assert_eq!(
+             as_text(&words(Verb::Fix, &["vim"], Path::new("/etc"))),
+             vec!["--no-progress", "--quiet", "fix", "vim"]
+diff --git a/crates/uflinux-software-system/src/service.rs b/crates/uflinux-software-system/src/service.rs
+index 95a90fd..da58861 100644
+--- a/crates/uflinux-software-system/src/service.rs
++++ b/crates/uflinux-software-system/src/service.rs
+@@ -422,7 +422,7 @@ fn execute(job: &Request, report: &bus::Reporter) -> Result<Map<String, Value>>
+                 // about, and the store's own catalogue is a different file that the
+                 // refresh helper owns.
+                 apk::run(apk::Verb::UpdateIndexes, &[], report)?;
+-                apk::run(apk::Verb::FixAll, &[], report)?;
++                apk::run(apk::Verb::Upgrade, &[], report)?;
+             }
+             let updated = if format.covers(Format::Flatpak) {
+                 flatpak::update_all(report.clone())?
+diff --git a/crates/uflinux-software/src/ui/mod.rs b/crates/uflinux-software/src/ui/mod.rs
+index 987ef38..1c96391 100644
+--- a/crates/uflinux-software/src/ui/mod.rs
++++ b/crates/uflinux-software/src/ui/mod.rs
+@@ -357,10 +357,11 @@ impl Store {
+         });
+         let weak = self.weak.clone();
+         let source = self.jobs.attach(move || {
+-            if let Some(store) = weak.upgrade()
+-                && let Some(application) = store.application.get()
+-            {
+-                application.update_actions();
++            if let Some(store) = weak.upgrade() {
++                store.updates.set_busy(store.jobs.busy());
++                if let Some(application) = store.application.get() {
++                    application.update_actions();
++                }
+             }
+         });
+         self.keep_sources.borrow_mut().push(source);
+@@ -401,6 +402,28 @@ impl Store {
+         });
+         self.keep_sources.borrow_mut().push(source);
+ 
++        let weak = Rc::downgrade(self);
++        let path = paths::cache_dir().join(paths::REFRESH_REPORT);
++        let mut last_seen = None;
++        let source = glib::timeout_add_seconds_local(1, move || {
++            let Some(store) = weak.upgrade() else {
++                return glib::ControlFlow::Break;
++            };
++            if !store.jobs.busy()
++                && let Ok(modified) = std::fs::metadata(&path).and_then(|file| file.modified())
++                && last_seen != Some(modified)
++                && let Ok(text) = std::fs::read_to_string(&path)
++                && let Ok(report) = refresh::parse(&text)
++            {
++                last_seen = Some(modified);
++                *store.last_refresh.borrow_mut() = Some(report);
++                store.worker.ask(Request::Reload);
++                store.reload_pages();
++            }
++            glib::ControlFlow::Continue
++        });
++        self.keep_sources.borrow_mut().push(source);
++
+         self.worker.ask(Request::Categories);
+         self.jobs.set_loading(true);
+         self.discover();
+diff --git a/crates/uflinux-software/src/ui/pages/mod.rs b/crates/uflinux-software/src/ui/pages/mod.rs
+index da83aea..be77425 100644
+--- a/crates/uflinux-software/src/ui/pages/mod.rs
++++ b/crates/uflinux-software/src/ui/pages/mod.rs
+@@ -32,6 +32,7 @@ pub struct RowList {
+     can_load: Rc<Cell<bool>>,
+     check_scroll: Rc<dyn Fn()>,
+     not_built: adw::StatusPage,
++    page_refresh_button: bool,
+ }
+ 
+ impl RowList {
+@@ -190,9 +191,15 @@ impl RowList {
+             can_load,
+             check_scroll,
+             not_built,
++            page_refresh_button: false,
+         }
+     }
+ 
++    pub fn use_page_refresh_button(&mut self) {
++        self.page_refresh_button = true;
++        self.not_built.set_child(None::<&gtk::Widget>);
++    }
++
+     pub fn widget(&self) -> &gtk::Box {
+         &self.widget
+     }
+@@ -218,7 +225,12 @@ impl RowList {
+         self.can_load.set(false);
+         if let Some(problem) = problem {
+             self.not_built.set_description(Some(&format!(
+-                "{problem}. Press the button below to build it."
++                "{problem}. {}",
++                if self.page_refresh_button {
++                    "Check for updates to build the catalogue."
++                } else {
++                    "Press the button below to build it."
++                }
+             )));
+             self.stack.set_visible_child_name("not-built");
+             self.heading.set_visible(false);
+diff --git a/crates/uflinux-software/src/ui/pages/repositories.rs b/crates/uflinux-software/src/ui/pages/repositories.rs
+index e0a1721..88bdad0 100644
+--- a/crates/uflinux-software/src/ui/pages/repositories.rs
++++ b/crates/uflinux-software/src/ui/pages/repositories.rs
+@@ -178,6 +178,15 @@ fn source_row(store: &Weak<Store>, row: &SourceRow) -> adw::ActionRow {
+         ))
+         .activatable(false)
+         .build();
++    if row.origin == ufstore_core::Origin::UflinuxKernel.label() && !row.managed {
++        action.set_subtitle(if row.enabled {
++            "Managed by UFLinux · enabled"
++        } else {
++            "Managed by UFLinux · off"
++        });
++        action.set_tooltip_text(Some(&row.url));
++        return action;
++    }
+     if !row.managed {
+         action.set_subtitle(&format!(
+             "{} · {} · written by someone else",
+diff --git a/crates/uflinux-software/src/ui/pages/updates.rs b/crates/uflinux-software/src/ui/pages/updates.rs
+index f6b5347..b4bd6b3 100644
+--- a/crates/uflinux-software/src/ui/pages/updates.rs
++++ b/crates/uflinux-software/src/ui/pages/updates.rs
+@@ -20,6 +20,8 @@ use crate::ui::worker::Which;
+ pub struct Updates {
+     widget: gtk::Box,
+     summary: gtk::Label,
++    action: gtk::Button,
++    count: std::rc::Rc<std::cell::Cell<usize>>,
+     list: RowList,
+ }
+ 
+@@ -33,37 +35,34 @@ impl Updates {
+         bar.set_margin_top(12);
+         bar.set_margin_bottom(6);
+ 
+-        let summary = gtk::Label::new(Some("Nothing to update"));
++        let summary = gtk::Label::new(Some("Check for available updates"));
+         summary.add_css_class("dim-label");
+         summary.set_xalign(0.0);
+         summary.set_hexpand(true);
+         bar.append(&summary);
+ 
+-        let check = gtk::Button::with_label("Check for Updates");
+-        let refresh = store.clone();
+-        check.connect_clicked(move |_| {
+-            if let Some(store) = refresh.upgrade() {
+-                store.refresh_now();
+-            }
+-        });
+-        bar.append(&check);
+-
+-        let all = gtk::Button::with_label("Update All");
+-        all.add_css_class("suggested-action");
+-        all.add_css_class("pill");
+-        let updating = store.clone();
+-        all.connect_clicked(move |_| {
+-            if let Some(store) = updating.upgrade() {
+-                store.update_all();
++        let count = std::rc::Rc::new(std::cell::Cell::new(0));
++        let action = gtk::Button::with_label("Check for updates");
++        action.add_css_class("suggested-action");
++        action.add_css_class("pill");
++        let target = store.clone();
++        let current = count.clone();
++        action.connect_clicked(move |_| {
++            if let Some(store) = target.upgrade() {
++                if current.get() == 0 {
++                    store.refresh_now();
++                } else {
++                    store.update_all();
++                }
+             }
+         });
+-        bar.append(&all);
++        bar.append(&action);
+         widget.append(&bar);
+ 
+         let opening = store.clone();
+         let deeper = store.clone();
+         let refreshing = store;
+-        let list = RowList::new(
++        let mut list = RowList::new(
+             "Everything is up to date",
+             "The next refresh will tell you if that stops being true.",
+             move |id| {
+@@ -82,11 +81,14 @@ impl Updates {
+                 }
+             },
+         );
++        list.use_page_refresh_button();
+         widget.append(list.widget());
+ 
+         Self {
+             widget,
+             summary,
++            action,
++            count,
+             list,
+         }
+     }
+@@ -99,9 +101,20 @@ impl Updates {
+         &self.list
+     }
+ 
++    pub fn set_busy(&self, busy: bool) {
++        self.action.set_sensitive(!busy);
++    }
++
+     /// The line that says what Update All would do.
+     pub fn set_count(&self, updates: usize, failed_sources: &[String]) {
++        self.count.set(updates);
++        self.action.set_label(if updates == 0 {
++            "Check for updates"
++        } else {
++            "Update All"
++        });
+         let base = match updates {
++            0 if !failed_sources.is_empty() => "No updates confirmed".to_string(),
+             0 => "Nothing to update".to_string(),
+             1 => "one update".to_string(),
+             count => format!("{count} updates"),
+diff --git a/crates/uflinux-software/src/ui/worker.rs b/crates/uflinux-software/src/ui/worker.rs
+index 0817b4a..e7709cd 100644
+--- a/crates/uflinux-software/src/ui/worker.rs
++++ b/crates/uflinux-software/src/ui/worker.rs
+@@ -570,7 +570,11 @@ fn sources() -> Vec<SourceRow> {
+     for line in ufstore_apk::Repositories::load().lines() {
+         rows.push(SourceRow {
+             key: line.key(),
+-            label: line.url.clone(),
++            label: if line.origin == ufstore_core::Origin::UflinuxKernel {
++                line.title()
++            } else {
++                line.url.clone()
++            },
+             url: line.url.clone(),
+             origin: line.origin.label(),
+             enabled: line.enabled,
+diff --git a/crates/ufstore-apk/src/apkindex.rs b/crates/ufstore-apk/src/apkindex.rs
+index 9597438..ebb4146 100644
+--- a/crates/ufstore-apk/src/apkindex.rs
++++ b/crates/ufstore-apk/src/apkindex.rs
+@@ -80,6 +80,107 @@ impl ApkIndex {
+         Ok(Self::from_text(&text))
+     }
+ 
++    /// Reads a signed APKv3 index using the system APK implementation.
++    pub fn from_adb(path: &std::path::Path) -> Result<Self> {
++        Self::from_adb_with_keys(path, &ufstore_core::paths::apk_dir().join("keys"))
++    }
++
++    fn from_adb_with_keys(path: &std::path::Path, keys: &std::path::Path) -> Result<Self> {
++        use serde::Deserialize;
++
++        #[derive(Deserialize)]
++        struct Index {
++            #[serde(default)]
++            packages: Vec<Package>,
++        }
++
++        #[derive(Deserialize)]
++        #[serde(rename_all = "kebab-case")]
++        struct Package {
++            name: String,
++            version: String,
++            arch: Option<String>,
++            hashes: Option<String>,
++            #[serde(default)]
++            description: String,
++            #[serde(default)]
++            file_size: u64,
++            #[serde(default)]
++            installed_size: u64,
++            origin: Option<String>,
++            url: Option<String>,
++            license: Option<String>,
++            maintainer: Option<String>,
++            build_time: Option<i64>,
++            repo_commit: Option<String>,
++            provider_priority: Option<i64>,
++            #[serde(default)]
++            depends: Vec<String>,
++            #[serde(default)]
++            provides: Vec<String>,
++            #[serde(default)]
++            install_if: Vec<String>,
++        }
++
++        let program = crate::local::executable()?;
++        let run = |arguments: &[&str]| {
++            let output = std::process::Command::new(&program)
++                .env("LC_ALL", "C")
++                .stdin(std::process::Stdio::null())
++                .arg("--keys-dir")
++                .arg(keys)
++                .args(arguments)
++                .arg(path)
++                .output()
++                .map_err(|error| Error::io("running apk", error))?;
++            if !output.status.success() {
++                return Err(Error::parse(
++                    "APKv3 index",
++                    format!(
++                        "{} {}",
++                        String::from_utf8_lossy(&output.stdout).trim(),
++                        String::from_utf8_lossy(&output.stderr).trim()
++                    ),
++                ));
++            }
++            Ok(output.stdout)
++        };
++        run(&["verify"])?;
++        let dump = run(&["adbdump", "--format", "json"])?;
++        let index: Index = serde_json::from_slice(&dump)
++            .map_err(|error| Error::parse("APKv3 index", error.to_string()))?;
++        let dependencies = |values: Vec<String>| crate::dependency::parse_list(&values.join(" "));
++        Ok(Self {
++            records: index
++                .packages
++                .into_iter()
++                .map(|package| ApkRecord {
++                    origin: package.origin.unwrap_or_else(|| package.name.clone()),
++                    name: package.name,
++                    version: package.version,
++                    arch: package.arch,
++                    checksum: package.hashes,
++                    summary: package.description,
++                    size: package.file_size,
++                    installed_size: package.installed_size,
++                    url: package.url,
++                    license: package.license,
++                    maintainer: package.maintainer,
++                    build_time: package.build_time,
++                    commit: package.repo_commit,
++                    provider_priority: package.provider_priority,
++                    depends: dependencies(package.depends),
++                    provides: dependencies(package.provides),
++                    install_if: dependencies(package.install_if),
++                    tag: None,
++                    unknown_fields: Vec::new(),
++                })
++                .collect(),
++            issues: Vec::new(),
++            unknown_fields: Vec::new(),
++        })
++    }
++
+     /// Parses the index text itself, which is what the tests use and what a local
+     /// `file://` repository arrives as after the tar is opened.
+     pub fn from_text(text: &str) -> Self {
+@@ -201,6 +302,65 @@ mod tests {
+     const TWO_RECORDS: &str =
+         "C:Q1a\nP:htop\nV:3.5.3-r0\nT:viewer\n\nC:Q1b\nP:less\nV:668\nT:pager\n\n";
+ 
++    #[test]
++    fn signed_adb_index_is_read_with_its_trusted_key() {
++        let Ok(apk) = crate::local::executable() else {
++            return;
++        };
++        let fixture = tempfile::tempdir().unwrap();
++        let package = fixture.path().join("linux-test.apk");
++        let index = fixture.path().join("Packages.adb");
++        let keys = fixture.path().join("keys");
++        let keyfile = fixture.path().join("test.pem");
++        let key = openssl::pkey::PKey::from_ec_key(
++            openssl::ec::EcKey::generate(
++                &openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP384R1).unwrap(),
++            )
++            .unwrap(),
++        )
++        .unwrap();
++        std::fs::create_dir(&keys).unwrap();
++        std::fs::write(&keyfile, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
++        let run = |arguments: &[&std::ffi::OsStr]| {
++            let output = std::process::Command::new(&apk)
++                .args(arguments)
++                .output()
++                .unwrap();
++            assert!(
++                output.status.success(),
++                "{}",
++                String::from_utf8_lossy(&output.stderr)
++            );
++        };
++        run(&[
++            "mkpkg".as_ref(),
++            "--info".as_ref(),
++            "name:linux-test".as_ref(),
++            "--info".as_ref(),
++            "version:2-r0".as_ref(),
++            "--info".as_ref(),
++            "arch:noarch".as_ref(),
++            "--sign-key".as_ref(),
++            keyfile.as_os_str(),
++            "--output".as_ref(),
++            package.as_os_str(),
++        ]);
++        run(&[
++            "--allow-untrusted".as_ref(),
++            "mkndx".as_ref(),
++            "--sign-key".as_ref(),
++            keyfile.as_os_str(),
++            "--output".as_ref(),
++            index.as_os_str(),
++            package.as_os_str(),
++        ]);
++        assert!(ApkIndex::from_adb_with_keys(&index, &keys).is_err());
++        std::fs::write(keys.join("test.pem.pub"), key.public_key_to_pem().unwrap()).unwrap();
++        let decoded = ApkIndex::from_adb_with_keys(&index, &keys).unwrap();
++        assert_eq!(decoded.records()[0].name, "linux-test");
++        assert_eq!(decoded.records()[0].version, "2-r0");
++    }
++
+     #[test]
+     fn every_record_in_a_well_formed_index_survives() {
+         let index = ApkIndex::from_text(TWO_RECORDS);
+diff --git a/crates/ufstore-apk/src/lib.rs b/crates/ufstore-apk/src/lib.rs
+index 73eff50..d5257a2 100644
+--- a/crates/ufstore-apk/src/lib.rs
++++ b/crates/ufstore-apk/src/lib.rs
+@@ -128,7 +128,17 @@ fn installed_arch_hint() -> Option<String> {
+ /// The URL of one repository line's index for one architecture.
+ pub fn index_url(repository_url: &str, arch: &str) -> String {
+     let base = repository_url.trim_end_matches('/');
+-    format!("{base}/{arch}/APKINDEX.tar.gz")
++    if direct_adb_index(base) {
++        base.to_owned()
++    } else {
++        format!("{base}/{arch}/APKINDEX.tar.gz")
++    }
++}
++
++pub fn direct_adb_index(url: &str) -> bool {
++    url.split(['?', '#'])
++        .next()
++        .is_some_and(|path| path.ends_with(".adb"))
+ }
+ 
+ #[cfg(test)]
+@@ -141,6 +151,13 @@ mod tests {
+             index_url("https://dl-cdn.alpinelinux.org/alpine/v3.25/main", "x86_64"),
+             "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/APKINDEX.tar.gz"
+         );
++        assert_eq!(
++            index_url(
++                "https://repo.uflinux.org/apk/v3.25/uflinux/x86_64/Packages.adb",
++                "x86_64"
++            ),
++            "https://repo.uflinux.org/apk/v3.25/uflinux/x86_64/Packages.adb"
++        );
+         assert_eq!(
+             index_url("file:///srv/alpine/v3.25/community/", "aarch64"),
+             "file:///srv/alpine/v3.25/community/aarch64/APKINDEX.tar.gz",
+diff --git a/crates/ufstore-apk/src/repositories.rs b/crates/ufstore-apk/src/repositories.rs
+index 305e553..25a0184 100644
+--- a/crates/ufstore-apk/src/repositories.rs
++++ b/crates/ufstore-apk/src/repositories.rs
+@@ -52,6 +52,19 @@ pub struct RepoLine {
+ }
+ 
+ impl RepoLine {
++    pub fn title(&self) -> String {
++        if self.origin == Origin::UflinuxKernel {
++            return "UFLinux kernels".into();
++        }
++        self.url
++            .trim_end_matches('/')
++            .rsplit('/')
++            .next()
++            .filter(|part| !part.is_empty())
++            .unwrap_or(&self.url)
++            .into()
++    }
++
+     /// The stable key the preferences file stores.
+     ///
+     /// The last path element of the URL is the repository's own name (`main`,
+@@ -196,7 +209,13 @@ pub fn parse_file(path: &Path, text: &str, managed: bool) -> Vec<RepoLine> {
+             enabled,
+             file: path.to_path_buf(),
+             line_number: index + 1,
+-            origin: classify_url(&normalize_for_classification(url, path)),
++            origin: if crate::direct_adb_index(url)
++                && classify_url(&normalize_for_classification(url, path)) == Origin::UflinuxDistro
++            {
++                Origin::UflinuxKernel
++            } else {
++                classify_url(&normalize_for_classification(url, path))
++            },
+             managed,
+         });
+     }
+@@ -367,7 +386,7 @@ https://dl-cdn.alpinelinux.org/alpine/v3.25/main
+ https://dl-cdn.alpinelinux.org/alpine/v3.25/community
+ #https://dl-cdn.alpinelinux.org/alpine/v3.25/testing
+ @local file:///srv/mirror/v3.25/local
+-https://repo.uflinux.org/apk/v3.25/kernel/x86_64/Packages.adb
++https://repo.uflinux.org/apk/v3.25/uflinux/x86_64/Packages.adb
+ ";
+ 
+     fn parsed(text: &str) -> Vec<RepoLine> {
+@@ -415,6 +434,7 @@ https://repo.uflinux.org/apk/v3.25/kernel/x86_64/Packages.adb
+             .find(|line| line.url.ends_with("Packages.adb"))
+             .expect("kernel line");
+         assert_eq!(kernel.origin, Origin::UflinuxKernel);
++        assert_eq!(kernel.title(), "UFLinux kernels");
+     }
+ 
+     #[test]
+diff --git a/crates/ufstore-core/src/paths.rs b/crates/ufstore-core/src/paths.rs
+index 876492a..911d5b9 100644
+--- a/crates/ufstore-core/src/paths.rs
++++ b/crates/ufstore-core/src/paths.rs
+@@ -114,6 +114,9 @@ pub const SYSTEM_BUS_NAME: &str = "org.uflinux.Software.System1";
+ pub const SYSTEM_BUS_PATH: &str = "/org/uflinux/Software/System";
+ pub const SYSTEM_BUS_INTERFACE: &str = "org.uflinux.Software.System1";
+ 
++/// Finished refresh report, published after the catalogue and search index.
++pub const REFRESH_REPORT: &str = "refresh-report.json";
++
+ /// The path of the unprivileged refresh helper, resolved at run time so a build
+ /// tree can point at its own binary.
+ pub const REFRESH_HELPER: &str = "/usr/libexec/uflinux-software-refresh";
+diff --git a/crates/ufstore-flatpak/src/installs.rs b/crates/ufstore-flatpak/src/installs.rs
+index 9eda47b..c627775 100644
+--- a/crates/ufstore-flatpak/src/installs.rs
++++ b/crates/ufstore-flatpak/src/installs.rs
+@@ -302,6 +302,7 @@ pub struct RemoteRefresh {
+     pub url: Option<String>,
+     pub records: usize,
+     pub issue: Option<String>,
++    pub refs_current: bool,
+ }
+ 
+ pub fn collect_catalogue(
+@@ -347,8 +348,10 @@ pub fn collect_catalogue(
+                 QueryFlags::NONE
+             };
+             let mut issue = None;
++            let mut refs_current = false;
+             let refs = match read_refs(&installation, &remote.name, flags) {
+                 Ok(refs) if !offline => {
++                    refs_current = true;
+                     let _ = ufstore_core::atomic::write_json(&cache_file, &refs);
+                     refs
+                 }
+@@ -418,6 +421,7 @@ pub fn collect_catalogue(
+                 url: remote.url.clone(),
+                 records: offers.len(),
+                 issue: issue.or(metadata_issue),
++                refs_current,
+             });
+             scope_offers.extend(offers);
+         }
+diff --git a/crates/ufstore-index/Cargo.toml b/crates/ufstore-index/Cargo.toml
+index b6a1300..f451922 100644
+--- a/crates/ufstore-index/Cargo.toml
++++ b/crates/ufstore-index/Cargo.toml
+@@ -10,6 +10,7 @@ repository.workspace = true
+ publish = false
+ 
+ [dependencies]
++tempfile.workspace = true
+ ufstore-core.workspace = true
+ ufstore-http.workspace = true
+ ufstore-apk.workspace = true
+diff --git a/crates/ufstore-index/src/cache.rs b/crates/ufstore-index/src/cache.rs
+index 54a2f10..9520dac 100644
+--- a/crates/ufstore-index/src/cache.rs
++++ b/crates/ufstore-index/src/cache.rs
+@@ -43,6 +43,15 @@ impl CacheLayout {
+ 
+     /// Where one source's downloaded index lives.
+     pub fn index_file(&self, source: &ufstore_core::Source) -> PathBuf {
++        if let Some(url) = source
++            .url
++            .as_deref()
++            .filter(|url| ufstore_apk::direct_adb_index(url))
++        {
++            return self
++                .source_dir(&format!("{}:{url}", source.key))
++                .join("Packages.adb");
++        }
+         self.source_dir(&source.key).join("APKINDEX.tar.gz")
+     }
+ 
+@@ -52,6 +61,11 @@ impl CacheLayout {
+         self.source_dir(key).join(name)
+     }
+ 
++    /// Completed refresh report read by the store window.
++    pub fn refresh_report_path(&self) -> PathBuf {
++        self.root.join(ufstore_core::paths::REFRESH_REPORT)
++    }
++
+     /// The `state.json` that holds the validators.
+     pub fn state_path(&self) -> PathBuf {
+         self.root.join("state.json")
+diff --git a/crates/ufstore-index/src/refresh.rs b/crates/ufstore-index/src/refresh.rs
+index b561b39..b5a412b 100644
+--- a/crates/ufstore-index/src/refresh.rs
++++ b/crates/ufstore-index/src/refresh.rs
+@@ -257,10 +257,11 @@ impl<'a> Refresh<'a> {
+         for (source, outcome) in outcomes.drain(..) {
+             let mut report = outcome.into_report(&source);
+             let file = self.cache.index_file(&source);
+-            report.records = match self.parse_into(&mut builder, &source, &file) {
+-                // A switched-off source contributes nothing, even when its last download is
+-                // still on disk: the switch is the person's decision about what to offer.
+-                _ if !source.enabled => 0,
++            report.records = match if source.enabled {
++                self.parse_into(&mut builder, &source, &file)
++            } else {
++                Ok(0)
++            } {
+                 Ok(records) => {
+                     if records > 0 {
+                         progress(Event::Parsed {
+@@ -491,14 +492,10 @@ impl<'a> Refresh<'a> {
+         source: &Source,
+         file: &Path,
+     ) -> std::result::Result<usize, String> {
+-        let bytes = match std::fs::read(file) {
+-            Ok(bytes) => bytes,
+-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+-            Err(error) => {
+-                return Err(format!("the cached index cannot be read: {error}"));
+-            }
+-        };
+-        let index = ApkIndex::from_tar_gz(&bytes)
++        if !file.exists() {
++            return Ok(0);
++        }
++        let index = read_index(file)
+             .map_err(|error| format!("the cached index cannot be read: {}", error.message()))?;
+         let records = index.len();
+         builder.add_apk_index(source, &index, self.installed);
+@@ -636,6 +633,15 @@ fn outcome_for(job: &Job, answer: Option<std::result::Result<Response, FetchErro
+     }
+ }
+ 
++fn read_index(path: &Path) -> Result<ApkIndex> {
++    if path.extension().is_some_and(|extension| extension == "adb") {
++        ApkIndex::from_adb(path)
++    } else {
++        let bytes = std::fs::read(path).map_err(|error| Error::io("APK index", error))?;
++        ApkIndex::from_tar_gz(&bytes)
++    }
++}
++
+ /// Puts a downloaded index in place.
+ ///
+ /// Written to a sibling and renamed, so a refresh killed mid-download leaves the previous
+@@ -644,6 +650,17 @@ fn write_index(file: &Path, bytes: &[u8]) -> Result<()> {
+     if let Some(parent) = file.parent() {
+         std::fs::create_dir_all(parent).map_err(|error| Error::io("software cache", error))?;
+     }
++    if file.extension().is_some_and(|extension| extension == "adb") {
++        let staging = tempfile::Builder::new()
++            .suffix(".adb")
++            .tempfile_in(file.parent().unwrap_or_else(|| Path::new(".")))
++            .map_err(|error| Error::io("staging APKv3 index", error))?;
++        std::fs::write(staging.path(), bytes)
++            .map_err(|error| Error::io("writing APKv3 index", error))?;
++        read_index(staging.path())?;
++    } else {
++        ApkIndex::from_tar_gz(bytes)?;
++    }
+     ufstore_core::atomic::write(file, bytes, 0o644)
+ }
+ 
+diff --git a/data/org.uflinux.Software.Refresh.desktop b/data/org.uflinux.Software.Refresh.desktop
+index 2f61f6a..332b43d 100644
+--- a/data/org.uflinux.Software.Refresh.desktop
++++ b/data/org.uflinux.Software.Refresh.desktop
+@@ -1,29 +1,10 @@
+-# The login trigger, for every session rather than only for one that runs a user manager.
+-#
+-# UFLinux's own session is OpenRC plus elogind and runs no systemd user manager, so on the desktop
+-# this package ships to nothing would read `uflinux-software-refresh.service` at login, and the
+-# switch on the store's preferences page would promise a thing nobody does. An autostart entry is
+-# read by any desktop that honours the specification, which includes that session and the GNOME and
+-# KDE sessions people also run.
+-#
+-# One login mechanism rather than two. The service is installed and *not* enabled, so a session
+-# that has a user manager honours this entry — systemd turns autostart entries into units unless
+-# the file says `X-systemd-skip`, and this one does not — instead of refreshing twice, once from
+-# the entry and once from a unit. The hourly timer is a separate question and still starts the
+-# service, which does not need to be enabled in order to be started.
+-#
+-# `--unattended` is what lets the person's own switch decide. With background checking off the run
+-# prints one line and exits 0, so a session that starts this on every login is not a session that
+-# downloads on every login.
+-#
+-# Nothing here is shown to a person: no translations and no icon for a menu it never appears in,
+-# and `NoDisplay` is what keeps it out of the menu anyway. The reverse-domain name is the
+-# convention this package uses for everything that lands in a shared directory.
++# UFLinux launches the same helper directly from the labwc session.
+ [Desktop Entry]
+ Type=Application
+ Name=UFLinux software catalogue refresh
+ Comment=Updates the software store's catalogue in the background
+-Exec=/usr/libexec/uflinux-software-refresh refresh --unattended
++Exec=/usr/libexec/uflinux-software-refresh refresh --login
++NotShowIn=labwc;
+ Terminal=false
+ NoDisplay=true
+ X-GNOME-Autostart-Enabled=true

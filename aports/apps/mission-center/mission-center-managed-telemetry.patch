@@ -1,0 +1,166 @@
+diff --git a/resources/ui/window.blp b/resources/ui/window.blp
+index 760a570..b53818b 100644
+--- a/resources/ui/window.blp
++++ b/resources/ui/window.blp
+@@ -254,11 +254,6 @@ menu primary_menu {
+             verb-icon: "external-link-symbolic";
+             action: "app.open-wiki";
+         }
+-
+-        item {
+-            label: _("Show _First Run Dialog");
+-            action: "app.first-run-dialog";
+-        }
+     }
+ 
+     section {
+diff --git a/src/application.rs b/src/application.rs
+index ef8c5cc..44f85e1 100644
+--- a/src/application.rs
++++ b/src/application.rs
+@@ -33,7 +33,6 @@ use gtk::{
+ use magpie_types::apps::icon::Icon;
+ 
+ use crate::about_system_dialog::AboutSystemDialog;
+-use crate::first_run_dialog::FirstRunDialog;
+ use crate::table_view::cached_icon::CachedIcon;
+ use crate::{config::VERSION, i18n::i18n, magpie_client::Readings};
+ 
+@@ -433,10 +432,6 @@ impl MissionCenterApplication {
+                 });
+             })
+             .build();
+-        let first_run_dialog_action = gio::ActionEntry::builder("first-run-dialog")
+-            .activate(move |app: &Self, _, _| app.show_first_run_dialog())
+-            .build();
+-
+         self.add_action_entries([
+             quit_action,
+             preferences_action,
+@@ -444,7 +439,6 @@ impl MissionCenterApplication {
+             about_system_action,
+             keyboard_shortcuts_action,
+             open_wiki_action,
+-            first_run_dialog_action,
+         ]);
+ 
+         self.set_accels_for_action("app.preferences", &["<Control>comma"]);
+@@ -500,10 +494,6 @@ impl MissionCenterApplication {
+         dialog.present(Some(&window));
+     }
+ 
+-    pub fn show_first_run_dialog(&self) {
+-        FirstRunDialog::run()
+-    }
+-
+     fn show_about(&self) {
+         let Some(window) = self.window() else {
+             g_critical!(
+diff --git a/src/apps_page/mod.rs b/src/apps_page/mod.rs
+index 407635c..9cef13e 100644
+--- a/src/apps_page/mod.rs
++++ b/src/apps_page/mod.rs
+@@ -268,13 +268,11 @@ impl AppsPage {
+             row_sorter.changed(gtk::SorterChange::Different)
+         }
+ 
+-        if readings.network_stats_error.is_some() {
+-            imp.table_view
+-                .get()
+-                .imp()
+-                .network_usage_column
+-                .set_visible(false);
+-        }
++        imp.table_view
++            .get()
++            .imp()
++            .network_usage_column
++            .set_visible(readings.network_stats_error.is_none());
+ 
+         if readings.mem_info.swap_total == 0 {
+             imp.table_view.get().imp().swap_column.set_visible(false);
+diff --git a/src/main.rs b/src/main.rs
+index 9559394..c5638df 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -40,7 +40,6 @@ use crate::i18n::ni18n_f;
+ mod about_system_dialog;
+ mod application;
+ mod apps_page;
+-mod first_run_dialog;
+ mod i18n;
+ mod magpie_client;
+ mod performance_page;
+diff --git a/src/performance_page/cpu.rs b/src/performance_page/cpu.rs
+index a07e506..75bf7f9 100644
+--- a/src/performance_page/cpu.rs
++++ b/src/performance_page/cpu.rs
+@@ -690,6 +690,11 @@ mod imp {
+                 }
+             }
+ 
++            let power_available = dynamic_cpu_info.power_draw_w.is_some();
++            this.graph_power.set_enabled(power_available);
++            if let Some(power_row) = this.power_row.get() {
++                power_row.set_visible(power_available);
++            }
+             if let Some(power_draw) = this.power_draw.get() {
+                 if let Some(power_draw_num) = dynamic_cpu_info.power_draw_w {
+                     this.bottom_graph
+@@ -699,10 +704,6 @@ mod imp {
+                         power_draw_num,
+                         &DataType::Watts,
+                     ))
+-                } else {
+-                    if let Some(power_row) = this.power_row.get() {
+-                        power_row.set_visible(false)
+-                    }
+                 }
+             }
+             if let Some(processes) = this.processes.get() {
+diff --git a/src/services_page/mod.rs b/src/services_page/mod.rs
+index 6954c67..07ee289 100644
+--- a/src/services_page/mod.rs
++++ b/src/services_page/mod.rs
+@@ -501,13 +501,11 @@ impl ServicesPage {
+             row_sorter.changed(gtk::SorterChange::Different)
+         }
+ 
+-        if readings.network_stats_error.is_some() {
+-            imp.table_view
+-                .get()
+-                .imp()
+-                .network_usage_column
+-                .set_visible(false);
+-        }
++        imp.table_view
++            .get()
++            .imp()
++            .network_usage_column
++            .set_visible(readings.network_stats_error.is_none());
+ 
+         if readings.mem_info.swap_total == 0 {
+             imp.table_view.get().imp().swap_column.set_visible(false);
+diff --git a/src/window.rs b/src/window.rs
+index 099f6b3..47767eb 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1219,17 +1219,7 @@ impl MissionCenterWindow {
+             );
+         }
+ 
+-        if settings!().boolean("first-time-running") {
+-            app!().show_first_run_dialog();
+-            settings!()
+-                .set_boolean("first-time-running", false)
+-                .unwrap_or_else(|_| {
+-                    g_critical!(
+-                        "MissionCenter::Application",
+-                        "Failed to save first-time-running setting"
+-                    )
+-                })
+-        }
++
+     }
+ 
+     pub fn update_readings(&self, readings: &mut Readings) -> bool {

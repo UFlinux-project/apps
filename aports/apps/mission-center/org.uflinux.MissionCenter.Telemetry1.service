@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.uflinux.MissionCenter.Telemetry1
+Exec=/usr/libexec/missioncenter-telemetry
+User=root

@@ -1,0 +1,24 @@
+diff --git a/crates/ufstore-core/src/source.rs b/crates/ufstore-core/src/source.rs
+index 0f7669d..8a47a3b 100644
+--- a/crates/ufstore-core/src/source.rs
++++ b/crates/ufstore-core/src/source.rs
+@@ -101,7 +101,7 @@ pub fn classify_url(url: &str) -> Origin {
+                 Origin::UflinuxDistro
+             }
+         }
+-        "dl-cdn.alpinelinux.org" | "dl.alpinelinux.org" => Origin::Alpine,
++        "cdn.alpinelinux.org" | "dl-cdn.alpinelinux.org" | "dl.alpinelinux.org" => Origin::Alpine,
+         "dl.flathub.org" | "flathub.org" => Origin::Flathub,
+         "dl.flatpark.org" | "flatpark.org" => Origin::Flatpark,
+         _ if host.ends_with(".github.io") => Origin::ThirdParty,
+@@ -266,6 +266,10 @@ mod tests {
+             classify_url("https://repo.uflinux.org/apk/v3.25/kernel/x86_64/Packages.adb"),
+             Origin::UflinuxKernel
+         );
++        assert_eq!(
++            classify_url("https://cdn.alpinelinux.org/v3.25/main"),
++            Origin::Alpine
++        );
+         assert_eq!(
+             classify_url("https://dl-cdn.alpinelinux.org/alpine/v3.25/main"),
+             Origin::Alpine

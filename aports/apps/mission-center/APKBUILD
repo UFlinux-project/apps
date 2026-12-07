@@ -22,7 +22,7 @@
 # target cannot be executed, so they are built with -Os.
 pkgname=mission-center
 pkgver=1.2.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Monitor CPU, GPU, memory, network, disks, processes and sensors"
 url="https://gitlab.com/mission-center-devs/mission-center"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -41,6 +41,10 @@ source="
 	mission-center-pgo-build.sh
 	mission-center-pgo-train.sh
 	mission-center-pgo-driver.py
+	mission-center-managed-telemetry.patch
+	magpie-telemetry.diff
+	org.uflinux.MissionCenter.Telemetry1.service
+	org.uflinux.MissionCenter.Telemetry1.conf
 "
 builddir="$srcdir/mission-center-v$pkgver"
 makedepends="
@@ -79,6 +83,7 @@ depends="
 	nethogs
 	lm-sensors
 	xdg-utils
+	dbus
 "
 # nethogs backs the per-process network view, lm-sensors the fan and temperature
 # rows, and xdg-utils the "open in browser" links.  Mission Center logs an error
@@ -128,6 +133,7 @@ prepare() {
 	# *into* it rather than over it, so both placeholders are removed first.
 	rm -rf "$builddir/subprojects/magpie"
 	mv "$srcdir/gng-$_magpie_commit" "$builddir/subprojects/magpie" || return 1
+	patch -d "$builddir/subprojects/magpie" -p1 < "$srcdir/magpie-telemetry.diff" || return 1
 	rm -rf "$builddir/subprojects/magpie/platform-linux/crates/app-rummage"
 	mkdir -p "$builddir/subprojects/magpie/platform-linux/crates"
 	mv "$srcdir/app-detection-$_rummage_commit" \
@@ -220,6 +226,11 @@ build() {
 	done
 	PATH="$srcdir/noop-bin:$PATH" meson compile -C "$_b" || return 1
 
+	# The telemetry binary shares Magpie's regular target directory on every build.
+	local native="$_targets/magpie/$CTARGET/release/build/native"
+	mkdir -p "$native" || return 1
+	install -m644 "$srcdir/$_nvtop_commit.tar.gz" "$native/$_nvtop_commit.tar.gz" || return 1
+
 	if $_pgo; then
 		# Rust asks the linker for the Cortex-A53 erratum 843419 padding on AArch64,
 		# and BOLT refuses to rewrite a binary that carries it: the padding is a
@@ -290,6 +301,12 @@ build() {
 			"$_b/subprojects/magpie/src/release/magpie" || return 1
 	fi
 
+	cargo auditable build --release --frozen --target "$CTARGET" \
+		--target-dir "$_targets/magpie" --manifest-path subprojects/magpie/Cargo.toml \
+		-p magpie-platform-linux --bin missioncenter-telemetry || return 1
+	install -m755 "$_targets/magpie/$CTARGET/release/missioncenter-telemetry" \
+		"$_b/missioncenter-telemetry" || return 1
+
 	# Now that the real binaries are in place, let the two always-stale cargo
 	# targets copy them to the paths meson installs from.
 	PATH="$srcdir/noop-bin:$PATH" meson compile -C "$_b" || return 1
@@ -302,6 +319,9 @@ check() {
 		python3 "$srcdir"/mission-center-pgo-driver.py || return 1
 	fi
 
+	cargo test --release --frozen --target "$CTARGET" --target-dir "$_targets/magpie" \
+		--manifest-path "$builddir/subprojects/magpie/Cargo.toml" \
+		-p magpie-platform-linux --bin missioncenter-telemetry || return 1
 	# --no-rebuild: the cargo targets are marked always-stale and would
 	# otherwise re-run the (already finished) build.
 	meson test -C "$_b" --no-rebuild --print-errorlogs || return 1
@@ -310,13 +330,11 @@ check() {
 package() {
 	meson install -C "$_b" --no-rebuild --destdir "$pkgdir" || return 1
 
-	# Root-only helper that grants nethogs the capabilities the network view
-	# needs and installs the udev rule behind the battery history.  Mission
-	# Center runs without it; run it by hand to enable those two features.
-	install -Dm755 \
-		"$builddir/subprojects/magpie/platform-linux/bin/missioncenter-magpie-setup-linux" \
-		"$pkgdir/usr/share/missioncenter/missioncenter-magpie-setup-linux" ||
-		return 1
+	install -Dm755 "$_b/missioncenter-telemetry" "$pkgdir/usr/libexec/missioncenter-telemetry"
+	install -Dm644 "$srcdir/org.uflinux.MissionCenter.Telemetry1.service" \
+		"$pkgdir/usr/share/dbus-1/system-services/org.uflinux.MissionCenter.Telemetry1.service"
+	install -Dm644 "$srcdir/org.uflinux.MissionCenter.Telemetry1.conf" \
+		"$pkgdir/usr/share/dbus-1/system.d/org.uflinux.MissionCenter.Telemetry1.conf"
 	install -Dm644 "$builddir/COPYING" \
 		"$pkgdir/usr/share/licenses/$pkgname/COPYING" || return 1
 }
@@ -331,4 +349,8 @@ f4f1b326b88f764d082872d50ca6f55ad269c090b14bbda29e0d61e86968f08b08e674a19f92a762
 19a74789c97f9a64d9d9a1aaef3d80d065c07581703f0afdb0a9ec673208a27a9d710c14e89cbe2a3ab5c275df5764e08d55d4db8111f19ddb7a5851921df39f  mission-center-pgo-build.sh
 e2ee888a5bc7cda542ab7218ac2d6636511a15bdcf11fc672809cb88711028b76c58fe394413ce13645766657db27e70f2512037874d5972e5b7c263e32c7af6  mission-center-pgo-train.sh
 e3e2173a809fb5bc8f74ae2d61f96c71e5ec418e65d2cb69ac4d8c5c6ff885d982c9141bad66733d9abd2529888e54b70387e7f1651f0a286d41b0bcca10bfeb  mission-center-pgo-driver.py
+40a5b217738c6c0ad202cf6c9e7a4fe6e24fedf1e1d81f92c5835ac8935d88669ba3b6d7da2c8b45abbd1ff86e1b534ade9e0e861a96cdbd645639ba54c3a483  mission-center-managed-telemetry.patch
+61f9a3a3f6ff8586e76fbeb7bae18a25fd6d599f6ab94dcb57b9f2c95f6281ea68a0b8224b7a934059ab77b2150f237a807c897f4ea5eafcadc94e22cc395ab4  magpie-telemetry.diff
+63c6b26058f46729fb8c24f65a645ca886b4fd72668b85de98934d5af6deef5b901fb7a82a193d868900788de5635816ba07d1fd6ee986cbe472973a437a0abe  org.uflinux.MissionCenter.Telemetry1.service
+d2c6226cd66d9f1f25e354372651a7521811574b8e37dd7aa07eaa3e62f50e404f519d28e81ed06105a7a57452a9b15e7b1c24a7730265a044790bd807e9bdf8  org.uflinux.MissionCenter.Telemetry1.conf
 "
