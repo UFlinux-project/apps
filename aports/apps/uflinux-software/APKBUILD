@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=8
+pkgrel=9
 pkgdesc="UFLinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -99,6 +99,7 @@ source="
 	uflinux-software-pgo-driver.py
 	alpine-cdn.patch
 	login-refresh-kernel-index.patch
+	login-refresh-scheduling.patch
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -278,4 +279,5 @@ e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1
 12c572f3a4115ba87e61f55769f89c809fb3a0c4f0a400fb22ef4ba2367c6b8adbc781887449035c7d480a2ac40f5539446c08764134ebab80dcbf05aa6f1c05  uflinux-software-pgo-driver.py
 9474a9c5d3843fcb1ece0d550c926ea1280cb7b932d5733caa10c09637f106d8d7a66c4653b250bbca9ea4db8663f0279e428862308b8dcbd9ebbf03e6a2c2c1  alpine-cdn.patch
 35cd3a2667b7af548b77a8c1a57648eb74cd3f09234be88d2307530b5ab96330acbfb56d853c3958b6fcf2ada6ac2bbd7898683816503fcc94de69392e6292a4  login-refresh-kernel-index.patch
+882e847ee525ae614c361a20b15c2c253b602746a57cb7ec243b77cc49435596cde955610f549eedc21f7564c893b55f9b890ae85c6594951f66244206607d31  login-refresh-scheduling.patch
 "

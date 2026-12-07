@@ -1,0 +1,227 @@
+--- a/crates/uflinux-software-refresh/src/main.rs
++++ b/crates/uflinux-software-refresh/src/main.rs
+@@ -203,110 +203,124 @@
+                 .write(true)
+                 .open(cache.root().join("refresh.lock"))
+                 .map_err(|error| format!("Could not open refresh lock: {error}"))?;
+-            lock.lock()
+-                .map_err(|error| format!("Could not lock the refresh cache: {error}"))?;
+-
+-            let mut retry = args.login && !args.offline;
+-            loop {
+-                let sources = sources();
+-                if sources.is_empty() {
+-                    eprintln!(
+-                        "uflinux-software-refresh: no apk repositories are configured in {}",
+-                        paths::apk_dir().join("repositories").display()
+-                    );
++            let login_online = args.login && !args.offline;
++            let freshness = cache.root().join("login-refresh-success.json");
++            if login_online {
++                match lock.try_lock() {
++                    Ok(()) => {}
++                    Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
++                    Err(error) => return Err(format!("Could not lock the refresh cache: {error}")),
+                 }
+-                // Run hub discovery alongside APK indexing, then join the offers before publishing.
+-                let flatpak = if args.no_flatpak {
+-                    None
+-                } else {
+-                    if args.json && std::env::var_os("UFLINUX_STORE_REPORT_PROGRESS").is_some() {
+-                        eprintln!("store-progress: Reading Flatpak sources");
++                let fresh = std::fs::metadata(&freshness)
++                    .and_then(|marker| marker.modified())
++                    .ok()
++                    .and_then(|modified| modified.elapsed().ok())
++                    .is_some_and(|age| age < std::time::Duration::from_secs(6 * 60 * 60));
++                if fresh && cache.catalog_path().is_file() {
++                    return Ok(false);
++                }
++            } else {
++                lock.lock()
++                    .map_err(|error| format!("Could not lock the refresh cache: {error}"))?;
++            }
++
++            let sources = sources();
++            if sources.is_empty() {
++                eprintln!(
++                    "uflinux-software-refresh: no apk repositories are configured in {}",
++                    paths::apk_dir().join("repositories").display()
++                );
++            }
++            // Run hub discovery alongside APK indexing, then join the offers before publishing.
++            let flatpak = if args.no_flatpak {
++                None
++            } else {
++                if args.json && std::env::var_os("UFLINUX_STORE_REPORT_PROGRESS").is_some() {
++                    eprintln!("store-progress: Reading Flatpak sources");
++                }
++                Some(scan_installations(cache.root().to_path_buf(), args.offline))
++            };
++            let installed = Installed::load().ok();
++            let meta = MetaIndex::build(&ComponentMeta::scan_all(), &DesktopEntry::scan_all());
++            let aliases = published_aliases().unwrap_or_else(Aliases::builtin);
++
++            let mut request = Refresh::new(&sources, &preferences, cache.clone())
++                .with_metadata(meta)
++                .with_aliases(aliases)
++                .offline(args.offline)
++                .with_fetch(Fetch::new());
++            let flatpak_report = if let Some((arrived, report)) = flatpak {
++                request = request.with_flatpak_from(arrived);
++                Some(report)
++            } else {
++                None
++            };
++            if let Some(installed) = &installed {
++                request = request.with_installed(installed);
++            }
++            if let Some(arch) = &args.arch {
++                request.arch.clone_from(arch);
++            }
++
++            let mut progress = printer(args.json);
++            let mut report = request
++                .refresh(&mut progress, &Cancel::new())
++                .map_err(|error| error.message())?;
++            let mut fresh = report
++                .sources
++                .iter()
++                .filter(|source| matches!(source.change, Change::Updated | Change::Unchanged))
++                .map(|source| source.key.clone())
++                .collect::<std::collections::HashSet<_>>();
++            if let Some(rows) = flatpak_report.and_then(|rows| rows.recv().ok()) {
++                fresh.extend(
++                    rows.iter()
++                        .filter(|row| row.refs_current)
++                        .map(|row| row.key.clone()),
++                );
++                report.sources.extend(rows.into_iter().map(|row| {
++                    ufstore_index::SourceReport {
++                        key: row.key,
++                        url: row.url,
++                        change: if row.issue.is_some() {
++                            ufstore_index::Change::Failed
++                        } else if args.offline {
++                            ufstore_index::Change::Cached
++                        } else {
++                            ufstore_index::Change::Updated
++                        },
++                        records: row.records,
++                        bytes: 0,
++                        message: row.issue,
+                     }
+-                    Some(scan_installations(cache.root().to_path_buf(), args.offline))
+-                };
+-                let installed = Installed::load().ok();
+-                let meta = MetaIndex::build(&ComponentMeta::scan_all(), &DesktopEntry::scan_all());
+-                let aliases = published_aliases().unwrap_or_else(Aliases::builtin);
+-
+-                let mut request = Refresh::new(&sources, &preferences, cache.clone())
+-                    .with_metadata(meta)
+-                    .with_aliases(aliases)
+-                    .offline(args.offline)
+-                    .with_fetch(Fetch::new());
+-                let flatpak_report = if let Some((arrived, report)) = flatpak {
+-                    request = request.with_flatpak_from(arrived);
+-                    Some(report)
+-                } else {
+-                    None
+-                };
+-                if let Some(installed) = &installed {
+-                    request = request.with_installed(installed);
+-                }
+-                if let Some(arch) = &args.arch {
+-                    request.arch.clone_from(arch);
+-                }
+-
+-                let mut progress = printer(args.json);
+-                let mut report = request
+-                    .refresh(&mut progress, &Cancel::new())
+-                    .map_err(|error| error.message())?;
+-                let mut fresh = report
+-                    .sources
+-                    .iter()
+-                    .filter(|source| matches!(source.change, Change::Updated | Change::Unchanged))
+-                    .map(|source| source.key.clone())
+-                    .collect::<std::collections::HashSet<_>>();
+-                if let Some(rows) = flatpak_report.and_then(|rows| rows.recv().ok()) {
+-                    fresh.extend(
+-                        rows.iter()
+-                            .filter(|row| row.refs_current)
+-                            .map(|row| row.key.clone()),
+-                    );
+-                    report.sources.extend(rows.into_iter().map(|row| {
+-                        ufstore_index::SourceReport {
+-                            key: row.key,
+-                            url: row.url,
+-                            change: if row.issue.is_some() {
+-                                ufstore_index::Change::Failed
+-                            } else if args.offline {
+-                                ufstore_index::Change::Cached
+-                            } else {
+-                                ufstore_index::Change::Updated
+-                            },
+-                            records: row.records,
+-                            bytes: 0,
+-                            message: row.issue,
+-                        }
+-                    }));
+-                }
+-                if retry && fresh.is_empty() && report.has_problems() {
+-                    retry = false;
+-                    thread::sleep(std::time::Duration::from_secs(15));
+-                    continue;
+-                }
+-                let json = Json::of(&report);
+-                ufstore_core::atomic::write_json(&cache.refresh_report_path(), &json)
+-                    .map_err(|error| error.message())?;
+-                if args.login && !args.offline && !fresh.is_empty() {
+-                    let updates = confirmed_updates(&cache, &fresh)?;
+-                    if updates > 0 {
+-                        if let Err(error) = notify_updates(updates) {
+-                            eprintln!(
+-                                "uflinux-software-refresh: could not notify about updates: {error}"
+-                            );
+-                        }
++                }));
++            }
++            let json = Json::of(&report);
++            ufstore_core::atomic::write_json(&cache.refresh_report_path(), &json)
++                .map_err(|error| error.message())?;
++            if args.login && !args.offline && !fresh.is_empty() {
++                let updates = confirmed_updates(&cache, &fresh)?;
++                if updates > 0 {
++                    if let Err(error) = notify_updates(updates) {
++                        eprintln!(
++                            "uflinux-software-refresh: could not notify about updates: {error}"
++                        );
+                     }
+                 }
+-                if args.json {
+-                    print!(
+-                        "{}",
+-                        serde_json::to_string(&json).map_err(|error| error.to_string())?
+-                    );
+-                } else {
+-                    print_summary(&report);
+-                }
+-                return Ok(report.has_problems());
+-            }
++            }
++            if login_online && !fresh.is_empty() && !report.has_problems() {
++                ufstore_core::atomic::write_json(&freshness, &true)
++                    .map_err(|error| error.message())?;
++            }
++            if args.json {
++                print!(
++                    "{}",
++                    serde_json::to_string(&json).map_err(|error| error.to_string())?
++                );
++            } else {
++                print_summary(&report);
++            }
++            Ok(report.has_problems())
+         }
+     }
+ }

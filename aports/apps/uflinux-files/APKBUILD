@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=18
+pkgrel=20
 pkgdesc="UFLinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -26,7 +26,7 @@ depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-
 # libadwaita-dev: the workspace links libadwaita-sys, whose build script
 # pkg-configs for libadwaita-1 >= 1.9; without it the build dies in the
 # sys crate before cargo ever reaches our crates.
-makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev
+makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev patch
 	glib-dev gdk-pixbuf-dev shared-mime-info pkgconf dbus"
 case "$CARCH:${UFLINUX_FILES_PGO:-1}" in
 	x86_64:1|aarch64:1)
@@ -48,6 +48,7 @@ _bin_provider="uflinux-files-provider"
 # One assignment only: this file is sourced by a shell, so a second `recommends=`
 # would silently replace the first.
 recommends="$pkgname-desktop=$pkgver-r$pkgrel"
+provides="uflinux-files-picker=1"
 options="net"
 # Upstream has no tags and no releases, so a commit is the only addressable pin.
 # scripts/update-files.py rewrites this, pkgver, pkgrel and the checksum below
@@ -56,7 +57,9 @@ _commit="cb2363f247c830a5aa915a548136758e8eed2a18"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	uflinux-picker.diff
+	on-demand-search.patch"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -74,6 +77,12 @@ export CARGO_PROFILE_RELEASE_PANIC
 
 prepare() {
 	default_prepare
+	# Apply the downstream integration until the source pin carries Picker1.
+	local picker=crates/uflinux-files/src/ui/picker.rs
+	if [ ! -f "$picker" ]; then
+		patch -p1 < "$srcdir/uflinux-picker.diff" || return 1
+	fi
+	grep -q 'org.uflinux.Files.Picker1' "$picker" || return 1
 	cargo fetch --locked --target="$CTARGET"
 	if $_pgo; then
 		CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
@@ -194,4 +203,6 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 16ab07ffbb6e120b17387587be0abad9a38daeb0f23c85e97c4bc26741f6db8dc6d7b2e3c578350b81f6e041e27f7154f8867acd9bd91fc8b9bca157eefc4c33  uflinux-files-cb2363f247c830a5aa915a548136758e8eed2a18.tar.gz
+b451529d0bdfa83a4221fb4914639630444c1c7c9c1f0b447c44a1c7ff31164a9851997dbb56c7cd09c4d3acf87aedd96e0da097840dbaf6a37b1afa2d8af7af  uflinux-picker.diff
+28319899fdf54b72e25861970f9e0bcd7eb65e89408588ecd84593f32b193dd9770bdd5d7eaa9a2462f2af5404e414a371e506908e557a1ac3d48815e200ba83  on-demand-search.patch
 "
