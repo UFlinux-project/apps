@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -51,6 +51,20 @@ case "$CARCH:${UFLINUX_RDS_PGO:-1}" in
 		# worth paying two megabytes of makedepends for.
 		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu wtype dbus coreutils"
 		_pgo=true ;;
+	riscv64:*)
+		# Emulated, and the largest workspace here: the last release took six hours
+		# and one minute and GitHub ends a job at six hours. Size optimisation with no
+		# cross-crate LTO is what scripts/build.py already exports for an emulated
+		# shard and what this workspace's own [profile.release] asks for today, so
+		# those two lines are assigned rather than trusted: every instruction this
+		# compiler emits is interpreted again by qemu, which means the cost of an
+		# optimization pass is paid twice and the second copy is the slow one. An
+		# upstream manifest that later asks for opt-level 3 must not be able to put
+		# this architecture over the limit, and riscv64 is where an image is built
+		# rather than where one is measured.
+		CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+		CARGO_PROFILE_RELEASE_LTO=false
+		_pgo=false ;;
 	*) _pgo=false ;;
 esac
 export CARGO_INCREMENTAL=0
@@ -83,15 +97,29 @@ prepare() {
 		CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
 			cargo install cargo-pgo --locked --version 0.3.0 --root "$srcdir/pgo-tools"
 	fi
-	# Source bundles normalize timestamps. Never reuse stale workspace binaries. The
-	# wasm crate is excluded: its artifact is the client embedded above.
+	# Source bundles normalize timestamps, so cargo cannot tell a reused workspace
+	# from a stale one: what a restored cache carries were the binaries whatever
+	# commit the previous build unpacked. The pin decides. A moved pin cleans; one
+	# that has not moved keeps what is there, and for an emulated shard that is the
+	# difference between rebuilding one crate and rebuilding seven hundred, which is
+	# the difference between finishing inside GitHub's six hour job limit and not. The
+	# stamp lives in the target directory the workflow caches, so it ages exactly as
+	# fast as the binaries beside it, and a shard that restores no cache cleans as
+	# though the pin had moved. A profile-guided build always cleans, because there a
+	# binary that is not recompiled is a binary that contributes no measurements. The
+	# wasm crate is excluded from the clean either way: its artifact is the client
+	# embedded above.
+	local stamp="${CARGO_TARGET_DIR:-target}/.uflinux-source"
 	local packages="-p uflinux-rds-common -p uflinux-rds-codec -p uflinux-rds-wayland
 		-p uflinux-rds-broker -p uflinux-rds-gateway -p uflinux-rds-server
 		-p uflinux-rds-ctl -p uflinux-rds-system"
-	# shellcheck disable=SC2086
-	cargo clean $packages
-	# shellcheck disable=SC2086
-	cargo clean --release $packages
+	if $_pgo || [ "$(cat "$stamp" 2>/dev/null)" != "$_commit" ]; then
+		# shellcheck disable=SC2086
+		cargo clean $packages
+		# shellcheck disable=SC2086
+		cargo clean --release $packages
+	fi
+	mkdir -p "${stamp%/*}" && printf '%s' "$_commit" >"$stamp"
 }
 
 build() {
