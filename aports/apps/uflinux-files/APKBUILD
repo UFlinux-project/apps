@@ -57,9 +57,7 @@ _commit="81f52cf684517f678760fc892ac74937483b6a3f"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	uflinux-picker.diff
-	on-demand-search.patch"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -77,12 +75,15 @@ export CARGO_PROFILE_RELEASE_PANIC
 
 prepare() {
 	default_prepare
-	# Apply the downstream integration until the source pin carries Picker1.
+	# The picker and the on-demand search were downstream patches until the pin
+	# below carried them. abuild applies every patch named in source before a
+	# recipe's prepare body runs, so a patch whose work is upstream is not skipped
+	# but fails the build, which is why they are gone rather than guarded. What the
+	# guard was for stays, as an assertion: a pin that loses either feature would
+	# otherwise ship a Files whose open dialog and search quietly do less.
 	local picker=crates/uflinux-files/src/ui/picker.rs
-	if [ ! -f "$picker" ]; then
-		patch -p1 < "$srcdir/uflinux-picker.diff" || return 1
-	fi
 	grep -q 'org.uflinux.Files.Picker1' "$picker" || return 1
+	grep -q 'fn request_search' crates/ufm-search/src/engine.rs || return 1
 	cargo fetch --locked --target="$CTARGET"
 	if $_pgo; then
 		CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
@@ -203,6 +204,4 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 c95facc15fed4ba723f66aafa1d7a96733f5a0514d464ccb348cceedf4ee3f463625e8bfb4c132a4d3cccbaa7edbfa91248a2ac5566546e9f45d7f0ed02d059e  uflinux-files-81f52cf684517f678760fc892ac74937483b6a3f.tar.gz
-b451529d0bdfa83a4221fb4914639630444c1c7c9c1f0b447c44a1c7ff31164a9851997dbb56c7cd09c4d3acf87aedd96e0da097840dbaf6a37b1afa2d8af7af  uflinux-picker.diff
-28319899fdf54b72e25861970f9e0bcd7eb65e89408588ecd84593f32b193dd9770bdd5d7eaa9a2462f2af5404e414a371e506908e557a1ac3d48815e200ba83  on-demand-search.patch
 "
