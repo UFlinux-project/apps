@@ -556,9 +556,9 @@ index e0a1721..88bdad0 100644
          .build();
 +    if row.origin == ufstore_core::Origin::UflinuxKernel.label() && !row.managed {
 +        action.set_subtitle(if row.enabled {
-+            "Managed by UFLinux · enabled"
++            "Managed by UFlinux · enabled"
 +        } else {
-+            "Managed by UFLinux · off"
++            "Managed by UFlinux · off"
 +        });
 +        action.set_tooltip_text(Some(&row.url));
 +        return action;
@@ -911,7 +911,7 @@ index 305e553..25a0184 100644
  impl RepoLine {
 +    pub fn title(&self) -> String {
 +        if self.origin == Origin::UflinuxKernel {
-+            return "UFLinux kernels".into();
++            return "UFlinux kernels".into();
 +        }
 +        self.url
 +            .trim_end_matches('/')
@@ -953,7 +953,7 @@ index 305e553..25a0184 100644
              .find(|line| line.url.ends_with("Packages.adb"))
              .expect("kernel line");
          assert_eq!(kernel.origin, Origin::UflinuxKernel);
-+        assert_eq!(kernel.title(), "UFLinux kernels");
++        assert_eq!(kernel.title(), "UFlinux kernels");
      }
  
      #[test]
@@ -1145,7 +1145,7 @@ index 2f61f6a..332b43d 100644
 -# Nothing here is shown to a person: no translations and no icon for a menu it never appears in,
 -# and `NoDisplay` is what keeps it out of the menu anyway. The reverse-domain name is the
 -# convention this package uses for everything that lands in a shared directory.
-+# UFLinux launches the same helper directly from the labwc session.
++# UFlinux launches the same helper directly from the labwc session.
  [Desktop Entry]
  Type=Application
  Name=UFLinux software catalogue refresh

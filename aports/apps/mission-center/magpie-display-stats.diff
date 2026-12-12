@@ -1,0 +1,70 @@
+diff --git a/platform-linux/src/disks/disk_wrapper.rs b/platform-linux/src/disks/disk_wrapper.rs
+index 448983c..921f6c9 100644
+--- a/platform-linux/src/disks/disk_wrapper.rs
++++ b/platform-linux/src/disks/disk_wrapper.rs
+@@ -837,5 +837,6 @@ impl DiskWrapper {
+                     None
+                 } else {
+-                    Some(cap)
++                    // Linux reports /sys/block/*/size in 512-byte sectors.
++                    cap.checked_mul(512)
+                 }
+             },
+diff --git a/platform-linux/src/memory.rs b/platform-linux/src/memory.rs
+index 6217c2f..d61ee46 100644
+--- a/platform-linux/src/memory.rs
++++ b/platform-linux/src/memory.rs
+@@ -126,5 +126,5 @@ fn update_zfs_arc_usage(memory: &mut Memory) {
+     };
+ 
+-    memory.mem_free = memory.mem_free.saturating_add(arc_used);
++    // Keep MemFree unadjusted for the BusyBox free calculation.
+     memory.mem_available = memory.mem_available.saturating_add(arc_used);
+ }
+diff --git a/types/src/memory.rs b/types/src/memory.rs
+index 2605502..e3c579a 100644
+--- a/types/src/memory.rs
++++ b/types/src/memory.rs
+@@ -20,2 +20,42 @@
+ 
+ include!(concat!(env!("OUT_DIR"), "/magpie.memory.rs"));
++
++// Match the Mem: used column in BusyBox 1.38 free (procps/free.c).
++impl Memory {
++    pub fn used_bytes(&self) -> u64 {
++        self.mem_total
++            .saturating_sub(self.mem_free)
++            .saturating_sub(self.buffers)
++            .saturating_sub(self.cached)
++            .saturating_sub(self.s_reclaimable)
++    }
++
++    // Dirty pages are drawn separately from the remaining cache.
++    pub fn standby_bytes(&self) -> u64 {
++        self.mem_total
++            .saturating_sub(self.mem_free)
++            .saturating_sub(self.used_bytes())
++            .saturating_sub(self.dirty)
++    }
++}
++
++#[test]
++fn busybox_memory_usage() {
++    let mut m = Memory {
++        mem_total: 8192,
++        mem_available: 3000,
++        mem_free: 1024,
++        buffers: 128,
++        cached: 2048,
++        s_reclaimable: 256,
++        dirty: 64,
++        ..Memory::default()
++    };
++    assert_eq!(m.used_bytes(), 4736);
++    assert_eq!(m.standby_bytes(), 2368);
++    m.cached = u64::MAX;
++    assert_eq!(m.used_bytes(), 0);
++    m.dirty = u64::MAX;
++    assert_eq!(m.standby_bytes(), 0);
++    assert_eq!(Memory::default().used_bytes(), 0);
++}

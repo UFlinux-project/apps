@@ -1,0 +1,69 @@
+--- a/crates/uflinux-files/src/ui/window.rs
++++ b/crates/uflinux-files/src/ui/window.rs
+@@ -4645,6 +4645,19 @@
+ /// a menu of edits only. `context-menu` is the keyboard's and the test harness's
+ /// way of opening the same popover without a pointer to follow.
+ fn context_actions(ctx: &Ctx) -> Vec<Rc<gio::SimpleAction>> {
++    let send = gio::SimpleAction::new("send-bluetooth", None);
++    send.connect_activate({
++        let ctx = ctx.clone();
++        move |_, _| {
++            let entries = targets(&ctx);
++            let Some(paths) = bluetooth_paths(&entries) else { return };
++            let mut args = vec![std::ffi::OsStr::new("uflinux-settings"), std::ffi::OsStr::new("--bluetooth-send")];
++            args.extend(paths.iter().map(|p| p.as_os_str()));
++            if let Err(error) = gio::Subprocess::newv(&args, gio::SubprocessFlags::NONE) {
++                show_banner(&ctx, &error.to_string());
++            }
++        }
++    });
+     let open = gio::SimpleAction::new("open", None);
+     open.connect_activate({
+         let ctx = ctx.clone();
+@@ -4766,6 +4779,7 @@
+         }
+     });
+     vec![
++        Rc::new(send),
+         Rc::new(open),
+         Rc::new(menu),
+         Rc::new(preview),
+@@ -4773,6 +4787,20 @@
+         Rc::new(document),
+         Rc::new(compress),
+     ]
++}
++
++fn bluetooth_paths(entries: &[Entry]) -> Option<Vec<&Path>> {
++    if entries.is_empty() || entries.len() > 64 {
++        return None;
++    }
++    entries.iter().map(|entry| {
++        if entry.kind != ufm_core::EntryKind::File || entry.flags.contains(EntryFlags::SYMLINK) {
++            return None;
++        }
++        let path = entry.location.as_path()?;
++        path.to_str()?;
++        Some(path)
++    }).collect()
+ }
+ 
+ fn show_context_menu(ctx: &Ctx, widget: &gtk::Widget, target: popup::Target, x: f64, y: f64) {
+@@ -4808,6 +4836,17 @@
+     if !in_trash(ctx) && create::source_folder(picked).is_some() {
+         let section = gio::Menu::new();
+         section.append_submenu(Some("Compress"), &create::formats());
++        model.append_section(None, &section);
++    }
++    if !in_trash(ctx) && bluetooth_paths(picked).is_some()
++        && Path::new("/etc/uflinux/bluetooth-enabled").exists()
++        && std::env::var("UFLINUX_RDS_SESSION").as_deref() != Ok("1")
++        && std::fs::read_dir("/sys/class/bluetooth").into_iter().flatten().flatten().any(|entry| {
++            entry.file_name().to_string_lossy().strip_prefix("hci").is_some_and(|id| id.parse::<u32>().is_ok())
++        })
++    {
++        let section = gio::Menu::new();
++        section.append(Some("Send via Bluetooth…"), Some("win.send-bluetooth"));
+         model.append_section(None, &section);
+     }
+     if picked.is_empty()

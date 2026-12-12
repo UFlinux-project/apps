@@ -15,8 +15,8 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=9
-pkgdesc="UFLinux software centre"
+pkgrel=11
+pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
 # itself builds for every architecture the project publishes.
@@ -100,6 +100,8 @@ source="
 	alpine-cdn.patch
 	login-refresh-kernel-index.patch
 	login-refresh-scheduling.patch
+	official-installs.patch
+	ui-consistency.patch
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -252,17 +254,17 @@ package() {
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }
 system() {
-	pkgdesc="Privileged helper for UFLinux Software"
+	pkgdesc="Privileged helper for UFlinux Software"
 	# apk is what actually installs a package and polkit-elogind is what makes the
 	# four actions answerable on a seat. libflatpak comes from the soname scan.
 	# Split from the window so a session that only browses has no root-capable
 	# binary in its file list.
-	depends="apk-tools polkit-elogind"
+	depends="apk-tools polkit-elogind gpg"
 	amove usr/libexec/uflinux-software-system usr/share/polkit-1 \
 		usr/share/dbus-1/system-services usr/share/dbus-1/system.d
 }
 data() {
-	pkgdesc="Package-to-component overlay for UFLinux Software"
+	pkgdesc="Package-to-component overlay for UFlinux Software"
 	# One JSON file. It is its own package so that a mapping found to be wrong is
 	# fixed by an update rather than by a rebuild of three binaries; only the
 	# refresh helper reads it, and it treats it as optional.
@@ -278,6 +280,8 @@ e3b95fe71c3a460483f5f3c0ed6054558e2faaeaef65bcdc576635010537a069220bd8b5fb616dd5
 e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1be7298ad2dc94fc270e50c4fddc6dcf8b190a742b15b9d15  uflinux-software-pgo-train.sh
 12c572f3a4115ba87e61f55769f89c809fb3a0c4f0a400fb22ef4ba2367c6b8adbc781887449035c7d480a2ac40f5539446c08764134ebab80dcbf05aa6f1c05  uflinux-software-pgo-driver.py
 9474a9c5d3843fcb1ece0d550c926ea1280cb7b932d5733caa10c09637f106d8d7a66c4653b250bbca9ea4db8663f0279e428862308b8dcbd9ebbf03e6a2c2c1  alpine-cdn.patch
-35cd3a2667b7af548b77a8c1a57648eb74cd3f09234be88d2307530b5ab96330acbfb56d853c3958b6fcf2ada6ac2bbd7898683816503fcc94de69392e6292a4  login-refresh-kernel-index.patch
+3df6a23c27210b2fc07e7c9bc23e6c78259550e06da3a141c71c80d888229a246a3126ad2237a6cc080104af651e4fe9809830e858be6d054f131baf5365e3cf  login-refresh-kernel-index.patch
 882e847ee525ae614c361a20b15c2c253b602746a57cb7ec243b77cc49435596cde955610f549eedc21f7564c893b55f9b890ae85c6594951f66244206607d31  login-refresh-scheduling.patch
+6b912fbd86138039b76998aa67c5f239ac97f5562d638ffb9be976c0ff9d3fd8410b88a1087070b794d4b7048abb44272cc87562230acf5766ccebc0d4e9eb1c  official-installs.patch
+eef80ba7d77813d6123798612437adb1ba987902fd32d9225ccdf72a694cbfdab8da35f778e72f57a37dbe437f0dd8f7af3fd4f5376011ba52d8513c1f5343d5  ui-consistency.patch
 "

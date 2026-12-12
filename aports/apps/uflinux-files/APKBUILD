@@ -12,8 +12,8 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=21
-pkgdesc="UFLinux file manager: GTK4 browsing, archives, mounts and search"
+pkgrel=23
+pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
 # in config/architectures.json, so the recipe must not narrow it.
@@ -57,7 +57,10 @@ _commit="81f52cf684517f678760fc892ac74937483b6a3f"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	ui-consistency.patch
+	bluetooth.patch
+	"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -174,7 +177,7 @@ package() {
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }
 searchd() {
-	pkgdesc="Headless UFLinux file and application indexer"
+	pkgdesc="Headless UFlinux file and application indexer"
 	# poppler-utils and unzip are the optional PDF/Office text extractors; the
 	# daemon indexes names and metadata without them. See docs/search-indexer.md.
 	depends="dbus"
@@ -193,7 +196,7 @@ desktop() {
 		usr/share/dbus-1/services/org.uflinux.FileManager.Desktop1.service
 }
 mount_helper() {
-	pkgdesc="Privileged mount helper for UFLinux Files"
+	pkgdesc="Privileged mount helper for UFlinux Files"
 	# cifs-utils/nfs-utils are the mount helpers the two kernel filesystems
 	# actually call; sshfs-fuse and davfs2 are the unprivileged paths and belong
 	# to the main package's recommends instead.
@@ -204,4 +207,6 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 c95facc15fed4ba723f66aafa1d7a96733f5a0514d464ccb348cceedf4ee3f463625e8bfb4c132a4d3cccbaa7edbfa91248a2ac5566546e9f45d7f0ed02d059e  uflinux-files-81f52cf684517f678760fc892ac74937483b6a3f.tar.gz
+fab075a0c4b5355d14bc2e233986185d9cb4c707ca4214ace768785e14566a3b3e0f25c9b4e8076dad3f95f2effca461db0dfb31c72cc576ea298abff412f99c  ui-consistency.patch
+19e15aa1a54ff9a4bbd03326272a4addf73410d9973762ee8511db68ca235370535e4f6a40d21cecead6b75991d886260b819655e39fd7af0872bb6f07ce3ddf  bluetooth.patch
 "

@@ -1,0 +1,147 @@
+diff --git a/data/io.missioncenter.MissionCenter.gschema.xml b/data/io.missioncenter.MissionCenter.gschema.xml
+index 2b432b5..6ef7ad4 100644
+--- a/data/io.missioncenter.MissionCenter.gschema.xml
++++ b/data/io.missioncenter.MissionCenter.gschema.xml
+@@ -87,6 +87,6 @@
+ 
+         <key name="performance-page-drive-use-base2" type="b">
+-            <default>true</default>
+-            <summary>Whether or not to use base-10 or base-2 (default) for drive speed + size</summary>
++            <default>false</default>
++            <summary>Whether or not to use base-10 (default) or base-2 for drive speed + size</summary>
+         </key>
+ 
+@@ -168,5 +168,5 @@
+         <key name="performance-page-cpu-graph" type="i">
+             <range min="1" max="4"/>
+-            <default>1</default>
++            <default>2</default>
+             <summary>Which graph is shown on the CPU performance page</summary>
+         </key>
+@@ -195,5 +195,5 @@
+ 
+         <key name="performance-sliding-graphs" type="b">
+-            <default>false</default>
++            <default>true</default>
+             <summary>Should graphs be animated</summary>
+         </key>
+diff --git a/src/performance_page/disk.rs b/src/performance_page/disk.rs
+index 314e48a..a3aab84 100644
+--- a/src/performance_page/disk.rs
++++ b/src/performance_page/disk.rs
+@@ -201,11 +201,4 @@ mod imp {
+                 .set_resource(Some("/io/missioncenter/MissionCenter/line-dashed-disk.svg"));
+ 
+-            let cap = disk.capacity_bytes;
+-            this.infobar_content.capacity().set_text(&if cap > 0 {
+-                crate::to_human_readable_nice(cap as f32, &DataType::MemoryBytes)
+-            } else {
+-                i18n("Unknown")
+-            });
+-
+             let is_system_disk = if disk.is_system {
+                 i18n("Yes")
+@@ -349,9 +342,16 @@ mod imp {
+                 .add_data_point(vec![vec![disk.busy_percent]]);
+ 
++            let cap = disk.capacity_bytes;
++            this.infobar_content.capacity().set_text(&if cap > 0 {
++                crate::to_human_readable_nice(cap as f32, &DataType::DriveBytes)
++            } else {
++                i18n("Unknown")
++            });
++
+             let cap = disk.formatted_bytes;
+             this.infobar_content
+                 .formatted()
+                 .set_text(&if let Some(cap) = cap {
+-                    crate::to_human_readable_nice(cap as f32, &DataType::MemoryBytes)
++                    crate::to_human_readable_nice(cap as f32, &DataType::DriveBytes)
+                 } else {
+                     i18n("Unknown")
+diff --git a/src/performance_page/memory.rs b/src/performance_page/memory.rs
+index 4a8db16..e107852 100644
+--- a/src/performance_page/memory.rs
++++ b/src/performance_page/memory.rs
+@@ -392,12 +392,6 @@ mod imp {
+             let mem_info = &readings.mem_info;
+ 
+-            // https://gitlab.com/procps-ng/procps/-/blob/master/library/meminfo.c?ref_type=heads#L736
+-            let mem_avail = if mem_info.mem_available > mem_info.mem_total {
+-                mem_info.mem_free
+-            } else {
+-                mem_info.mem_available
+-            };
+-            let used = mem_info.mem_total.saturating_sub(mem_avail);
+-            let standby = mem_info.mem_total.saturating_sub(used + mem_info.mem_free);
++            let used = mem_info.used_bytes();
++            let standby = mem_info.standby_bytes();
+             this.usage_graph.add_data_point(vec![
+                 vec![mem_info.committed as _],
+diff --git a/src/performance_page/mod.rs b/src/performance_page/mod.rs
+index 52ad4fe..b96edf3 100644
+--- a/src/performance_page/mod.rs
++++ b/src/performance_page/mod.rs
+@@ -2251,12 +2251,5 @@ mod imp {
+                             crate::to_human_readable_nice(total_raw as _, &DataType::MemoryBytes);
+ 
+-                        // https://gitlab.com/procps-ng/procps/-/blob/master/library/meminfo.c?ref_type=heads#L736
+-                        let mem_avail = if mem_info.mem_available > mem_info.mem_total {
+-                            mem_info.mem_free
+-                        } else {
+-                            mem_info.mem_available
+-                        };
+-
+-                        let used_raw = total_raw.saturating_sub(mem_avail);
++                        let used_raw = mem_info.used_bytes();
+                         let graph_widget = summary.graph_widget();
+                         graph_widget.add_data_point(vec![
+@@ -2270,5 +2263,5 @@ mod imp {
+                         summary.set_info2(format!(
+                             "{}%",
+-                            ((used_raw as f32 / total_raw as f32) * 100.).round()
++                            ((used_raw as f32 / total_raw.max(1) as f32) * 100.).round()
+                         ));
+ 
+diff --git a/src/performance_page/widgets/mem_composition_widget.rs b/src/performance_page/widgets/mem_composition_widget.rs
+index 1197246..d583e74 100644
+--- a/src/performance_page/widgets/mem_composition_widget.rs
++++ b/src/performance_page/widgets/mem_composition_widget.rs
+@@ -229,11 +229,5 @@ mod imp {
+ 
+             // Used memory
+-            // https://gitlab.com/procps-ng/procps/-/blob/master/library/meminfo.c?ref_type=heads#L736
+-            let mem_avail = if mem_info.mem_available > mem_info.mem_total {
+-                mem_info.mem_free
+-            } else {
+-                mem_info.mem_available
+-            };
+-            let used = total.saturating_sub(mem_avail);
++            let used = mem_info.used_bytes();
+             let x = self.render_bar(
+                 snapshot,
+@@ -286,5 +280,5 @@ mod imp {
+ 
+             // Stand-by memory
+-            let standby = total.saturating_sub(used + mem_info.mem_free);
++            let standby = mem_info.standby_bytes();
+             let bar_width = (width * (standby as f32 / total as f32)).trunc();
+ 
+diff --git a/src/table_view/mod.rs b/src/table_view/mod.rs
+index 780c382..037a839 100644
+--- a/src/table_view/mod.rs
++++ b/src/table_view/mod.rs
+@@ -865,12 +865,5 @@ mod imp {
+             };
+ 
+-            // https://gitlab.com/procps-ng/procps/-/blob/master/library/meminfo.c?ref_type=heads#L736
+-            let mem_avail = if readings.mem_info.mem_available > readings.mem_info.mem_total {
+-                readings.mem_info.mem_free
+-            } else {
+-                readings.mem_info.mem_available
+-            };
+-
+-            let memory_used = mem_total.saturating_sub(mem_avail);
++            let memory_used = readings.mem_info.used_bytes();
+             let memory_usage = memory_used as f32 * 100. / mem_total as f32;
+             let memory_usage = memory_usage.round() as u32;

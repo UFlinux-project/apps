@@ -1,7 +1,7 @@
 # Maintainer: uflinux3-apps contributors <noreply@uflinux.org>
 # Upstream: https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4
 #
-# GTK4 port of hardinfo2, kept as a hand-written recipe rather than a generated
+# UFlinux System Information, kept as a hand-written recipe rather than a generated
 # one: upstream has no releases or tags (master only), so the pin is a commit,
 # and the toolchain has to be overridden.
 #
@@ -10,7 +10,7 @@
 # using CMAKE_INTERPROCEDURAL_OPTIMIZATION, which would add CMake's IPO checks
 # and pick its linker.
 #
-# Everything else is Alpine's: gtk4, libsoup3, json-glib, glib, cairo, X11,
+# Everything else is Alpine's: GTK4, libadwaita, libsoup3, json-glib, glib, cairo, X11,
 # zlib and lm-sensors are the distro's own shared libraries, and the vendored
 # deps/ tree is unused because both GUI toolkits it could build against are
 # switched off below.
@@ -22,7 +22,7 @@ pkgname=uflinux-hardinfo2
 _commit="01cb2837921daf131cc95f71e442dc40527a5061"
 pkgver=2.3.2
 pkgrel=2
-pkgdesc="System information and benchmark for Linux systems"
+pkgdesc="UFlinux System Information and hardware benchmarks"
 url="https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4"
 arch="x86_64 aarch64 ppc64le riscv64"
 license="GPL-3.0-or-later"
@@ -56,7 +56,8 @@ makedepends="
 	desktop-file-utils
 	gettext
 	glib-dev
-	gtk4.0-dev
+	gtk4.0-dev>=4.24
+	libadwaita-dev>=1.10
 	json-glib-dev
 	libsoup3-dev
 	libx11-dev
@@ -72,6 +73,7 @@ makedepends="
 # below are the external programs the monitors shell out to. Shared library
 # dependencies are added by abuild's own scan.
 depends="
+	adwaita-icon-theme
 	dmidecode
 	gawk
 	iperf3
@@ -133,8 +135,14 @@ build() {
 # Upstream's configure step validates the appdata bundle itself; repeating it
 # here keeps a broken metainfo or desktop entry from shipping quietly.
 check() {
-	desktop-file-validate build/hardinfo2.desktop
-	appstreamcli validate --no-net build/org.hardinfo2.hardinfo2.metainfo.xml
+	# Keep the already published GTK4 pin buildable until the next archive.
+	if [ -f tools/org.uflinux.SystemInformation.metainfo.xml ]; then
+		desktop-file-validate build/org.uflinux.SystemInformation.desktop
+		appstreamcli validate --no-net build/org.uflinux.SystemInformation.metainfo.xml
+	else
+		desktop-file-validate build/hardinfo2.desktop
+		appstreamcli validate --no-net build/org.hardinfo2.hardinfo2.metainfo.xml
+	fi
 }
 
 package() {

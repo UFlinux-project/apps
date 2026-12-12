@@ -22,7 +22,7 @@
 # target cannot be executed, so they are built with -Os.
 pkgname=mission-center
 pkgver=1.2.0
-pkgrel=2
+pkgrel=3
 pkgdesc="Monitor CPU, GPU, memory, network, disks, processes and sensors"
 url="https://gitlab.com/mission-center-devs/mission-center"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -42,7 +42,9 @@ source="
 	mission-center-pgo-train.sh
 	mission-center-pgo-driver.py
 	mission-center-managed-telemetry.patch
+	mission-center-defaults.patch
 	magpie-telemetry.diff
+	magpie-display-stats.diff
 	org.uflinux.MissionCenter.Telemetry1.service
 	org.uflinux.MissionCenter.Telemetry1.conf
 "
@@ -134,6 +136,7 @@ prepare() {
 	rm -rf "$builddir/subprojects/magpie"
 	mv "$srcdir/gng-$_magpie_commit" "$builddir/subprojects/magpie" || return 1
 	patch -d "$builddir/subprojects/magpie" -p1 < "$srcdir/magpie-telemetry.diff" || return 1
+	patch -d "$builddir/subprojects/magpie" -p1 < "$srcdir/magpie-display-stats.diff" || return 1
 	rm -rf "$builddir/subprojects/magpie/platform-linux/crates/app-rummage"
 	mkdir -p "$builddir/subprojects/magpie/platform-linux/crates"
 	mv "$srcdir/app-detection-$_rummage_commit" \
@@ -321,6 +324,9 @@ check() {
 
 	cargo test --release --frozen --target "$CTARGET" --target-dir "$_targets/magpie" \
 		--manifest-path "$builddir/subprojects/magpie/Cargo.toml" \
+		-p magpie-types --lib busybox_memory_usage || return 1
+	cargo test --release --frozen --target "$CTARGET" --target-dir "$_targets/magpie" \
+		--manifest-path "$builddir/subprojects/magpie/Cargo.toml" \
 		-p magpie-platform-linux --bin missioncenter-telemetry || return 1
 	# --no-rebuild: the cargo targets are marked always-stale and would
 	# otherwise re-run the (already finished) build.
@@ -350,7 +356,9 @@ f4f1b326b88f764d082872d50ca6f55ad269c090b14bbda29e0d61e86968f08b08e674a19f92a762
 e2ee888a5bc7cda542ab7218ac2d6636511a15bdcf11fc672809cb88711028b76c58fe394413ce13645766657db27e70f2512037874d5972e5b7c263e32c7af6  mission-center-pgo-train.sh
 e3e2173a809fb5bc8f74ae2d61f96c71e5ec418e65d2cb69ac4d8c5c6ff885d982c9141bad66733d9abd2529888e54b70387e7f1651f0a286d41b0bcca10bfeb  mission-center-pgo-driver.py
 40a5b217738c6c0ad202cf6c9e7a4fe6e24fedf1e1d81f92c5835ac8935d88669ba3b6d7da2c8b45abbd1ff86e1b534ade9e0e861a96cdbd645639ba54c3a483  mission-center-managed-telemetry.patch
+9727cbcedbc571e1e8ff517899a424c0793b796c9aa20ac0328252fe50eda70b2a247a853c35b73a5383d3bda4214d460a8fc94f5ae5db0b11b351e07b11f32e  mission-center-defaults.patch
 61f9a3a3f6ff8586e76fbeb7bae18a25fd6d599f6ab94dcb57b9f2c95f6281ea68a0b8224b7a934059ab77b2150f237a807c897f4ea5eafcadc94e22cc395ab4  magpie-telemetry.diff
+c85660ee61f623ab2b2be1c1df9eb37e17263d9f27373a64ec620090b1c2e7f1436c164446fded57564ac8d6828cda4aace007b2ec4f6f79e6b1aac68be9dcc9  magpie-display-stats.diff
 63c6b26058f46729fb8c24f65a645ca886b4fd72668b85de98934d5af6deef5b901fb7a82a193d868900788de5635816ba07d1fd6ee986cbe472973a437a0abe  org.uflinux.MissionCenter.Telemetry1.service
 d2c6226cd66d9f1f25e354372651a7521811574b8e37dd7aa07eaa3e62f50e404f519d28e81ed06105a7a57452a9b15e7b1c24a7730265a044790bd807e9bdf8  org.uflinux.MissionCenter.Telemetry1.conf
 "
