@@ -58,7 +58,6 @@ _commit="81f52cf684517f678760fc892ac74937483b6a3f"
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	ui-consistency.patch
 	bluetooth.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
@@ -207,6 +206,5 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 c95facc15fed4ba723f66aafa1d7a96733f5a0514d464ccb348cceedf4ee3f463625e8bfb4c132a4d3cccbaa7edbfa91248a2ac5566546e9f45d7f0ed02d059e  uflinux-files-81f52cf684517f678760fc892ac74937483b6a3f.tar.gz
-fab075a0c4b5355d14bc2e233986185d9cb4c707ca4214ace768785e14566a3b3e0f25c9b4e8076dad3f95f2effca461db0dfb31c72cc576ea298abff412f99c  ui-consistency.patch
 19e15aa1a54ff9a4bbd03326272a4addf73410d9973762ee8511db68ca235370535e4f6a40d21cecead6b75991d886260b819655e39fd7af0872bb6f07ce3ddf  bluetooth.patch
 "

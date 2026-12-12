@@ -101,7 +101,6 @@ source="
 	login-refresh-kernel-index.patch
 	login-refresh-scheduling.patch
 	official-installs.patch
-	ui-consistency.patch
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -283,5 +282,4 @@ e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1
 3df6a23c27210b2fc07e7c9bc23e6c78259550e06da3a141c71c80d888229a246a3126ad2237a6cc080104af651e4fe9809830e858be6d054f131baf5365e3cf  login-refresh-kernel-index.patch
 882e847ee525ae614c361a20b15c2c253b602746a57cb7ec243b77cc49435596cde955610f549eedc21f7564c893b55f9b890ae85c6594951f66244206607d31  login-refresh-scheduling.patch
 6b912fbd86138039b76998aa67c5f239ac97f5562d638ffb9be976c0ff9d3fd8410b88a1087070b794d4b7048abb44272cc87562230acf5766ccebc0d4e9eb1c  official-installs.patch
-eef80ba7d77813d6123798612437adb1ba987902fd32d9225ccdf72a694cbfdab8da35f778e72f57a37dbe437f0dd8f7af3fd4f5376011ba52d8513c1f5343d5  ui-consistency.patch
 "
