@@ -1,0 +1,22 @@
+--- a/tests/check/gst/test_stream_sync.c
++++ b/tests/check/gst/test_stream_sync.c
+@@ -80,4 +80,10 @@
+    * and avoid concurrency errors.
+    */
++  /* Start the receiver first. Otherwise the first live buffer can predate
++   * the receiver base time and compensate-ts drops it. */
++  fail_if (GST_STATE_CHANGE_FAILURE == gst_element_set_state (GST_ELEMENT (src),
++          GST_STATE_PLAYING));
++  fail_if (GST_STATE_CHANGE_FAILURE == gst_element_get_state (GST_ELEMENT (src),
++          NULL, NULL, GST_CLOCK_TIME_NONE));
+   fail_if (GST_STATE_CHANGE_FAILURE ==
+       gst_element_set_state (GST_ELEMENT (sink1), GST_STATE_PLAYING));
+@@ -85,8 +91,4 @@
+       gst_element_get_state (GST_ELEMENT (sink1), NULL, NULL,
+           GST_CLOCK_TIME_NONE));
+-  fail_if (GST_STATE_CHANGE_FAILURE == gst_element_set_state (GST_ELEMENT (src),
+-          GST_STATE_PLAYING));
+-  fail_if (GST_STATE_CHANGE_FAILURE == gst_element_get_state (GST_ELEMENT (src),
+-          NULL, NULL, GST_CLOCK_TIME_NONE));
+   fail_if (GST_STATE_CHANGE_FAILURE ==
+       gst_element_set_state (GST_ELEMENT (sink2), GST_STATE_PLAYING));
