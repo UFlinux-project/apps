@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=25
+pkgrel=26
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -26,7 +26,7 @@ depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-
 # libadwaita-dev: the workspace links libadwaita-sys, whose build script
 # pkg-configs for libadwaita-1 >= 1.9; without it the build dies in the
 # sys crate before cargo ever reaches our crates.
-makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev patch
+makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev
 	glib-dev gdk-pixbuf-dev shared-mime-info pkgconf dbus"
 case "$CARCH:${UFLINUX_FILES_PGO:-1}" in
 	x86_64:1|aarch64:1)
@@ -57,9 +57,7 @@ _commit="c1e72cd7516f5aab776882226cdd777ae8a799a3"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	bluetooth.patch
-	"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -77,12 +75,7 @@ export CARGO_PROFILE_RELEASE_PANIC
 
 prepare() {
 	default_prepare
-	# The picker and the on-demand search were downstream patches until the pin
-	# below carried them. abuild applies every patch named in source before a
-	# recipe's prepare body runs, so a patch whose work is upstream is not skipped
-	# but fails the build, which is why they are gone rather than guarded. What the
-	# guard was for stays, as an assertion: a pin that loses either feature would
-	# otherwise ship a Files whose open dialog and search quietly do less.
+	# Require upstream picker and on-demand search support.
 	local picker=crates/uflinux-files/src/ui/picker.rs
 	grep -q 'org.uflinux.Files.Picker1' "$picker" || return 1
 	grep -q 'fn request_search' crates/ufm-search/src/engine.rs || return 1
@@ -206,5 +199,4 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 21095e83fdd60bf13f0a4ec20be0def33d57f9d726b26ba7fd1e1dc998c8accde17bd583b121c42c9d0411342905e840081f43ac1a8ddcac78b3374949772a13  uflinux-files-c1e72cd7516f5aab776882226cdd777ae8a799a3.tar.gz
-19e15aa1a54ff9a4bbd03326272a4addf73410d9973762ee8511db68ca235370535e4f6a40d21cecead6b75991d886260b819655e39fd7af0872bb6f07ce3ddf  bluetooth.patch
 "

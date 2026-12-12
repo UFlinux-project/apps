@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=13
+pkgrel=14
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -91,16 +91,12 @@ esac
 # and the archive's hash in the sha512sums at the foot of this file, when the
 # store's default branch moves. The other hashes cover files shipped by this
 # repository.
-_commit="e5620ccb8a7b0ace459e3b542be52e4250a2d99b"
+_commit="bb3c913924ffdf01a0013e3e803e4c269e2660d1"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
-	alpine-cdn.patch
-	login-refresh-kernel-index.patch
-	login-refresh-scheduling.patch
-	official-installs.patch
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -237,9 +233,7 @@ package() {
 		"$pkgdir/usr/share/polkit-1/rules.d/50-uflinux-software.rules"
 	install -Dm644 data/aliases.json \
 		"$pkgdir/usr/share/uflinux/software/aliases.json"
-	# The login trigger for every session, not only one with a user manager: see
-	# the header of the file itself. In the main package rather than the data
-	# overlay, because what it runs is the binary in this package.
+	# Labwc starts the helper directly. Other desktops use XDG autostart.
 	install -Dm644 data/org.uflinux.Software.Refresh.desktop \
 		"$pkgdir/etc/xdg/autostart/org.uflinux.Software.Refresh.desktop"
 	# User units. The timer is a nicety for a session that runs a user manager; the
@@ -274,12 +268,8 @@ data() {
 # an older pin, and scripts/update-software.py rewrites the first line and only
 # the first line when that pin moves.
 sha512sums="
-4e3732c3ec9d0afc07a40a94154b799269ebbf7fafa827212f8e419327077c7fc9fc1d7f807ead3da78c7c343fc058157789b56914b3f85c697c6652d69cfe6a  uflinux-software-e5620ccb8a7b0ace459e3b542be52e4250a2d99b.tar.gz
+bf2c20175adc0bfafe0ba0b83e6b4bf077d28746c79076675b6b1b8d968f641fd4bc4bd86d5cf536e4ae597eab93034de64ede7e208d2d31c20fb1a4593f2187  uflinux-software-bb3c913924ffdf01a0013e3e803e4c269e2660d1.tar.gz
 2004e3185a624e0e418a5f1a53f22e5920f136a5180acb30001a9365a52ed16dd34a463266dafa74103abc972a037ee9641f2f159c4f6d45bec65faad5774435  uflinux-software-pgo-build.sh
 e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1be7298ad2dc94fc270e50c4fddc6dcf8b190a742b15b9d15  uflinux-software-pgo-train.sh
 12c572f3a4115ba87e61f55769f89c809fb3a0c4f0a400fb22ef4ba2367c6b8adbc781887449035c7d480a2ac40f5539446c08764134ebab80dcbf05aa6f1c05  uflinux-software-pgo-driver.py
-9474a9c5d3843fcb1ece0d550c926ea1280cb7b932d5733caa10c09637f106d8d7a66c4653b250bbca9ea4db8663f0279e428862308b8dcbd9ebbf03e6a2c2c1  alpine-cdn.patch
-3df6a23c27210b2fc07e7c9bc23e6c78259550e06da3a141c71c80d888229a246a3126ad2237a6cc080104af651e4fe9809830e858be6d054f131baf5365e3cf  login-refresh-kernel-index.patch
-882e847ee525ae614c361a20b15c2c253b602746a57cb7ec243b77cc49435596cde955610f549eedc21f7564c893b55f9b890ae85c6594951f66244206607d31  login-refresh-scheduling.patch
-6b912fbd86138039b76998aa67c5f239ac97f5562d638ffb9be976c0ff9d3fd8410b88a1087070b794d4b7048abb44272cc87562230acf5766ccebc0d4e9eb1c  official-installs.patch
 "
