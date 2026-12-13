@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APKS = sorted((ROOT / "aports" / "apps").glob("*/APKBUILD"))
+APKS = sorted((ROOT / "aports").glob("*/*/APKBUILD"))
 
 # A source line is local when it names no URL, with or without a `dest::`
 # prefix. `https://…/x-$pkgver.tar.gz` is remote; `x-$pkgver.sh` is not.

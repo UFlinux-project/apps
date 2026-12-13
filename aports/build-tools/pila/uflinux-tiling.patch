@@ -1,0 +1,1088 @@
+--- a/config.example.toml
++++ b/config.example.toml
+@@ -318,7 +318,7 @@
+ # Available actions:
+ #   spawn <command>, terminal, launcher, close,
+ #   force-close (end the focused window's app, for one that doesn't answer
+-#   close: unsaved work is lost), window-menu,
++#   close: unsaved work is lost), window-menu, show-snap-layouts,
+ #   cycle-focus, cycle-focus-back, minimize, maximize, fullscreen, restore,
+ #   snap-left, snap-right, snap-top, snap-bottom,
+ #   snap-top-left, snap-top-right, snap-bottom-left, snap-bottom-right,
+--- a/docs/MANUAL.md
++++ b/docs/MANUAL.md
+@@ -733,6 +733,7 @@
+   (unsaved work is lost): a Wayland app is disconnected, an X11 one's connection to X closed,
+   as `xkill` does.
+ - `window-menu`: open the focused window's menu.
++- `show-snap-layouts` opens the UFLinux tile chooser for the focused window when `[tiling]` is enabled. Choose a tile with arrows or Tab, then Enter. Escape cancels.
+ - `cycle-focus`, `cycle-focus-back`: switch windows, most recent first or in reverse (hold the
+   modifier and press again to step further).
+ - `minimize`, `maximize` (toggles), `fullscreen` (toggles).
+--- a/src/block_out.rs
++++ b/src/block_out.rs
+@@ -102,6 +102,7 @@
+         locked: _,
+         lock_surfaces: _,
+         snap_preview: _,
++        snap_layouts: _,
+         window_menu: _,
+         hidden_windows: _,
+         corner_radius: _,
+--- a/src/config/bindings.rs
++++ b/src/config/bindings.rs
+@@ -276,6 +276,7 @@
+     ForceClose,
+     /// The focused window's menu, from the keyboard (`window_menu.rs`).
+     WindowMenu,
++    ShowSnapLayouts,
+     /// Mod+Tab: by recent use (`switcher.rs`); `CycleFocusBack` the other way.
+     CycleFocus,
+     CycleFocusBack,
+@@ -498,6 +499,7 @@
+     ("launcher", Action::Launcher),
+     ("close", Action::CloseFocused),
+     ("force-close", Action::ForceClose),
++    ("show-snap-layouts", Action::ShowSnapLayouts),
+     ("window-menu", Action::WindowMenu),
+     ("cycle-focus", Action::CycleFocus),
+     ("cycle-focus-back", Action::CycleFocusBack),
+@@ -585,6 +587,7 @@
+     Action::Launcher => Action::Launcher,
+     Action::CloseFocused => Action::CloseFocused,
+     Action::ForceClose => Action::ForceClose,
++    Action::ShowSnapLayouts => Action::ShowSnapLayouts,
+     Action::WindowMenu => Action::WindowMenu,
+     Action::CycleFocus => Action::CycleFocus,
+     Action::CycleFocusBack => Action::CycleFocusBack,
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -328,6 +328,7 @@
+     rounded_corners: Option<crate::rounded::Corners>,
+     button_layout: Option<String>,
+     gaps: Option<u32>,
++    tiling: Option<crate::tiling::Tiling>,
+     other_gpus: Option<bool>,
+     render_gpu: Option<String>,
+     direct_scanout: Option<bool>,
+@@ -692,6 +693,7 @@
+     /// Room around maximized windows, and around and between snapped ones,
+     /// in logical pixels (`snap::side_rect`, `snap::gapped`).
+     pub gaps: u32,
++    pub tiling: crate::tiling::Tiling,
+     /// Whether monitors on the seat's other GPUs are used, drawn on the
+     /// primary and copied over (`udev/secondary.rs`). Off in `EXAMPLE`:
+     /// untried on real hardware.
+@@ -879,6 +881,7 @@
+             "uflinux-migrated.toml".into(),
+             "uflinux-theme.toml".into(),
+             "uflinux-preferences.toml".into(),
++            "uflinux-tiling.toml".into(),
+         ]);
+     }
+     names
+@@ -1277,6 +1280,11 @@
+             let (action, repeat, locked) = (b.action.as_str(), b.repeat, b.allow_when_locked);
+             (k.as_str(), action, repeat, locked, true)
+         });
++        let tiling = file.tiling.unwrap_or_else(|| crate::tiling::Tiling {
++            enabled: false,
++            ..Default::default()
++        });
++        tiling.validate()?;
+         // The file's own combos so far: the same keys written another way
+         // ("Mod+L" and "Super+L") for something else would replace each
+         // other in the alphabetical order of the keys, with nothing said.
+@@ -1316,6 +1324,9 @@
+                 ));
+             }
+             bindings.retain(|b| b.combo != combo);
++            if action == Some(Action::ShowSnapLayouts) && !(tiling.enabled && tiling.shortcut) {
++                continue;
++            }
+             if let Some(action) = action {
+                 bindings.push(Binding {
+                     combo,
+@@ -1417,6 +1428,7 @@
+             render_gpu,
+             direct_scanout,
+             tearing,
++            tiling,
+             switcher_previews: file.switcher_previews.unwrap_or(true),
+             render_late,
+             tool_configs,
+--- a/src/config_reload.rs
++++ b/src/config_reload.rs
+@@ -181,6 +181,7 @@
+     }
+ 
+     fn apply_config(&mut self, config: Config) {
++        self.dismiss_snap_layouts();
+         let old = std::mem::replace(&mut self.config, config);
+         // A locale variable `[environment]` sets is Pila's language too:
+         // first, so that what follows (the tray's texts) has it; the panels
+--- a/src/fill.rs
++++ b/src/fill.rs
+@@ -320,10 +320,11 @@
+         .and_then(|r| *r.0.borrow())
+ }
+ 
+-/// Change where a filled window goes back to when it's restored, if it has
++/// Change where a filled or snapped window goes back to when restored, if it has
+ /// such a place (`restore_geometry`): it follows its output, or comes back
+ /// onto one.
+-pub fn map_restore_geometry(window: &Window, change: impl FnOnce(&mut Rectangle<i32, Logical>)) {
++pub fn map_restore_geometry(window: &Window, change: impl Fn(&mut Rectangle<i32, Logical>)) {
++    crate::snap::map_snapped_from(window, &change);
+     if let Some(restore) = window.user_data().get::<RestoreGeometry>() {
+         if let Some(rect) = restore.0.borrow_mut().as_mut() {
+             change(rect);
+--- a/src/gestures.rs
++++ b/src/gestures.rs
+@@ -183,7 +183,11 @@
+         // Begun before the screen locked: kept from the clients still, but
+         // it runs nothing. Nor behind a modal panel or the window menu,
+         // which take the input meanwhile.
+-        if self.is_locked() || self.modal_panel_open() || self.window_menu.is_some() {
++        if self.is_locked()
++            || self.modal_panel_open()
++            || self.window_menu.is_some()
++            || self.snap_picker_open()
++        {
+             return;
+         }
+         let Some(action) = self.config.gesture_action(gesture) else {
+--- a/src/grabs/move_grab.rs
++++ b/src/grabs/move_grab.rs
+@@ -63,6 +63,7 @@
+     /// no snap preview. A filled or snapped window the drag restored fills
+     /// or snaps again, keeping what it goes back to.
+     fn put_back(&mut self, data: &mut Pila) {
++        data.clear_snap_layouts();
+         self.cancelled = true;
+         self.snap = None;
+         if data.snap_preview.take().is_some() {
+@@ -200,6 +201,10 @@
+         data.keep_transients_above(&self.window);
+         data.x11_window_moved(&self.window);
+ 
++        if data.drag_snap_layouts(&self.window, event.location) {
++            self.snap = None;
++            return;
++        }
+         // At an output edge: preview where the window would snap (not one
+         // that can't change size).
+         let target = data
+@@ -250,6 +255,9 @@
+             // Not a window minimized, parked or closed meanwhile: dropped
+             // where it isn't shown, it isn't snapped or maximized there.
+             let shown = self.window.alive() && data.space.element_location(&self.window).is_some();
++            if shown && !pressed_again && !self.cancelled {
++                data.commit_drag_layout(&self.window, handle.current_location());
++            }
+             if let Some(target) = self.snap.take().filter(|_| shown) {
+                 data.apply_snap_target(&self.window, target);
+             }
+@@ -347,6 +355,7 @@
+     }
+ 
+     fn unset(&mut self, data: &mut Pila) {
++        data.clear_snap_layouts();
+         data.set_cursor(CursorImageStatus::default_named());
+         if data.snap_preview.take().is_some() {
+             data.queue_redraw();
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -379,7 +379,7 @@
+                 // The window menu takes every press while it's open.
+                 if key_state == KeyState::Pressed
+                     && !state.is_locked()
+-                    && state.window_menu.is_some()
++                    && (state.window_menu.is_some() || state.snap_picker_open())
+                 {
+                     state.input.suppressed_keys.insert(keycode);
+                     return FilterResult::Intercept(Taken::Menu(handle.modified_sym()));
+@@ -627,7 +627,7 @@
+                     when_locked,
+                 } => {
+                     (!state.is_locked() || action.runs_while_locked() || *when_locked)
+-                        && state.window_menu.is_none()
++                        && state.window_menu.is_none() && !state.snap_picker_open()
+                         && !state.modal_panel_open()
+                         && (!state.shortcuts_inhibited() || action.escapes_inhibitor())
+                 }
+@@ -1446,7 +1446,7 @@
+         let mut bound = [false; 2];
+         if !matches!(event.source(), AxisSource::Wheel | AxisSource::WheelTilt)
+             || self.is_locked()
+-            || self.window_menu.is_some()
++            || self.window_menu.is_some() || self.snap_picker_open()
+             || self.shortcuts_inhibited()
+         {
+             self.input.wheel_v120 = [0.0; 2];
+--- a/src/introspect.rs
++++ b/src/introspect.rs
+@@ -457,6 +457,7 @@
+             "xwayland_running": self.xwayland.running(),
+             "children": self.children.len(),
+         });
++        state["snap_layouts"] = json!(self.snap_layouts.as_ref().map(|f| f.debug_view()));
+         // Past `json!`'s recursion limit as one more field of the above.
+         state["quit_dialog"] = self.quit_dialog_json();
+         // Whether idle is inhibited, and the apps holding a D-Bus cookie
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -965,7 +965,11 @@
+             "minimized": self.is_minimized(window),
+             "maximized": maximized,
+             "fullscreen": fullscreen,
+-            "snapped": snap::snapped_side(window).map(snap::Side::name),
++            "snapped": snap::snapped_side(window).filter(|s| !matches!(s, snap::Side::Custom(_))).map(snap::Side::name),
++            "custom_tile": snap::snapped_side(window).and_then(|side| match side {
++                snap::Side::Custom(t) => Some([t.left, t.top, t.right, t.bottom]),
++                _ => None,
++            }),
+             "always_on_top": is_always_on_top(window),
+             "all_workspaces": is_on_all_workspaces(window),
+             "urgent": crate::urgency::is_urgent(window),
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -122,6 +122,8 @@
+ pub mod virtual_keyboard;
+ pub mod wallpaper;
+ pub mod window_menu;
++pub mod tiling;
++mod snap_layouts;
+ pub mod windows_return;
+ pub mod winit;
+ pub mod workspace_slide;
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -176,6 +176,7 @@
+     /// A drag's icon and its top-left (global): above everything but the
+     /// cursor, never while locked.
+     pub dnd_icon: Option<(WlSurface, Point<i32, Logical>)>,
++    pub(crate) snap_layouts: Option<crate::snap_layouts::View>,
+     /// The window menu, above everything but the cursor (`window_menu.rs`).
+     pub window_menu: Option<crate::window_menu::SceneMenu>,
+     /// Windows off the `Space` (on another workspace, minimized): their
+@@ -262,6 +263,7 @@
+             slide: None,
+             lower: Vec::new(),
+             dnd_icon: None,
++            snap_layouts: None,
+             window_menu: None,
+             hidden_windows: Vec::new(),
+             corner_radius: 0,
+@@ -285,6 +287,7 @@
+     pub fn tears(&self, output: Rectangle<i32, Logical>) -> bool {
+         if self.locked
+             || self.slide.is_some()
++            || self.snap_layouts.is_some()
+             || self.window_menu.is_some()
+             || self.switcher.is_some()
+             || self.shortcuts.is_some()
+@@ -2211,6 +2214,11 @@
+     if !scene.locked {
+         let colors = &scene.colors;
+         let geo = Rectangle::new(origin, output_geo.size);
++        if let Some(view) = &scene.snap_layouts {
++            if view.rect.overlaps(geo) {
++                elements.extend(view.elements(renderer, colors, origin, scale));
++            }
++        }
+         if let Some(menu) = scene.window_menu.as_ref() {
+             elements.extend(crate::window_menu::elements(
+                 renderer, menu, colors, origin, scale,
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -328,6 +328,7 @@
+                 let at = self.pointer_location().to_i32_round() + icon.offset;
+                 (icon.surface.clone(), at)
+             }),
++            snap_layouts: self.snap_layouts.as_ref().map(|f| f.view.clone()),
+             window_menu: self.window_menu.as_ref().map(|menu| menu.scene()),
+             hidden_windows: if self.blur.is_empty() {
+                 Vec::new()
+--- a/src/snap.rs
++++ b/src/snap.rs
+@@ -34,7 +34,7 @@
+ /// The same for the top edge, wider: nested, winit draws the pila window's
+ /// title bar right above the output, and a button released over it never
+ /// reaches pila, so the preview must show before the pointer gets there.
+-const EDGE_TOP: f64 = 10.0;
++pub(crate) const EDGE_TOP: f64 = 10.0;
+ /// How near a corner, along either edge, a drag asks for a quarter.
+ const CORNER: f64 = 64.0;
+ 
+@@ -48,12 +48,14 @@
+     TopRight,
+     BottomLeft,
+     BottomRight,
++    Custom(crate::tiling::Tile),
+ }
+ 
+ impl Side {
+     /// As `pila msg` and the action names say it.
+     pub fn name(self) -> &'static str {
+         match self {
++            Side::Custom(_) => "custom",
+             Side::Left => "left",
+             Side::Right => "right",
+             Side::Top => "top",
+@@ -66,18 +68,30 @@
+     }
+ 
+     fn touches_left(self) -> bool {
++        if let Side::Custom(t) = self {
++            return t.left == 0;
++        }
+         !matches!(self, Side::Right | Side::TopRight | Side::BottomRight)
+     }
+ 
+     fn touches_right(self) -> bool {
++        if let Side::Custom(t) = self {
++            return t.right == crate::tiling::UNIT;
++        }
+         !matches!(self, Side::Left | Side::TopLeft | Side::BottomLeft)
+     }
+ 
+     fn touches_top(self) -> bool {
++        if let Side::Custom(t) = self {
++            return t.top == 0;
++        }
+         !matches!(self, Side::Bottom | Side::BottomLeft | Side::BottomRight)
+     }
+ 
+     fn touches_bottom(self) -> bool {
++        if let Side::Custom(t) = self {
++            return t.bottom == crate::tiling::UNIT;
++        }
+         !matches!(self, Side::Top | Side::TopLeft | Side::TopRight)
+     }
+ 
+@@ -157,6 +171,10 @@
+     use Direction::*;
+     use Span::*;
+     let (h, v) = match (from, dir) {
++        (Placement::Snapped(Side::Custom(_)), Down) => return Step::Restore,
++        (Placement::Snapped(Side::Custom(_)), Up) => return Step::Maximize,
++        (Placement::Snapped(Side::Custom(_)), Left) => return Step::Snap(Side::Left),
++        (Placement::Snapped(Side::Custom(_)), Right) => return Step::Snap(Side::Right),
+         (Placement::Snapped(side), _) => side.spans(),
+         (_, Left) => return Step::Snap(Side::Left),
+         (_, Right) => return Step::Snap(Side::Right),
+@@ -267,6 +285,24 @@
+ #[derive(Default)]
+ struct SnapUnderFullscreen(Cell<Option<(Side, Rectangle<i32, Logical>)>>);
+ 
++/// Keep the floating position reachable when outputs move or disappear,
++/// including a snap temporarily covered by fullscreen.
++pub(crate) fn map_snapped_from(window: &Window, change: impl Fn(&mut Rectangle<i32, Logical>)) {
++    let data = window.user_data();
++    for state in [
++        data.get::<SnapState>().map(|s| &s.0),
++        data.get::<SnapUnderFullscreen>().map(|s| &s.0),
++    ]
++    .into_iter()
++    .flatten()
++    {
++        if let Some((side, mut rect)) = state.get() {
++            change(&mut rect);
++            state.set(Some((side, rect)));
++        }
++    }
++}
++
+ fn set_snap_under_fullscreen(window: &Window, state: Option<(Side, Rectangle<i32, Logical>)>) {
+     window
+         .user_data()
+@@ -303,6 +339,23 @@
+     gap: u32,
+ ) -> Rectangle<i32, Logical> {
+     let area = gapped(area, gap);
++    if let Side::Custom(tile) = side {
++        // Scale shared boundaries once. Include one trailing gap in the span,
++        // then remove it from each cell, as for the native half targets.
++        let axis = |a: i32, b: i32, size: i32| {
++            let at = |v: i32| {
++                (i64::from(v) * (i64::from(size) + i64::from(gap)) / i64::from(crate::tiling::UNIT))
++                    as i32
++            };
++            (at(a), (at(b) - at(a) - gap as i32).max(1))
++        };
++        let (x, w) = axis(tile.left, tile.right, area.size.w);
++        let (y, h) = axis(tile.top, tile.bottom, area.size.h);
++        return Rectangle::new(
++            (area.loc.x + x, area.loc.y + y + bar).into(),
++            (w, (h - bar).max(1)).into(),
++        );
++    }
+     let gap = gap as i32;
+     // Each at least a pixel, whatever the gap (`MAX_GAPS` on a small output).
+     let left_w = ((area.size.w - gap) / 2).max(1);
+@@ -414,6 +467,17 @@
+             self.unsnap_window(window, None);
+             return;
+         }
++        if let Some(area) = self.usable_area_for(window) {
++            self.snap_on(window, side, area);
++        }
++    }
++
++    /// The flyout follows the pointer's output, even while most of a large
++    /// dragged window is still on its original output.
++    pub(crate) fn snap_on(&mut self, window: &Window, side: Side, area: Rectangle<i32, Logical>) {
++        if self.is_locked() || !crate::fill::resizable(window) {
++            return;
++        }
+         // Where it goes back to: what it remembered before an earlier snap
+         // or maximize, else where it is now.
+         let before = match (snap_state(window), fill_state(window)) {
+@@ -428,9 +492,6 @@
+         if is_filled(window) {
+             self.clear_fill_state(window);
+         }
+-        let Some(area) = self.usable_area_for(window) else {
+-            return;
+-        };
+         let rect = self.window_side_rect(window, area, side);
+         set_snap_state(window, Some((side, before)));
+         self.apply_rect(window, rect, Some(side));
+--- /dev/null
++++ b/src/snap_layouts.rs
+@@ -0,0 +1,468 @@
++//! Layout chooser. The title-bar grab owns drag selection. Keyboard selection
++//! borrows the window menu's grab, so neither path transfers focus to a client.
++use crate::{
++    config::Colors,
++    decoration, fill, panel,
++    render::PilaRenderElement,
++    snap::{side_rect, Side},
++    tiling::{Tile, UNIT},
++    Pila,
++};
++use smithay::{
++    backend::renderer::{element::solid::SolidColorBuffer, gles::GlesRenderer},
++    desktop::Window,
++    input::{keyboard::Keysym, pointer::GrabStartData},
++    utils::{IsAlive, Logical, Point, Rectangle, Scale, Serial},
++};
++use std::{cell::RefCell, rc::Rc};
++
++type Rect = Rectangle<i32, Logical>;
++type Pos = Point<f64, Logical>;
++
++fn target(tile: Tile) -> Side {
++    let h = UNIT / 2;
++    match (tile.left, tile.top, tile.right, tile.bottom) {
++        (0, 0, x, UNIT) if x == h => Side::Left,
++        (x, 0, UNIT, UNIT) if x == h => Side::Right,
++        (0, 0, UNIT, y) if y == h => Side::Top,
++        (0, y, UNIT, UNIT) if y == h => Side::Bottom,
++        (0, 0, x, y) if x == h && y == h => Side::TopLeft,
++        (x, 0, UNIT, y) if x == h && y == h => Side::TopRight,
++        (0, y, x, UNIT) if x == h && y == h => Side::BottomLeft,
++        (x, y, UNIT, UNIT) if x == h && y == h => Side::BottomRight,
++        _ => Side::Custom(tile),
++    }
++}
++
++#[derive(Default)]
++struct Buffers {
++    frame: panel::FrameBuffers,
++    frame_indicator: Option<SolidColorBuffer>,
++    cells: Vec<Option<SolidColorBuffer>>,
++}
++struct Cell {
++    rect: Rect,
++    side: Side,
++    available: bool,
++}
++#[derive(Clone)]
++pub(crate) struct View {
++    pub rect: Rect,
++    cells: Rc<Vec<Cell>>,
++    selected: Option<usize>,
++    rounding: panel::Shape,
++    buffers: Rc<RefCell<Buffers>>,
++}
++pub(crate) struct Flyout {
++    window: Window,
++    area: Rect,
++    keyboard: bool,
++    pub view: View,
++}
++
++impl View {
++    pub fn elements(
++        &self,
++        renderer: &mut GlesRenderer,
++        colors: &Colors,
++        origin: Point<i32, Logical>,
++        scale: Scale<f64>,
++    ) -> Vec<PilaRenderElement> {
++        let mut buffers = self.buffers.borrow_mut();
++        let mut elements = Vec::with_capacity(self.cells.len() + 2);
++        buffers
++            .cells
++            .resize_with(self.cells.len(), Default::default);
++        for (i, c) in self.cells.iter().enumerate() {
++            let color = if self.selected == Some(i) {
++                panel::accent(colors)
++            } else {
++                let mut color = panel::opaque(colors.bar_inactive);
++                let tint = if c.available { 0.34 } else { 0.10 };
++                for (value, fg) in color.iter_mut().zip(colors.icon) {
++                    *value += (fg - *value) * tint;
++                }
++                color
++            };
++            let size: smithay::utils::Size<i32, Logical> = (
++                c.rect.size.w.saturating_sub(3).max(1),
++                c.rect.size.h.saturating_sub(3).max(1),
++            )
++                .into();
++            let b = panel::solid_buffer(&mut buffers.cells[i], size, color);
++            elements.push(crate::render::solid_element(
++                renderer,
++                b,
++                c.rect.loc - origin,
++                Some((
++                    3_f64.min(f64::from(size.w.min(size.h)) / 2.),
++                    crate::rounded::Corners::All,
++                )),
++                1.,
++                scale,
++            ));
++        }
++        if self.cells.is_empty() {
++            let buffer = panel::solid_buffer(
++                &mut buffers.frame_indicator,
++                self.rect.size,
++                panel::accent(colors),
++            );
++            elements.push(crate::render::solid_element(
++                renderer,
++                buffer,
++                self.rect.loc - origin,
++                Some((3., crate::rounded::Corners::All)),
++                1.,
++                scale,
++            ));
++            return elements;
++        }
++        elements.extend(panel::frame(
++            renderer,
++            &mut buffers.frame,
++            self.rect,
++            self.rounding,
++            colors,
++            origin,
++            scale,
++        ));
++        elements
++    }
++
++    fn hit(&self, pos: Pos) -> Option<usize> {
++        self.cells
++            .iter()
++            .position(|c| c.available && c.rect.to_f64().contains(pos))
++    }
++    fn next(&self, key: Keysym) -> Option<usize> {
++        let first = || self.cells.iter().position(|c| c.available);
++        let Some(i) = self.selected else {
++            return first();
++        };
++        let n = self.cells.len();
++        if matches!(key, Keysym::Tab | Keysym::ISO_Left_Tab) {
++            return (1..=n)
++                .map(|d| {
++                    if key == Keysym::Tab {
++                        (i + d) % n
++                    } else {
++                        (i + n - d) % n
++                    }
++                })
++                .find(|&j| self.cells[j].available);
++        }
++        let center = |r: Rect| (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2);
++        let (x, y) = center(self.cells[i].rect);
++        self.cells
++            .iter()
++            .enumerate()
++            .filter(|(_, c)| c.available)
++            .filter_map(|(j, c)| {
++                let (a, b) = center(c.rect);
++                let (forward, cross) = match key {
++                    Keysym::Left => (x - a, y - b),
++                    Keysym::Right => (a - x, y - b),
++                    Keysym::Up => (y - b, x - a),
++                    _ => (b - y, x - a),
++                };
++                (forward > 0).then_some((forward + cross.abs() * 3, j))
++            })
++            .min()
++            .map(|(_, j)| j)
++            .or(Some(i))
++    }
++}
++impl Flyout {
++    pub fn debug_view(&self) -> serde_json::Value {
++        let r = self.view.rect;
++        let cells: Vec<_> = self
++            .view
++            .cells
++            .iter()
++            .map(|c| {
++                let r = c.rect;
++                [r.loc.x, r.loc.y, r.size.w, r.size.h, i32::from(c.available)]
++            })
++            .collect();
++        serde_json::json!({
++            "keyboard": self.keyboard, "selected": self.view.selected,
++            "geometry": [r.loc.x, r.loc.y, r.size.w, r.size.h], "cells": cells
++        })
++    }
++}
++
++impl Pila {
++    pub(crate) fn snap_picker_open(&self) -> bool {
++        self.snap_layouts.as_ref().is_some_and(|p| p.keyboard)
++    }
++    pub(crate) fn clear_snap_layouts(&mut self) {
++        if let Some(p) = self.snap_layouts.take() {
++            self.queue_redraw_rect(panel::with_border(p.view.rect));
++            if !p.view.cells.is_empty() {
++                self.layout_preview(None);
++            }
++        }
++    }
++    pub(crate) fn dismiss_snap_layouts(&mut self) {
++        if self.snap_picker_open() {
++            self.close_window_menu()
++        } else {
++            self.clear_snap_layouts()
++        }
++    }
++    pub(crate) fn check_snap_layouts(&mut self) {
++        let Some(p) = &self.snap_layouts else { return };
++        if !p.window.alive()
++            || self.space.element_location(&p.window).is_none()
++            || self.is_locked()
++            || (p.keyboard
++                && (self.focused_window().as_ref() != Some(&p.window)
++                    || self.usable_area_for(&p.window) != Some(p.area)))
++            || self.usable_geometry_at(p.view.rect.loc.to_f64()) != Some(p.area)
++        {
++            self.dismiss_snap_layouts();
++        }
++    }
++    fn layout_preview(&mut self, rect: Option<Rect>) {
++        if self.snap_preview == rect {
++            return;
++        }
++        if let Some(old) = self.snap_preview.take() {
++            self.queue_redraw_rect(old)
++        }
++        self.snap_preview = rect;
++        if let Some(r) = rect {
++            self.snap_preview_buffer
++                .update(r.size, self.config.colors.snap_preview);
++            self.queue_redraw_rect(r)
++        }
++    }
++    fn make_layouts(&mut self, window: &Window, area: Rect, open: bool, keyboard: bool) {
++        self.clear_snap_layouts();
++        let mut cells = Vec::new();
++        let mut w = 76.min(area.size.w);
++        let mut h = 6;
++        if open {
++            let visible = || self.config.tiling.layouts.iter().filter(|l| l.visible);
++            let count = visible().count() as i32;
++            // Prefer one wide row. Make the cards narrower on small outputs
++            // before allowing extra rows to run past the bottom of the screen.
++            let max_rows = ((area.size.h - 44) / 48).max(1);
++            let min_cols = (count + max_rows - 1) / max_rows;
++            let cols = ((area.size.w - 24) / 112)
++                .max(min_cols)
++                .clamp(1, count.max(1));
++            let rows = (count + cols - 1) / cols;
++            let cw = ((area.size.w - 24) / cols).min(112);
++            let ch = ((area.size.h - 44) / rows.max(1)).min(72);
++            if cw < 48 || ch < 28 {
++                return;
++            }
++            w = cw * cols + 12;
++            h = ch * rows + 10;
++            let bar = decoration::layout_offset(window, false);
++            for (index, layout) in visible().enumerate() {
++                let i = index as i32;
++                let x = area.loc.x + (area.size.w - w) / 2 + 14 + (i % cols) * cw;
++                let y = area.loc.y + 26 + (i / cols) * ch;
++                let Ok(nodes) = layout.nodes() else { continue };
++                for (node, v) in nodes.iter().zip(&layout.splits) {
++                    if *v != 0 {
++                        continue;
++                    }
++                    let side = target(node.tile);
++                    let dest = side_rect(area, side, bar, self.config.gaps);
++                    let available = fill::within_limits(window, dest.size) == dest.size
++                        && dest.loc.y + dest.size.h <= area.loc.y + area.size.h;
++                    let miniature = Rectangle::new((x, y).into(), (cw - 13, ch - 11).into());
++                    cells.push(Cell {
++                        rect: side_rect(miniature, side, 0, 0),
++                        side,
++                        available,
++                    });
++                }
++            }
++            if cells.is_empty() {
++                return;
++            }
++            self.layout_preview(None);
++        }
++        let rect = Rectangle::new(
++            (area.loc.x + (area.size.w - w) / 2, area.loc.y + 14).into(),
++            (w, h).into(),
++        );
++        let rounding = panel::rounding(&self.config).map(|(r, c)| (r.min(14.), c));
++        self.snap_layouts = Some(Flyout {
++            window: window.clone(),
++            area,
++            keyboard,
++            view: View {
++                rect,
++                cells: Rc::new(cells),
++                selected: None,
++                rounding,
++                buffers: Default::default(),
++            },
++        });
++        self.queue_redraw_rect(panel::with_border(rect));
++    }
++    pub(crate) fn layout_selection(&self) -> Option<(Window, Side, Rect)> {
++        let p = self.snap_layouts.as_ref()?;
++        let cell = p.view.cells.get(p.view.selected?)?;
++        let dest = side_rect(
++            p.area,
++            cell.side,
++            decoration::layout_offset(&p.window, false),
++            self.config.gaps,
++        );
++        (cell.available && fill::within_limits(&p.window, dest.size) == dest.size)
++            .then(|| (p.window.clone(), cell.side, p.area))
++    }
++    fn select_layout(&mut self, selected: Option<usize>) {
++        let Some(p) = self.snap_layouts.as_mut() else {
++            return;
++        };
++        if selected == p.view.selected {
++            return;
++        }
++        p.view.selected = selected;
++        let rect = p.view.rect;
++        self.queue_redraw_rect(rect);
++        let preview = self
++            .layout_selection()
++            .filter(|_| self.config.tiling.preview)
++            .map(|(_, side, area)| side_rect(area, side, 0, self.config.gaps));
++        self.layout_preview(preview);
++    }
++    pub(crate) fn layout_pointer(&mut self, pos: Pos) {
++        self.select_layout(self.snap_layouts.as_ref().and_then(|p| p.view.hit(pos)))
++    }
++    pub(crate) fn drag_snap_layouts(&mut self, window: &Window, pos: Pos) -> bool {
++        if !self.config.tiling.enabled
++            || self.is_locked()
++            || self.modal_panel_open()
++            || !fill::resizable(window)
++        {
++            self.clear_snap_layouts();
++            return false;
++        }
++        let Some(area) = self.usable_geometry_at(pos) else {
++            self.clear_snap_layouts();
++            return false;
++        };
++        let same = self
++            .snap_layouts
++            .as_ref()
++            .filter(|p| p.area == area && p.window == *window);
++        let expanded = same.filter(|p| !p.view.cells.is_empty());
++        let x = (pos.x - f64::from(area.loc.x) - f64::from(area.size.w) / 2.).abs();
++        let y = pos.y - f64::from(area.loc.y);
++        let range = [24., 44., 68.][usize::from(self.config.tiling.sensitivity)];
++        // Pila keeps the actual top edge for maximize, including a fast throw.
++        let open = y > crate::snap::EDGE_TOP
++            && (x <= 112. && y <= range
++                || expanded.is_some_and(|p| {
++                    x < f64::from(p.view.rect.size.w) / 2. + 16.
++                        && y < f64::from(p.view.rect.size.h + 32)
++                }));
++        if !open && (!self.config.tiling.indicator || y <= crate::snap::EDGE_TOP) {
++            self.clear_snap_layouts();
++            return false;
++        }
++        if same.is_none() || open != expanded.is_some() {
++            self.make_layouts(window, area, open, false);
++        }
++        if open && self.snap_layouts.is_some() {
++            self.layout_pointer(pos);
++            true
++        } else {
++            false
++        }
++    }
++    pub(crate) fn commit_drag_layout(&mut self, window: &Window, pos: Pos) {
++        if let Some((w, side, area)) = self.layout_selection() {
++            if &w == window && self.usable_geometry_at(pos) == Some(area) {
++                self.snap_on(window, side, area);
++            }
++        }
++    }
++    pub(crate) fn show_snap_layouts(&mut self, serial: Serial) {
++        if !self.config.tiling.enabled || self.is_locked() || self.modal_panel_open() {
++            return;
++        }
++        let (Some(window), Some(pointer)) = (self.focused_window(), self.seat.get_pointer()) else {
++            return;
++        };
++        if pointer.is_grabbed() || !fill::resizable(&window) || fill::fill_state(&window).1 {
++            return;
++        }
++        let Some(area) = self.usable_area_for(&window) else {
++            return;
++        };
++        self.close_transient_panels();
++        self.dismiss_popup_grab();
++        self.make_layouts(&window, area, true, true);
++        if !self.snap_picker_open() {
++            return;
++        }
++        let start = GrabStartData {
++            focus: None,
++            button: 0,
++            location: pointer.current_location(),
++        };
++        self.grab_panel_pointer(start, serial);
++        self.layout_key(Keysym::Tab);
++    }
++    pub(crate) fn layout_key(&mut self, key: Keysym) {
++        match key {
++            Keysym::Escape => self.close_window_menu(),
++            Keysym::Return | Keysym::KP_Enter | Keysym::space => {
++                if let Some((window, side, area)) = self.layout_selection() {
++                    self.close_window_menu();
++                    self.snap_on(&window, side, area)
++                }
++            }
++            Keysym::Left
++            | Keysym::Right
++            | Keysym::Up
++            | Keysym::Down
++            | Keysym::Tab
++            | Keysym::ISO_Left_Tab => {
++                let selected = self.snap_layouts.as_ref().and_then(|p| p.view.next(key));
++                self.select_layout(selected);
++            }
++            _ => {}
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn native_halves_and_quarters_share_boundaries_with_custom_cells() {
++        let area = Rectangle::new((-1251, 17).into(), (1251, 703).into());
++        let (left, right) = Tile::FULL.split(UNIT / 2);
++        let (top, bottom) = right.split(-UNIT / 2);
++        for (r, side) in [
++            (left, Side::Left),
++            (top, Side::TopRight),
++            (bottom, Side::BottomRight),
++        ] {
++            assert_eq!(target(r), side);
++            for gap in [0, 5, 12] {
++                assert_eq!(
++                    side_rect(area, Side::Custom(r), 28, gap),
++                    side_rect(area, side, 28, gap)
++                );
++            }
++        }
++        let (a, rest) = Tile::FULL.split(UNIT / 3);
++        let (b, c) = rest.split(UNIT / 2);
++        let [a, b, c] = [a, b, c].map(|r| side_rect(area, target(r), 0, 5));
++        assert_eq!(a.loc.x + a.size.w + 5, b.loc.x);
++        assert_eq!(b.loc.x + b.size.w + 5, c.loc.x);
++        assert_eq!(c.loc.x + c.size.w, -5);
++    }
++}
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -122,6 +122,7 @@
+ 
+     /// Where a dragged window would snap to, shown above the windows
+     /// (`snap.rs`), and the buffer it's drawn with.
++    pub(crate) snap_layouts: Option<crate::snap_layouts::Flyout>,
+     pub snap_preview: Option<Rectangle<i32, Logical>>,
+     pub snap_preview_buffer: SolidColorBuffer,
+     /// The config file, watched for changes (`config_reload.rs`).
+@@ -630,6 +631,7 @@
+             tool_configs_dir: Default::default(),
+             notifier: Default::default(),
+             tray: Default::default(),
++            snap_layouts: None,
+             snap_preview: None,
+             snap_preview_buffer: SolidColorBuffer::default(),
+             config_path: None,
+@@ -878,6 +880,7 @@
+     /// surface, and bring windows and the pointer back onto the remaining
+     /// outputs.
+     pub fn output_removed(&mut self, output: &Output) {
++        self.dismiss_snap_layouts();
+         self.stop_captures_of(output);
+         self.fail_screencopies_of(output);
+         self.gamma_output_removed(output);
+@@ -1485,6 +1488,9 @@
+         let capture_due = std::mem::take(&mut self.capture_due);
+         // Its window's state can change by any path, seen or not.
+         self.defer_redraws(Self::refresh_window_menu);
++        if self.snap_layouts.is_some() {
++            self.defer_redraws(Self::check_snap_layouts);
++        }
+         if !std::mem::take(&mut self.housekeeping) && !capture_due {
+             // A change no frame follows (every monitor turned off).
+             self.send_ipc_events_due();
+@@ -1570,6 +1576,7 @@
+                     self.force_close_window(&window);
+                 }
+             }
++            Action::ShowSnapLayouts => self.show_snap_layouts(serial),
+             Action::WindowMenu => self.open_focused_window_menu(serial),
+             Action::CycleFocus => self.cycle_focus(true, serial),
+             Action::CycleFocusBack => self.cycle_focus(false, serial),
+--- a/src/virtual_keyboard.rs
++++ b/src/virtual_keyboard.rs
+@@ -229,6 +229,7 @@
+         self.is_locked()
+             || self.modal_panel_open()
+             || self.window_menu.is_some()
++            || self.snap_picker_open()
+             || self.overview_open()
+     }
+ 
+--- a/src/window_menu.rs
++++ b/src/window_menu.rs
+@@ -264,9 +264,9 @@
+         if self.is_locked() {
+             return;
+         }
+-        let Some(pointer) = self.seat.get_pointer() else {
+-            return;
+-        };
++        if self.seat.get_pointer().is_none() {
++            return;
++        }
+         // One open already (`window-menu` again, an app asking again) goes
+         // first, redrawn away: its grab's end would otherwise take the new
+         // one with it.
+@@ -300,6 +300,17 @@
+         menu.shown = menu.rows();
+         self.window_menu = Some(menu);
+         self.redraw_window_menu();
++        self.grab_panel_pointer(start_data, serial);
++    }
++
++    pub(crate) fn grab_panel_pointer(
++        &mut self,
++        start_data: PointerGrabStartData<Pila>,
++        serial: Serial,
++    ) {
++        let Some(pointer) = self.seat.get_pointer() else {
++            return;
++        };
+         let grab = WindowMenuGrab {
+             start_data,
+             opened: std::time::Instant::now(),
+@@ -356,7 +367,9 @@
+     /// Close the menu, if one is open, without running anything.
+     pub fn close_window_menu(&mut self) {
+         self.redraw_window_menu();
+-        if self.window_menu.take().is_none() {
++        let picker = self.snap_picker_open();
++        self.clear_snap_layouts();
++        if self.window_menu.take().is_none() && !picker {
+             return;
+         }
+         // Its grab ends with it (`WindowMenuGrab::unset` finds no menu).
+@@ -454,6 +467,10 @@
+     /// A key pressed while the menu is open (the keyboard path takes every
+     /// press then).
+     pub fn window_menu_key(&mut self, sym: Keysym) {
++        if self.snap_picker_open() {
++            self.layout_key(sym);
++            return;
++        }
+         let Some(menu) = self.window_menu.as_ref() else {
+             return;
+         };
+@@ -507,6 +524,10 @@
+         if self.closed {
+             return;
+         }
++        if data.snap_picker_open() {
++            data.layout_pointer(event.location);
++            return;
++        }
+         let hover = data
+             .window_menu
+             .as_ref()
+@@ -534,6 +555,24 @@
+             return;
+         }
+         let location = handle.current_location();
++        if data.snap_picker_open() {
++            data.layout_pointer(location);
++            if event.state == ButtonState::Released {
++                let pick = data.layout_selection().filter(|_| event.button == crate::input::BTN_LEFT);
++                handle.unset_grab(self, data, event.serial, event.time, true);
++                if let Some((window, side, area)) = pick {
++                    data.loop_handle.insert_idle(move |state| {
++                        if state.space.element_location(&window).is_some()
++                            && state.usable_area_for(&window) == Some(area)
++                        {
++                            state.snap_on(&window, side, area);
++                        }
++                    });
++                    data.wake.ping();
++                }
++            }
++            return;
++        }
+         let Some(menu) = data.window_menu.as_ref().filter(|_| !self.closed) else {
+             handle.unset_grab(self, data, event.serial, event.time, true);
+             return;
+@@ -669,6 +708,7 @@
+             return;
+         }
+         data.redraw_window_menu();
++        data.clear_snap_layouts();
+         data.window_menu = None;
+         data.set_cursor(CursorImageStatus::default_named());
+     }
+--- a/src/windows_return.rs
++++ b/src/windows_return.rs
+@@ -105,7 +105,9 @@
+             if on_gone == 0 || elsewhere >= on_gone {
+                 continue;
+             }
+-            let restore_at = restore_geometry(window).map(|r| r.loc - gone.loc);
++            let restore_at = crate::snap::snapped_from(window)
++                .or_else(|| restore_geometry(window))
++                .map(|r| r.loc - gone.loc);
+             *left(window).0.borrow_mut() = Some(Left {
+                 output: output.name(),
+                 at: loc - gone.loc,

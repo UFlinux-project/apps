@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=5
+pkgrel=6
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -36,7 +36,8 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
 _commit="d379f9fbc41cc6f141d74b174dc407142fda3b32"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	uflinux-pila.patch"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
 # so the vaapi feature costs nothing at build time and the runtime packages live in the
@@ -44,12 +45,7 @@ builddir="$srcdir/$pkgname-$_commit"
 _rds_features="uflinux-rds-gateway/pam,uflinux-rds-server/pam,uflinux-rds-server/h264-vaapi,uflinux-rds-server/h264-software"
 case "$CARCH:${UFLINUX_RDS_PGO:-1}" in
 	x86_64:1|aarch64:1)
-		# The training workloads run the shipped binaries against a private bus, so
-		# they need dbus and coreutils; labwc, a font and wtype come along unchanged
-		# from the recipe's distribution past, because a workload that cannot start
-		# something fails the build rather than skipping it, and that is a lesson
-		# worth paying two megabytes of makedepends for.
-		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu wtype dbus coreutils"
+		makedepends="$makedepends llvm23 llvm23-bolt dbus coreutils"
 		_pgo=true ;;
 	riscv64:*)
 		# Emulated, and the largest workspace here: the last release took six hours
@@ -189,14 +185,8 @@ package() {
 
 server() {
 	pkgdesc="Per-user RDP session process for UFLinux Remote Desktop Services"
-	# A session runs the distro launcher, so the subpackage pulls in the chain it
-	# execs: uflinux-session and uflinux-compositor (uflinux-defaults), the renderer
-	# probe (uflinux-settings-daemon), dbus-run-session (dbus), labwc itself, and the
-	# logind session tracker wireplumber needs once a session exports
-	# LIBSEAT_BACKEND=logind - without it the session's audio policy cannot attach to
-	# the seat and logs an error on every login. Cross-package dependencies are
-	# unpinned: the versions belong to other recipes, including the distribution's.
-	depends="$pkgname=$pkgver-r$pkgrel wayland labwc xkbcli wl-clipboard pulseaudio-utils uflinux-defaults uflinux-settings-daemon dbus pipewire pipewire-pulse wireplumber wireplumber-logind"
+	# Match the Pila launcher, configuration migration and audio policy.
+	depends="$pkgname=$pkgver-r$pkgrel wayland pila>=0.15.0-r1 xkbcli wl-clipboard pulseaudio-utils uflinux-defaults>=0.1.0-r59 uflinux-desktop>=0.1.0-r44 dbus pipewire pipewire-pulse wireplumber wireplumber-logind"
 	amove usr/libexec/uflinux-rdp-session
 	if [ -f "$pkgdir/usr/libexec/uflinux-moonlight-session" ]; then
 		provides="$pkgname-moonlight-session=$pkgver-r$pkgrel"
@@ -226,4 +216,5 @@ vaapi() {
 
 sha512sums="
 bba78a7cfa98ec3cb413c60d5636fa72c255896159828add326f0161b0e762913abe20581bdfafe94fe794f623a6185c7b57356f86d0cfae49380beb3cbb89fc  uflinux-rds-d379f9fbc41cc6f141d74b174dc407142fda3b32.tar.gz
+942cdaa662d99eb7145c919e0674b8b007734cda8cd97a5ccc8a75de993c22a9674e794ac1fd56a0a6a1bab615efc19bb1c45044c63e2548c0dd60a21701ae11  uflinux-pila.patch
 "

@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=26
+pkgrel=27
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -30,8 +30,7 @@ makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-de
 	glib-dev gdk-pixbuf-dev shared-mime-info pkgconf dbus"
 case "$CARCH:${UFLINUX_FILES_PGO:-1}" in
 	x86_64:1|aarch64:1)
-		# labwc refuses to start without an installed font, even headlessly.
-		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu coreutils python3"
+		makedepends="$makedepends llvm23 llvm23-bolt pila font-dejavu coreutils python3"
 		_pgo=true ;;
 	*) _pgo=false ;;
 esac
@@ -57,7 +56,8 @@ _commit="c1e72cd7516f5aab776882226cdd777ae8a799a3"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	uflinux-pila.patch"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -199,4 +199,5 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 21095e83fdd60bf13f0a4ec20be0def33d57f9d726b26ba7fd1e1dc998c8accde17bd583b121c42c9d0411342905e840081f43ac1a8ddcac78b3374949772a13  uflinux-files-c1e72cd7516f5aab776882226cdd777ae8a799a3.tar.gz
+ff7fe6f954b24b25c9736520637b6011d35696f7afd65632c08024c6c35c34b2e09dfbb31f12c3183432579d3cb408a3a40a8b387cd92aeb387f0a0febae4fbb  uflinux-pila.patch
 "

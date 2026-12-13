@@ -667,6 +667,16 @@ class Build:
                     self.chroot("sh", "-ec", "apk add /home/builder/packages/build-tools/*/llvm23-bolt-*.apk")
                 finally:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
+            # This private compositor package supplies the same headless
+            # backend and launcher as the desktop before its index is available.
+            if pgo and {"uflinux-files", "mission-center", "uflinux-software"} & set(self.args.selected()):
+                directory = "cd /project/aports/build-tools/pila && "
+                self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
+                try:
+                    self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild")
+                    self.chroot("sh", "-ec", "apk add /home/builder/packages/build-tools/*/pila-[0-9]*.apk")
+                finally:
+                    self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             try:
                 for package in self.args.selected():
                     directory = f"cd /project/aports/apps/{package} && "

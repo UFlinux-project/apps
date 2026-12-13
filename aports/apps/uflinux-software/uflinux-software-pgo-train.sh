@@ -50,8 +50,6 @@ export UFLINUX_SOFTWARE_CACHE_DIR="$scratch/cache/uflinux-software"
 # without the helper takes - and the one worth having in the profile, because it is the one that
 # runs on a machine where polkit has not been configured.
 export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}"
-export WAYLAND_DISPLAY=wayland-0
-export WLR_BACKENDS=headless WLR_RENDERER=pixman
 export GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -101,17 +99,9 @@ train_gui() {
 	chmod 755 "$helper"
 	export UFLINUX_SOFTWARE_REFRESH_HELPER="$helper"
 
-	labwc -C "$XDG_CONFIG_HOME" >"$scratch/compositor.log" 2>&1 &
-	compositor=$!
-	waited=0
-	while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
-		waited=$((waited + 1))
-		if [ "$waited" -ge 100 ] || ! kill -0 "$compositor" 2>/dev/null; then
-			cat "$scratch/compositor.log" >&2
-			exit 1
-		fi
-		sleep 0.1
-	done
+	# shellcheck disable=SC1091
+	. /usr/libexec/pila-headless.sh
+	pila_headless_start "" "$scratch/compositor.log"
 
 	app_path=/org/uflinux/Software
 	path=$app_path/window/1

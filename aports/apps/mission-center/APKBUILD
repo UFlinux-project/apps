@@ -22,7 +22,7 @@
 # target cannot be executed, so they are built with -Os.
 pkgname=mission-center
 pkgver=1.2.0
-pkgrel=3
+pkgrel=4
 pkgdesc="Monitor CPU, GPU, memory, network, disks, processes and sensors"
 url="https://gitlab.com/mission-center-devs/mission-center"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -103,7 +103,7 @@ _targets="$srcdir/target"
 _pgo=false
 case "$CARCH:${MISSION_CENTER_PGO:-1}" in
 	x86_64:1 | aarch64:1)
-		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu coreutils"
+		makedepends="$makedepends llvm23 llvm23-bolt pila font-dejavu coreutils"
 		_pgo=true
 		;;
 esac
@@ -352,9 +352,9 @@ sha512sums="
 4b9d6ce650e1fa6ada9c568dc9e6aa9caf53cc25afeaf3e199fecd6b2c82b4e1b05e9d721d1a3d1bf23816cd250f420d3b470852b137fb58ccb7f85ea3906ce2  gng-a5272b3c1d853caa4044b737cf49257bfc4c86f2.tar.gz
 c1c786252f588d0145f5c0799f33b98428e65ea84876223e26fd02002aedb1d96b32e396c90a90f732328e24553c8c7176c1a9a119efd2d0389107e31cc0d8ac  app-detection-26b93b8c6f0de6912f0a17022f7ece76bad87612.tar.gz
 f4f1b326b88f764d082872d50ca6f55ad269c090b14bbda29e0d61e86968f08b08e674a19f92a7622327e13d600d9a224b4fbdf6325cb3fa2f2a78c700b3d4b0  nvtop-3d4a953da02bc18886734613bb9f60ff80669de7.tar.gz.noauto
-19a74789c97f9a64d9d9a1aaef3d80d065c07581703f0afdb0a9ec673208a27a9d710c14e89cbe2a3ab5c275df5764e08d55d4db8111f19ddb7a5851921df39f  mission-center-pgo-build.sh
-e2ee888a5bc7cda542ab7218ac2d6636511a15bdcf11fc672809cb88711028b76c58fe394413ce13645766657db27e70f2512037874d5972e5b7c263e32c7af6  mission-center-pgo-train.sh
-e3e2173a809fb5bc8f74ae2d61f96c71e5ec418e65d2cb69ac4d8c5c6ff885d982c9141bad66733d9abd2529888e54b70387e7f1651f0a286d41b0bcca10bfeb  mission-center-pgo-driver.py
+4c3711dd58cc986a3b1e0857c89156d3df723605d5124cc18a04e488eb8eb1e2edd9e0c01aa2d6f1ef7e089cd490611fcf63ce9f9e09d78f9a2e0d78d75a9a5c  mission-center-pgo-build.sh
+e5a7572683c3d2e7ee2c528f47de0d2ba96d0c237372564372b09a92de25f87e1f6719bd753ac07db7f691675998f4cffc4fac33cf9c22b5fb919cfebbb5a30d  mission-center-pgo-train.sh
+8a7e0539a2437260749d1b75e258732ca855ce293db67a638efacfed3db56f997ce63477caba17905748e80b90bd81fcb441fbdc516388722fffb690dcb9ca71  mission-center-pgo-driver.py
 40a5b217738c6c0ad202cf6c9e7a4fe6e24fedf1e1d81f92c5835ac8935d88669ba3b6d7da2c8b45abbd1ff86e1b534ade9e0e861a96cdbd645639ba54c3a483  mission-center-managed-telemetry.patch
 9727cbcedbc571e1e8ff517899a424c0793b796c9aa20ac0328252fe50eda70b2a247a853c35b73a5383d3bda4214d460a8fc94f5ae5db0b11b351e07b11f32e  mission-center-defaults.patch
 61f9a3a3f6ff8586e76fbeb7bae18a25fd6d599f6ab94dcb57b9f2c95f6281ea68a0b8224b7a934059ab77b2150f237a807c897f4ea5eafcadc94e22cc395ab4  magpie-telemetry.diff

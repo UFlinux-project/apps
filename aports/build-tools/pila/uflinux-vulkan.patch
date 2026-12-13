@@ -1,0 +1,51 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -469,6 +469,20 @@
+         }
+     }
+ 
++    // A loader override can silently select a software device or a different
++    // driver. Fail before starting any clients so the launcher can retry GLES.
++    if std::env::var_os("UFLINUX_PILA_ZINK").is_some() {
++        let renderer = state.gl_renderer.to_ascii_lowercase();
++        if !renderer.contains("zink")
++            || ["llvmpipe", "lavapipe", "softpipe", "swrast", "swiftshader"]
++                .iter()
++                .any(|name| renderer.contains(name))
++        {
++            return Err(format!("hardware Zink unavailable: {}", state.gl_renderer).into());
++        }
++        tracing::info!(renderer = %state.gl_renderer, "using Vulkan via Zink");
++    }
++
+     // `-c`, else the config's autostart (no terminal by itself: it's
+     // Mod+Return's), less the example's own tools that aren't installed. They get the reserved X display, so they can be X11
+     // apps: the first to connect starts Xwayland.
+--- a/src/spawn.rs
++++ b/src/spawn.rs
+@@ -295,6 +295,11 @@
+     /// them (`config::pila_owns`, which `owned` checks of each).
+     fn spawned_env(&self) -> Vec<(String, Option<String>)> {
+         let mut env = self.config.environment.clone();
++        if std::env::var_os("UFLINUX_PILA_ZINK").is_some() {
++            // Keep the compositor driver private. Explicit app settings win.
++            env.insert(0, ("MESA_LOADER_DRIVER_OVERRIDE".into(), None));
++            env.insert(0, ("UFLINUX_PILA_ZINK".into(), None));
++        }
+         if std::env::var_os("UFLINUX_COMPOSITOR_PID").is_some() {
+             env.push(("UFLINUX_RENDERER".into(), Some(self.gl_renderer.clone())));
+             env.push(("WAYLAND_SOCKET".into(), None));
+--- a/src/udev/mod.rs
++++ b/src/udev/mod.rs
+@@ -1768,6 +1768,11 @@
+     // The seat's other GPUs: their monitors drawn on the primary, if the
+     // config asks for them.
+     secondary::apply_other_gpus(state);
++    if std::env::var_os("UFLINUX_PILA_ZINK").is_some()
++        && matches!(&state.backend, Some(Backend::Udev(data)) if data.outputs.is_empty())
++    {
++        return Err("Zink could not initialize any DRM outputs".into());
++    }
+     // Start with the pointer in the middle of the first output.
+     if let (Some(geo), Some(pointer)) = (
+         state.output_geometry_at((0.0, 0.0).into()),

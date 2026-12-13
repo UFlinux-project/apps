@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=14
+pkgrel=15
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -78,11 +78,11 @@ case "$CARCH:${UFLINUX_SOFTWARE_PGO:-1}" in
 	x86_64:1 | aarch64:1)
 		# llvm23 and llvm23-bolt: the instrumented build is LLVM's, and the layout
 		# rewrite is llvm-bolt's, both from the same release so the profiles agree.
-		# labwc, font-dejavu: the headless compositor and the font the GUI training
+		# pila, font-dejavu: the headless compositor and the font the GUI training
 		# run paints with. coreutils: `realpath` and `timeout`, which busybox's
 		# applets do not cover. dbus: dbus-run-session and gdbus, the bus the window
 		# is driven over.
-		makedepends="$makedepends llvm23 llvm23-bolt labwc font-dejavu coreutils dbus"
+		makedepends="$makedepends llvm23 llvm23-bolt pila font-dejavu coreutils dbus"
 		_pgo=true
 		;;
 esac
@@ -94,6 +94,7 @@ esac
 _commit="bb3c913924ffdf01a0013e3e803e4c269e2660d1"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	uflinux-pila.patch
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
@@ -233,7 +234,7 @@ package() {
 		"$pkgdir/usr/share/polkit-1/rules.d/50-uflinux-software.rules"
 	install -Dm644 data/aliases.json \
 		"$pkgdir/usr/share/uflinux/software/aliases.json"
-	# Labwc starts the helper directly. Other desktops use XDG autostart.
+	# UFlinux starts the helper directly. Other desktops use XDG autostart.
 	install -Dm644 data/org.uflinux.Software.Refresh.desktop \
 		"$pkgdir/etc/xdg/autostart/org.uflinux.Software.Refresh.desktop"
 	# User units. The timer is a nicety for a session that runs a user manager; the
@@ -269,7 +270,8 @@ data() {
 # the first line when that pin moves.
 sha512sums="
 bf2c20175adc0bfafe0ba0b83e6b4bf077d28746c79076675b6b1b8d968f641fd4bc4bd86d5cf536e4ae597eab93034de64ede7e208d2d31c20fb1a4593f2187  uflinux-software-bb3c913924ffdf01a0013e3e803e4c269e2660d1.tar.gz
-2004e3185a624e0e418a5f1a53f22e5920f136a5180acb30001a9365a52ed16dd34a463266dafa74103abc972a037ee9641f2f159c4f6d45bec65faad5774435  uflinux-software-pgo-build.sh
-e2f2adb5ee794925787823cf37a4eeca048c867149406acc379d87e56e52368ed614d3f48061e1f1be7298ad2dc94fc270e50c4fddc6dcf8b190a742b15b9d15  uflinux-software-pgo-train.sh
-12c572f3a4115ba87e61f55769f89c809fb3a0c4f0a400fb22ef4ba2367c6b8adbc781887449035c7d480a2ac40f5539446c08764134ebab80dcbf05aa6f1c05  uflinux-software-pgo-driver.py
+24d19d6a0cba591c39116603d607c8f55716a187433085d98a1dea34c6731b0508f43b20eaf65979abc762886e35143aa75474c2134f29a973a7b139f5950876  uflinux-pila.patch
+1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
+4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
+5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py
 "

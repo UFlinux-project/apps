@@ -1,0 +1,116 @@
+--- a/src/headless.rs
++++ b/src/headless.rs
+@@ -147,7 +147,7 @@
+     let (w, h) = size
+         .split_once('x')
+         .and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)))
+-        .filter(|(w, h)| *w > 0 && *h > 0)
++        .filter(|(w, h)| valid_size(*w, *h))
+         .ok_or_else(|| format!("output {spec:?}: bad size {size:?}"))?;
+     let refresh_mhz = match hz {
+         None => 60_000,
+@@ -528,6 +528,9 @@
+         }
+     }
+ 
++    smithay::wayland::virtual_pointer::VirtualPointerManagerState::new::<Pila, _>(
++        &state.display_handle, crate::clients::is_privileged,
++    );
+     let checking = std::env::var_os("PILA_HEADLESS_CHECK_REDRAWS").is_some_and(|v| v == "1");
+     state.backend = Some(Backend::Headless(Box::new(HeadlessData {
+         renderer,
+@@ -620,7 +623,10 @@
+         refresh: spec.refresh_mhz,
+     };
+     let mut modes = vec![own];
+-    for (w, h, refresh) in EXTRA_MODES {
++    // The test modes force 60 Hz at 1024x768 and 1920x1080. RDP window
++    // sizes use the negotiated refresh, including those two resolutions.
++    let remote = std::env::var_os("UFLINUX_RDS_SESSION").is_some();
++    for (w, h, refresh) in EXTRA_MODES.into_iter().filter(|_| !remote) {
+         let mode = Mode {
+             size: (w, h).into(),
+             refresh,
+@@ -692,6 +698,16 @@
+     true
+ }
+ 
++impl smithay::wayland::virtual_pointer::VirtualPointerHandler for Pila {
++    fn process_virtual_pointer_event(&mut self, event: smithay::backend::input::InputEvent<smithay::wayland::virtual_pointer::VirtualPointerBackend>) {
++        self.process_input_event(event);
++    }
++}
++
++pub(crate) fn valid_size(w: i32, h: i32) -> bool {
++    (1..=8192).contains(&w) && (1..=8192).contains(&h) && w * h <= 33_554_432
++}
++
+ /// The mode `spec` asks for, as bare metal picks it (`ModeSpec::pick`), else
+ /// the output's own (the first, its preferred one).
+ fn pick_mode(modes: &[Mode], spec: Option<ModeSpec>) -> Mode {
+@@ -740,6 +756,15 @@
+     for (i, (o, config)) in data.outputs.iter_mut().zip(&configs).enumerate() {
+         // Never zero outputs: one stays on.
+         let enabled = config.enabled() || kept == Some(i);
++        // Reserve a single replaceable mode for arbitrary RDP window sizes.
++        if let Some(spec) = config.mode {
++            let size = (spec.width, spec.height);
++            if valid_size(size.0, size.1) && !o.modes.iter().any(|m| (m.size.w, m.size.h) == size) {
++                let preferred = o.modes[0];
++                o.modes.retain(|m| *m == preferred || EXTRA_MODES.contains(&(m.size.w, m.size.h, m.refresh)));
++                o.modes.push(Mode { size: size.into(), refresh: preferred.refresh });
++            }
++        }
+         let mode = pick_mode(&o.modes, config.mode);
+         let scale = config.scale();
+         let transform = config.transform.unwrap_or(Transform::Normal);
+--- a/src/output_management.rs
++++ b/src/output_management.rs
+@@ -533,7 +533,9 @@
+                         m.size == size
+                             && (refresh_mhz == 0 || (m.refresh_mhz - refresh_mhz).abs() < 1000)
+                     });
+-                    if !known {
++                    let virtual_size = matches!(self.backend, Some(crate::backend::Backend::Headless(_)))
++                        && refresh_mhz == 0 && crate::headless::valid_size(size.0, size.1);
++                    if !known && !virtual_size {
+                         return Err(format!(
+                             "head {}: custom mode {}x{}@{} isn't one the monitor offers",
+                             info.name, size.0, size.1, refresh_mhz
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -441,7 +441,10 @@
+     if backend != BackendKind::Winit {
+         state.session_management.load_and_persist();
+         // Before the outputs are set up.
+-        state.load_saved_outputs();
++        // Settings owns the confirm/revert transaction, including recovery after a crash.
++        if std::env::var_os("UFLINUX_COMPOSITOR_PID").is_none() {
++            state.load_saved_outputs();
++        }
+     }
+ 
+     ipc::init(&mut state);
+@@ -455,7 +458,10 @@
+                 headless::parse_output_specs(headless::DEFAULT_OUTPUTS).expect("valid")
+             });
+             headless::init_headless(&mut state, &specs)?;
+-            test_control::init(&mut state)?;
++            // The test socket includes privileged debug commands. Never start it in RDS.
++            if std::env::var_os("UFLINUX_RDS_SESSION").is_none() {
++                test_control::init(&mut state)?;
++            }
+             // The tests' shell that can't start, for a command that can't.
+             if let Some(shell) = std::env::var_os("PILA_HEADLESS_SHELL") {
+                 state.shell = shell;
+--- a/src/handlers/layer_shell.rs
++++ b/src/handlers/layer_shell.rs
+@@ -63,5 +63,8 @@
+         // Still in its layer map, with its content: fade it out.
+         self.animate_layer_close(surface.wl_surface(), crate::render::Surfaces::Tree);
+         self.remove_layer(surface.wl_surface());
++        // GTK can reuse the wl_surface before its deferred unrealize. The
++        // following null commit no longer belongs to the old layer role.
++        crate::state::forget_mapped(surface.wl_surface());
+     }
+ }

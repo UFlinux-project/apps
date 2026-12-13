@@ -198,8 +198,6 @@ if [ "$train_ui" = 1 ]; then
     fi
     export PATH
 
-    export WAYLAND_DISPLAY=wayland-0
-    export WLR_BACKENDS=headless WLR_RENDERER=pixman
     export GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none
 
     # Start headless with a modal-free configuration: the first-run dialog is
@@ -212,17 +210,9 @@ if [ "$train_ui" = 1 ]; then
     gset performance-smooth-graphs false
     gset performance-show-gpus true
 
-    labwc -C "$XDG_CONFIG_HOME" >"$scratch/compositor.log" 2>&1 &
-    compositor=$!
-    i=0
-    while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
-        i=$((i + 1))
-        if [ "$i" -ge 100 ] || ! kill -0 "$compositor" 2>/dev/null; then
-            cat "$scratch/compositor.log" >&2
-            exit 1
-        fi
-        sleep 0.1
-    done
+    # shellcheck disable=SC1091
+    . /usr/libexec/pila-headless.sh
+    pila_headless_start "" "$scratch/compositor.log"
 
     "$binary" >"$scratch/app.log" 2>&1 &
     app=$!
