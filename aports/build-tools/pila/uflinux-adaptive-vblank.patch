@@ -1,0 +1,748 @@
+diff --git a/LICENSE.gamescope b/LICENSE.gamescope
+new file mode 100644
+index 0000000..2e3216f
+--- /dev/null
++++ b/LICENSE.gamescope
+@@ -0,0 +1,26 @@
++BSD 2-Clause License
++
++Copyright (c) 2013-2022, Valve Corporation
++Copyright (c) 2022, NVIDIA CORPORATION
++All rights reserved.
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++
++1. Redistributions of source code must retain the above copyright notice, this
++   list of conditions and the following disclaimer.
++
++2. Redistributions in binary form must reproduce the above copyright notice,
++   this list of conditions and the following disclaimer in the documentation
++   and/or other materials provided with the distribution.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index bce46c3..161d5e2 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -488,11 +488,13 @@ Key flows and invariants:
+     and outputs that cannot draw right now (`draw::prepare`) arm no wait.
+   - *Late rendering (`render-late`, `udev/render_late.rs`, `draw::hold_late`):* On steady scenes,
+     `CrtcState::render_at` + `schedule_late_render` hold each frame until its safety margin before
+-    the next vblank so mid-frame commits and pointer motion land one refresh sooner. Margin = worst
+-    recent readiness (`RenderTiming`: `prepare` to max of commit queued and GPU fence via
+-    `Pila::watch_gpu` → `Backend::gpu_done`, tracking direct-scanout and composited frames
+-    separately) + other outputs' worst + `render_late::SLACK`, floored at half a period
+-    (`MIN_MARGIN_DIVISOR`). Disabled until measured, after unfenced composited frames, with vblanks
++    the next vblank so mid-frame commits and pointer motion land one refresh sooner. UFlinux
++    adapts Gamescope's fixed-refresh estimator. Each CRTC tracks time from the scheduled wake
++    (or actual start for immediate draws) to the later of commit and GPU fence. The estimate
++    rises immediately on spikes and otherwise takes 2% of each sample. Direct scanout retains
++    the compositing estimate. The lead includes the busiest other output due and a 1.65 ms
++    red zone, bounded by the period. It draws at once after the idle throttle, when overloaded
++    or if the timer fails. Disabled until measured, after unfenced composited frames, with vblanks
+     older than 1 s, after torn frames (`CrtcState::torn`), under adaptive sync, on the first frame
+     after a modeset, while a lock waits, during animations, or for 300 ms after a window/layer
+     appears or resizes (`Pila::start_settling` from `animate_open`, `layer_committed`, and
+diff --git a/docs/MANUAL.md b/docs/MANUAL.md
+index 796ef38..0cb7e60 100644
+--- a/docs/MANUAL.md
++++ b/docs/MANUAL.md
+@@ -1412,8 +1412,10 @@ tearing globally.
+ 
+ **Late rendering:** On a TTY, Pila delays compositing each frame until just before the upcoming
+ monitor refresh, rather than drawing right after the previous one, so recent app frames and pointer
+-motion make it onto the screen one refresh sooner. The safety margin adapts dynamically to recent
+-CPU and GPU frame times; if a frame misses anyway, Pila temporarily falls back to immediate drawing
++motion make it onto the screen one refresh sooner. UFlinux uses Gamescope's adaptive timing
++on fixed-refresh monitors. A slow frame can move the next wake earlier. After a spike, the
++margin shrinks gradually as cheaper frames arrive. If a held frame misses its refresh, Pila
++temporarily falls back to immediate drawing
+ on that monitor for two seconds. Late rendering pauses automatically during animations, briefly
+ after windows or layers open or resize, and during tearing or adaptive sync. Set
+ `render-late = false` to disable it.
+diff --git a/src/udev/draw.rs b/src/udev/draw.rs
+index 3cf0953..11a24e0 100644
+--- a/src/udev/draw.rs
++++ b/src/udev/draw.rs
+@@ -239,16 +239,7 @@ fn hold_late(state: &mut Pila, id: OutputId, now: Duration, lock_pending: bool)
+     let Some(Backend::Udev(data)) = &mut state.backend else {
+         return false;
+     };
+-    // The worst of the other outputs' frames: one drawn first holds this one
+-    // up (they share the event loop and the GPU).
+-    let others = data
+-        .outputs
+-        .iter()
+-        .filter(|(other, surface)| **other != id && surface.drm_output.is_some())
+-        .filter_map(|(_, surface)| surface.render_timing.worst())
+-        .max()
+-        .unwrap_or_default();
+-    let Some(surface) = data.outputs.get_mut(&id) else {
++    let Some(surface) = data.outputs.get(&id) else {
+         return false;
+     };
+     // A game that tears wants its frames at once; with adaptive sync the
+@@ -271,27 +262,36 @@ fn hold_late(state: &mut Pila, id: OutputId, now: Duration, lock_pending: bool)
+         // Its moment, or let go: drawn now (and not as held if let go, since
+         // it isn't drawn its margin before the vblank).
+         if now < hold.at {
+-            surface.crtc_state.render_at = None;
++            if let Some(surface) = data.outputs.get_mut(&id) {
++                surface.crtc_state.render_at = None;
++            }
+         }
+         return false;
+     }
+-    if !steady {
++    // A redraw after an empty pass already has its own throttle. Avoid
++    // waking twice per refresh for clients committing without damage.
++    if !steady || surface.crtc_state.idle_streak != 0 {
+         return false;
+     }
++    // Only outputs with work to do can delay this pass. An idle monitor's
++    // last expensive frame should not advance every wake on a faster one.
++    let others = data
++        .outputs
++        .iter()
++        .filter(|(other, s)| **other != id && s.drm_output.is_some() && s.redraw.is_some())
++        .filter_map(|(_, s)| s.crtc_state.render_timing.estimate())
++        .max()
++        .unwrap_or_default();
+     let period = crate::frame_stats::refresh_period(&surface.output);
+     let at = surface
++        .crtc_state
+         .render_timing
+         .margin(now, others, period)
+         .and_then(|margin| render_late::render_at(surface.last_vblank_time, now, period, margin));
+     let Some(hold) = at else {
+         return false;
+     };
+-    surface.crtc_state.render_at = Some(hold);
+-    if let Some(request) = surface.crtc_state.request.as_mut() {
+-        request.held = true;
+-    }
+-    data.schedule_late_render(id, hold.at);
+-    true
++    data.schedule_late_render(id, hold)
+ }
+ 
+ /// How a draw ended.
+@@ -593,9 +593,17 @@ fn draw(
+                         } else {
+                             render_late::Waits::Unknown
+                         };
+-                        spare = surface
+-                            .render_timing
+-                            .queued(now, clock.now().into(), waits, held);
++                        // Modeset frames include setup and have no fence watcher.
++                        let crtc = &mut surface.crtc_state;
++                        if !crtc.first_frame && !crtc.presented_variable && !crtc.torn {
++                            spare = crtc.render_timing.queued(
++                                now,
++                                clock.now().into(),
++                                waits,
++                                held,
++                                crate::frame_stats::refresh_period(&output),
++                            );
++                        }
+                         // Going to a client's buffer or back is a change of
+                         // the plane's that the kernel checks anew, in the
+                         // test Smithay makes while rendering and in the
+@@ -1001,13 +1009,16 @@ pub(super) fn frame_finish(
+     // A frame held to be drawn late (`render_late.rs`) that still came late:
+     // that output draws at once for a while.
+     if std::mem::take(&mut surface.crtc_state.queued_held) && (late > 0 || missed > 0) {
+-        surface.render_timing.showed_late(now.into());
++        surface.crtc_state.render_timing.showed_late(now.into());
+         debug!(
+             target: "pila::frames",
+             output = surface.output.name(),
+             "render late: a held frame came late; drawing at once for a while"
+         );
+     }
++    if torn != surface.crtc_state.torn {
++        surface.crtc_state.render_timing = Default::default();
++    }
+     surface.crtc_state.torn = torn;
+     // From the first redraw asked for with something new to the vblank that
+     // showed it (`frame_stats.rs`, latency).
+@@ -1048,6 +1059,7 @@ pub(super) fn frame_finish(
+         Refresh::fixed(frame_duration)
+     };
+     if variable != surface.crtc_state.presented_variable {
++        surface.crtc_state.render_timing = Default::default();
+         surface.crtc_state.presented_variable = variable;
+         debug!(
+             target: "pila::frames",
+diff --git a/src/udev/mod.rs b/src/udev/mod.rs
+index 4671946..aa01377 100644
+--- a/src/udev/mod.rs
++++ b/src/udev/mod.rs
+@@ -412,9 +412,6 @@ struct OutputSurface {
+     scanout_feedback: Option<DmabufFeedback>,
+     /// That timer is set.
+     idle_timer: bool,
+-    /// What its recent frames took to be ready, for rendering late
+-    /// (`render_late.rs`).
+-    render_timing: render_late::RenderTiming,
+     /// The transform its `panel orientation` asks for, unless
+     /// `[[output]] transform` says otherwise (`outputs::panel_orientation`).
+     panel_transform: Transform,
+@@ -477,6 +474,8 @@ struct CrtcState {
+     /// frame in flight: how late it shows is measured (`frame_stats.rs`).
+     request: Option<Request>,
+     queued_request: Option<Request>,
++    /// Estimates and pending GPU feedback belong to this mode and CRTC.
++    render_timing: render_late::RenderTiming,
+     /// Held to be drawn then, its margin before the next vblank
+     /// (`render_late.rs`); a timer draws it. Cleared when drawn.
+     render_at: Option<render_late::Hold>,
+@@ -515,6 +514,7 @@ impl Default for CrtcState {
+             idle_streak: 0,
+             request: None,
+             queued_request: None,
++            render_timing: Default::default(),
+             render_at: None,
+             queued_held: false,
+             torn: false,
+@@ -920,11 +920,13 @@ impl UdevData {
+         }
+     }
+ 
+-    /// Draw `id` at `at` (monotonic), its margin before the next vblank
+-    /// (`render_late.rs`, `CrtcState::render_at`, which `draw::prepare`
+-    /// lets through from then on).
+-    fn schedule_late_render(&mut self, id: OutputId, at: Duration) {
+-        let delay = at.saturating_sub(self.clock.now().into());
++    /// Mark a frame held only after arming its one-shot wake succeeds.
++    /// On failure `draw::prepare` must let the current draw proceed.
++    fn schedule_late_render(&mut self, id: OutputId, hold: render_late::Hold) -> bool {
++        let Some(surface) = self.outputs.get_mut(&id) else {
++            return false;
++        };
++        let delay = hold.at.saturating_sub(self.clock.now().into());
+         let inserted =
+             self.loop_handle
+                 .insert_source(Timer::from_duration(delay), move |_, _, state| {
+@@ -937,10 +939,13 @@ impl UdevData {
+             // Without a timer the output would wait for the next redraw
+             // asked for: draw it now instead.
+             warn!(err = %err.error, "can't schedule an output's late render");
+-            if let Some(surface) = self.outputs.get_mut(&id) {
+-                surface.crtc_state.render_at = None;
+-            }
++            return false;
++        }
++        surface.crtc_state.render_at = Some(hold);
++        if let Some(request) = surface.crtc_state.request.as_mut() {
++            request.held = true;
+         }
++        true
+     }
+ 
+     /// The GPU finished, at `signal`, the frame of `output` whose drawing
+@@ -953,7 +958,7 @@ impl UdevData {
+         signal: Duration,
+     ) -> Option<Duration> {
+         let surface = self.outputs.values_mut().find(|s| s.output == *output)?;
+-        surface.render_timing.gpu_done(started, signal)
++        surface.crtc_state.render_timing.gpu_done(started, signal)
+     }
+ 
+     /// Draw `id` again after `delay`, when its wait after a redraw with
+@@ -1980,6 +1985,19 @@ mod tests {
+         assert!(!state.frame_pending && !state.gamma_in_flight);
+     }
+ 
++    #[test]
++    fn a_mode_change_drops_the_old_estimate_and_pending_fence() {
++        let mut state = CrtcState::default();
++        let ms = Duration::from_millis(1);
++        let timing = &mut state.render_timing;
++        timing.queued(ms, 7 * ms, render_late::Waits::Nothing, None, 16 * ms);
++        timing.queued(8 * ms, 9 * ms, render_late::Waits::Fence, None, 16 * ms);
++        assert!(timing.estimate().is_some());
++        let mut state = state.remodeled(std::time::Instant::now());
++        state.render_timing.gpu_done(8 * ms, 13 * ms);
++        assert!(state.render_timing.estimate().is_none());
++    }
++
+     #[test]
+     fn a_crtc_set_up_again_starts_with_its_first_frame_and_nothing_on_its_way() {
+         let state = CrtcState::default();
+diff --git a/src/udev/outputs.rs b/src/udev/outputs.rs
+index 9d69440..b5c2124 100644
+--- a/src/udev/outputs.rs
++++ b/src/udev/outputs.rs
+@@ -1076,7 +1076,6 @@ pub(super) fn connector_connected(state: &mut Pila, connector: connector::Info,
+             refused_scanout: None,
+             scanout_feedback: None,
+             idle_timer: false,
+-            render_timing: Default::default(),
+             panel_transform: panel,
+ 
+             crtc_state: CrtcState::default(),
+diff --git a/src/udev/render_late.rs b/src/udev/render_late.rs
+index 3e2bcaa..0762585 100644
+--- a/src/udev/render_late.rs
++++ b/src/udev/render_late.rs
+@@ -4,17 +4,17 @@
+ //! vblank instead of the next one. A client drawing at the refresh rate gets
+ //! its frame shown up to a period sooner; so does the cursor's position.
+ //!
+-//! How close: each output keeps what its recent frames took to be ready
+-//! (`RenderTiming`): from the start of their drawing (`prepare`) until the
+-//! later of their commit queued and their GPU work done (the fence the kernel
+-//! waits on before the flip; `frame_stats::GpuFrame`), the worst of the last
+-//! `WINDOW` frames. Frames that were a client's buffer as it is (direct
+-//! scanout) are kept apart from those drawn, and the worst of either counts:
+-//! leaving direct scanout, the first frame drawn again would otherwise get the
+-//! margin of a buffer handed over. The margin before the vblank is that, plus
+-//! the worst of the other outputs (one drawn first holds it back), plus
+-//! `SLACK` (the timer waking up late, the kernel's lead before the vblank),
+-//! and never under half a period (`MIN_MARGIN_DIVISOR`).
++//! UFlinux adapts Gamescope's fixed-refresh scheduler (LICENSE.gamescope).
++//! <https://github.com/ValveSoftware/gamescope/blob/3b7dddb3841989c48c5a47f3c9675e46ceb9754c/src/vblankmanager.cpp>
++//! Each output learns the time from the scheduled wake (including dispatch
++//! delay) to the later of KMS submission and the GPU fence. A spike moves
++//! the wake earlier immediately. Smaller changes move it gradually. Update
++//! once per measured frame, even if several redraws ask for the same hold.
++//!
++//! Pila draws outputs serially. Reserve time for the busiest other output
++//! with a redraw due, and keep the compositing estimate across direct scanout
++//! in case the next frame needs composition. Reuse Pila's one-shot timer and
++//! draw immediately if the next deadline is too close to hold safely.
+ //!
+ //! Frames are held only in a steady scene (`draw::hold_late`): not while
+ //! Pila animates, nor for `SETTLING` after a window or layer surface appears
+@@ -35,28 +35,14 @@
+ //! What it leaves is measured: for each held frame, its margin and how long
+ //! before the vblank it aimed at it was ready (`spare`), both in the frame
+ //! statistics (`frame_stats.rs`).
+-//!
+-//! Why the margin is what it is, from TTY runs on an AMD Renoir laptop
+-//! (60 Hz): counted from when a held frame was meant to be drawn and
+-//! without the other outputs' worst, it left 1-3 ms instead of 3-8 and saved
+-//! 0.7-1.8 ms of latency, but an app starting up on the same GPU made a held
+-//! frame late twice in three runs. With the laptop's screen alone on battery
+-//! the other outputs' part is nothing, and the margin (4-5 ms) let held
+-//! frames come late as apps got busy on the GPU: a terminal starting up
+-//! (shaders, glyphs: 9.4 ms on the GPU), one redrawing itself maximized, a
+-//! game closing after flooding the GPU, a shell's panel animating itself. The
+-//! steady scene and the half-period floor are what held up: no frame late in
+-//! either setup.
+-
+-use std::collections::VecDeque;
+-use std::time::Duration;
+ 
+-/// Frames whose readiness sets the margin: two seconds at 60 Hz.
+-const WINDOW: usize = 128;
++use std::time::Duration;
+ 
+-/// On top of the worst frame: the timer waking up late, the commit's way
+-/// through the kernel before the vblank.
+-pub(super) const SLACK: Duration = Duration::from_micros(1500);
++// Gamescope's vblankmanager.hpp defaults. The compositing floor allows
++// for GPU clocks dropping between frames.
++const STARTING_DRAW: Duration = Duration::from_micros(3000);
++const COMPOSITING_MIN: Duration = Duration::from_micros(2400);
++const RED_ZONE: Duration = Duration::from_micros(1650);
+ 
+ /// How long after a window or layer surface appears, or a window changes
+ /// size, no frame is held (`settling`): its app starting up or drawing
+@@ -64,14 +50,6 @@ pub(super) const SLACK: Duration = Duration::from_micros(1500);
+ /// foretells.
+ const SETTLING: Duration = Duration::from_millis(300);
+ 
+-/// The margin is never less than the period divided by this: half a period.
+-/// With one output, the worst of its own recent frames plus `SLACK` (4-5 ms
+-/// on an AMD Renoir laptop) let apps busy on the GPU in a steady scene (a
+-/// shell's panel animating itself, its new blurred popup) make a held frame
+-/// late on battery; two outputs had 7.7-8.3 ms and none. Half a period keeps
+-/// that, and the latency it gained.
+-const MIN_MARGIN_DIVISOR: u32 = 2;
+-
+ /// A hold shorter than this isn't worth a timer: drawn at once.
+ const SHORTEST_HOLD: Duration = Duration::from_micros(500);
+ 
+@@ -113,18 +91,33 @@ struct Pending {
+     /// When its drawing started and when it was queued (monotonic).
+     started: Duration,
+     queued: Duration,
+-    /// The vblank it was held for, if it was.
+-    aim: Option<Duration>,
++    held: Option<Hold>,
++    period: Duration,
++}
++
++/// A spike consuming more than half the red zone replaces the estimate.
++/// Otherwise keep 98% of it and take 2% of this sample. Bound the estimate
++/// itself so a long stall cannot cost many seconds of early draws.
++fn update(estimate: &mut Option<Duration>, sample: Duration, period: Duration) {
++    let previous = estimate.unwrap_or(STARTING_DRAW);
++    let next = if sample.saturating_sub(previous) > RED_ZONE / 2 {
++        sample
++    } else {
++        (previous * 49 + sample) / 50
++    };
++    *estimate = Some(next.min(period.saturating_sub(RED_ZONE)));
++}
++
++/// Use the scheduled wake for feedback but keep the actual start for
++/// matching an asynchronous GPU fence to the right frame.
++fn elapsed(started: Duration, held: Option<Hold>, ready: Duration) -> Duration {
++    ready.saturating_sub(held.map_or(started, |hold| hold.at.min(started)))
+ }
+ 
+-/// An output's recent frames: how long they took to be ready (see the
+-/// module docs).
+ #[derive(Debug, Default)]
+ pub(super) struct RenderTiming {
+-    /// What recent frames took: drawn ones, and a client's buffers as they
+-    /// are (direct scanout).
+-    took: VecDeque<Duration>,
+-    took_direct: VecDeque<Duration>,
++    composited: Option<Duration>,
++    direct: Option<Duration>,
+     pending: Option<Pending>,
+     /// A composited frame had no fence: nothing is known of its GPU work.
+     unmeasurable: bool,
+@@ -142,20 +135,21 @@ impl RenderTiming {
+         queued: Duration,
+         waits: Waits,
+         held: Option<Hold>,
++        period: Duration,
+     ) -> Option<Duration> {
+         self.pending = None;
+-        let aim = held.map(|hold| hold.vblank);
+         match waits {
+             Waits::Nothing => {
+                 self.unmeasurable = false;
+-                push(&mut self.took_direct, queued.saturating_sub(started));
+-                return aim.map(|aim| spare(aim, queued));
++                update(&mut self.direct, elapsed(started, held, queued), period);
++                return held.map(|hold| spare(hold.vblank, queued));
+             }
+             Waits::Fence => {
+                 self.pending = Some(Pending {
+                     started,
+                     queued,
+-                    aim,
++                    held,
++                    period,
+                 })
+             }
+             Waits::Unknown => self.unmeasurable = true,
+@@ -169,18 +163,20 @@ impl RenderTiming {
+         let pending = self.pending.filter(|p| p.started == started)?;
+         self.pending = None;
+         let ready = signal.max(pending.queued);
+-        self.record(ready.saturating_sub(pending.started));
+-        pending.aim.map(|aim| spare(aim, ready))
+-    }
+-
+-    fn record(&mut self, took: Duration) {
++        let took = elapsed(started, pending.held, ready);
+         self.unmeasurable = false;
+-        push(&mut self.took, took);
++        // A slow plane switch must not pin the desktop to an old scanout peak.
++        self.direct = None;
++        update(
++            &mut self.composited,
++            took.max(COMPOSITING_MIN),
++            pending.period,
++        );
++        pending.held.map(|hold| spare(hold.vblank, ready))
+     }
+ 
+-    /// The worst of the recent frames, drawn or direct, if any was measured.
+-    pub fn worst(&self) -> Option<Duration> {
+-        self.took.iter().chain(&self.took_direct).max().copied()
++    pub fn estimate(&self) -> Option<Duration> {
++        self.composited.max(self.direct)
+     }
+ 
+     /// A frame it held showed late at `now`: off for `BACKOFF`.
+@@ -188,25 +184,19 @@ impl RenderTiming {
+         self.backoff_until = Some(now + BACKOFF);
+     }
+ 
+-    /// How long before a vblank to draw for it at `now`, given the worst of
+-    /// the other outputs (`others`), on an output whose refresh lasts
+-    /// `period`: never less than `period / MIN_MARGIN_DIVISOR`. `None`: don't
+-    /// hold.
++    /// Keep the wake after the previous flip, allowing time for its event
++    /// to arrive. If the work and red zone already fill the period, draw now.
+     pub fn margin(&self, now: Duration, others: Duration, period: Duration) -> Option<Duration> {
+         if self.unmeasurable || self.backoff_until.is_some_and(|until| now < until) {
+             return None;
+         }
+-        let floor = period / MIN_MARGIN_DIVISOR;
+-        Some((self.worst()? + others + SLACK).max(floor))
+-    }
+-}
+-
+-/// Add `took` to a window of the last `WINDOW` frames.
+-fn push(window: &mut VecDeque<Duration>, took: Duration) {
+-    if window.len() == WINDOW {
+-        window.pop_front();
++        let lead = self
++            .estimate()?
++            .saturating_add(others)
++            .saturating_add(RED_ZONE);
++        let limit = period - RED_ZONE.min(period / 2);
++        (lead < period).then_some(lead.min(limit))
+     }
+-    window.push_back(took);
+ }
+ 
+ /// Whether a frame held until `hold` still waits at `now`, `steady` whether
+@@ -238,7 +228,7 @@ pub(super) fn render_at(
+     margin: Duration,
+ ) -> Option<Hold> {
+     let last = last?;
+-    if period.is_zero() || now.saturating_sub(last) > FRESH {
++    if period.is_zero() || now.checked_sub(last)? > FRESH {
+         return None;
+     }
+     let vblank = crate::commit_pacing::next_vblank(last, now, period);
+@@ -298,70 +288,116 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_margin_is_the_worst_recent_frame_plus_the_others_and_slack() {
++    fn spikes_advance_the_wake_immediately_and_decay_once_per_frame() {
+         let mut timing = RenderTiming::default();
+-        // Nothing measured yet: not held.
+-        assert_eq!(
+-            timing.margin(Duration::ZERO, Duration::ZERO, Duration::ZERO),
+-            None
+-        );
+-        // A composited frame: ready when its fence signals, if that's after
+-        // its commit.
+-        timing.queued(100 * MS, 101 * MS, Waits::Fence, None);
+-        timing.gpu_done(100 * MS, 103 * MS);
+-        assert_eq!(timing.worst(), Some(3 * MS));
+-        timing.queued(200 * MS, 201 * MS, Waits::Fence, None);
+-        timing.gpu_done(200 * MS, 200 * MS + MS / 2);
+-        assert_eq!(timing.worst(), Some(3 * MS));
+-        // A fence for another frame than the one waiting counts for nothing.
+-        timing.queued(300 * MS, 301 * MS, Waits::Fence, None);
+-        timing.gpu_done(250 * MS, 310 * MS);
+-        assert_eq!(timing.worst(), Some(3 * MS));
+-        // Direct scanout: ready once queued.
+-        timing.queued(400 * MS, 402 * MS, Waits::Nothing, None);
+-        assert_eq!(
+-            timing.margin(500 * MS, 2 * MS, Duration::ZERO),
+-            Some(3 * MS + 2 * MS + SLACK)
+-        );
++        assert_eq!(timing.margin(MS, Duration::ZERO, PERIOD), None);
++        timing.queued(MS, 10 * MS, Waits::Nothing, None, PERIOD);
++        assert_eq!(timing.estimate(), Some(9 * MS));
++        for _ in 0..3 {
++            assert_eq!(timing.margin(10 * MS, MS, PERIOD), Some(10 * MS + RED_ZONE));
++        }
++        timing.queued(20 * MS, 21 * MS, Waits::Nothing, None, PERIOD);
++        assert_eq!(timing.estimate(), Some(Duration::from_micros(8840)));
+     }
+ 
+     #[test]
+-    fn the_margin_is_never_under_half_a_period() {
++    fn small_increases_are_smoothed_up_to_half_the_red_zone() {
++        let mut estimate = None;
++        update(&mut estimate, STARTING_DRAW + RED_ZONE / 2, PERIOD);
++        assert_eq!(estimate, Some(STARTING_DRAW + RED_ZONE / 100));
++        update(&mut estimate, 4 * MS, PERIOD);
++        assert_eq!(estimate, Some(4 * MS));
++    }
++
++    #[test]
++    fn a_held_frame_includes_dispatch_delay_but_matches_the_actual_fence() {
++        let hold = Hold {
++            at: 100 * MS,
++            vblank: 110 * MS,
++        };
++        let mut timing = RenderTiming::default();
++        timing.queued(102 * MS, 103 * MS, Waits::Fence, Some(hold), PERIOD);
++        assert_eq!(timing.gpu_done(hold.at, 108 * MS), None);
++        assert_eq!(timing.estimate(), None);
++        assert_eq!(timing.gpu_done(102 * MS, 105 * MS), Some(5 * MS));
++        assert_eq!(timing.estimate(), Some(5 * MS));
++        // A second signal for that frame cannot train the scheduler twice.
++        assert_eq!(timing.gpu_done(102 * MS, 109 * MS), None);
++        assert_eq!(timing.estimate(), Some(5 * MS));
++        timing.queued(202 * MS, 207 * MS, Waits::Fence, None, PERIOD);
++        timing.gpu_done(202 * MS, 203 * MS);
++        assert_eq!(timing.estimate(), Some(5 * MS));
++        timing.queued(102 * MS, 107 * MS, Waits::Nothing, Some(hold), PERIOD);
++        assert_eq!(timing.estimate(), Some(7 * MS));
++    }
++
++    #[test]
++    fn a_stall_is_bounded_and_an_overloaded_output_is_not_held() {
+         let mut timing = RenderTiming::default();
+-        timing.queued(Duration::ZERO, MS, Waits::Nothing, None);
+-        // 1 ms + slack is under half of 16.7 ms: half a period.
+-        assert_eq!(timing.margin(MS, Duration::ZERO, PERIOD), Some(PERIOD / 2));
+-        // A worse frame sets it past that.
+-        timing.queued(100 * MS, 109 * MS, Waits::Nothing, None);
++        timing.queued(MS, 1000 * MS, Waits::Nothing, None, PERIOD);
++        assert_eq!(timing.estimate(), Some(PERIOD - RED_ZONE));
++        assert_eq!(timing.margin(1000 * MS, Duration::ZERO, PERIOD), None);
++        timing.queued(1001 * MS, 1002 * MS, Waits::Nothing, None, PERIOD);
+         assert_eq!(
+-            timing.margin(200 * MS, Duration::ZERO, PERIOD),
+-            Some(9 * MS + SLACK)
++            timing.margin(1002 * MS, Duration::ZERO, PERIOD),
++            Some(PERIOD - RED_ZONE)
+         );
++        assert_eq!(timing.margin(1002 * MS, MS, PERIOD), None);
+     }
+ 
+     #[test]
+-    fn the_worst_frame_leaves_the_margin_once_out_of_the_window() {
++    fn the_wake_adapts_to_the_output_period() {
++        for hz in [30, 60, 120, 144, 165, 240, 360, 1000] {
++            let period = Duration::from_secs(1) / hz;
++            let mut timing = RenderTiming::default();
++            timing.queued(MS, 4 * MS, Waits::Nothing, None, period);
++            let lead = timing.margin(5 * MS, Duration::ZERO, period);
++            if period <= STARTING_DRAW + RED_ZONE {
++                assert_eq!(lead, None);
++            } else {
++                let lead = lead.expect("room to hold");
++                let hold = render_at(Some(5 * MS), 5 * MS, period, lead).expect("held");
++                assert_eq!(hold.vblank, 5 * MS + period);
++                assert_eq!(
++                    hold.margin(),
++                    (STARTING_DRAW + RED_ZONE).min(period - RED_ZONE)
++                );
++            }
++        }
+         let mut timing = RenderTiming::default();
+-        timing.queued(Duration::ZERO, 9 * MS, Waits::Nothing, None);
+-        for i in 1..WINDOW as u32 {
+-            timing.queued(i * 20 * MS, i * 20 * MS + MS, Waits::Nothing, None);
++        timing.queued(MS, 4 * MS, Waits::Nothing, None, Duration::ZERO);
++        assert_eq!(timing.margin(MS, Duration::ZERO, Duration::ZERO), None);
++        assert_eq!(render_at(Some(MS), MS, Duration::ZERO, MS), None);
++        assert_eq!(render_at(Some(2 * MS), MS, PERIOD, MS), None);
++    }
++
++    #[test]
++    fn cheap_frames_converge_to_the_compositing_floor_after_scanout() {
++        let mut timing = RenderTiming::default();
++        timing.queued(MS, 14 * MS, Waits::Nothing, None, PERIOD);
++        for i in 1..=1000 {
++            let at = i * PERIOD;
++            timing.queued(at, at + MS, Waits::Fence, None, PERIOD);
++            timing.gpu_done(at, at + MS);
+         }
+-        assert_eq!(timing.worst(), Some(9 * MS));
+-        timing.queued(10_000 * MS, 10_001 * MS, Waits::Nothing, None);
+-        assert_eq!(timing.worst(), Some(MS));
++        assert_eq!(timing.estimate(), Some(COMPOSITING_MIN));
++        assert_eq!(
++            timing.margin(1001 * PERIOD, Duration::ZERO, PERIOD),
++            Some(COMPOSITING_MIN + RED_ZONE)
++        );
+     }
+ 
+     #[test]
+     fn a_frame_with_no_fence_to_time_stops_holding_until_one_is_measured() {
+         let mut timing = RenderTiming::default();
+-        timing.queued(Duration::ZERO, MS, Waits::Nothing, None);
+-        timing.queued(20 * MS, 21 * MS, Waits::Unknown, None);
+-        assert_eq!(timing.margin(40 * MS, Duration::ZERO, Duration::ZERO), None);
+-        timing.queued(40 * MS, 41 * MS, Waits::Fence, None);
++        timing.queued(Duration::ZERO, MS, Waits::Nothing, None, PERIOD);
++        timing.queued(20 * MS, 21 * MS, Waits::Unknown, None, PERIOD);
++        assert_eq!(timing.margin(40 * MS, Duration::ZERO, PERIOD), None);
++        timing.queued(40 * MS, 41 * MS, Waits::Fence, None, PERIOD);
+         timing.gpu_done(40 * MS, 42 * MS);
+         assert_eq!(
+-            timing.margin(60 * MS, Duration::ZERO, Duration::ZERO),
+-            Some(2 * MS + SLACK)
++            timing.margin(60 * MS, Duration::ZERO, PERIOD),
++            Some(Duration::from_micros(2988) + RED_ZONE)
+         );
+     }
+ 
+@@ -375,33 +411,36 @@ mod tests {
+         let started = hold.at;
+         let queued = started + MS;
+         let aim = Some(hold);
+-        assert_eq!(timing.queued(started, queued, Waits::Fence, aim), None);
++        assert_eq!(
++            timing.queued(started, queued, Waits::Fence, aim, PERIOD),
++            None
++        );
+         let spare = timing.gpu_done(started, hold.vblank - 2 * MS);
+         assert_eq!(spare, Some(2 * MS));
+         // A client's buffer as it is: ready once queued.
+-        let spare = timing.queued(started, hold.vblank - 4 * MS, Waits::Nothing, aim);
++        let spare = timing.queued(started, hold.vblank - 4 * MS, Waits::Nothing, aim, PERIOD);
+         assert_eq!(spare, Some(4 * MS));
+         // Ready after its vblank: nothing to spare.
+-        timing.queued(started, queued, Waits::Fence, aim);
++        timing.queued(started, queued, Waits::Fence, aim, PERIOD);
+         assert_eq!(
+             timing.gpu_done(started, hold.vblank + MS),
+             Some(Duration::ZERO)
+         );
+         // Not held: nothing to measure against.
+-        timing.queued(started, queued, Waits::Fence, None);
++        timing.queued(started, queued, Waits::Fence, None, PERIOD);
+         assert_eq!(timing.gpu_done(started, hold.vblank), None);
+     }
+ 
+     #[test]
+     fn leaving_direct_scanout_keeps_the_margin_of_drawn_frames() {
+         let mut timing = RenderTiming::default();
+-        timing.queued(Duration::ZERO, MS, Waits::Fence, None);
++        timing.queued(Duration::ZERO, MS, Waits::Fence, None, PERIOD);
+         timing.gpu_done(Duration::ZERO, 3 * MS);
+-        for i in 1..=WINDOW as u32 * 2 {
++        for i in 1..=256 {
+             let at = i * 20 * MS;
+-            timing.queued(at, at + MS / 10, Waits::Nothing, None);
++            timing.queued(at, at + MS / 10, Waits::Nothing, None, PERIOD);
+         }
+-        assert_eq!(timing.worst(), Some(3 * MS));
++        assert_eq!(timing.estimate(), Some(3 * MS));
+     }
+ 
+     /// Seen on a TTY, on battery: a blurred terminal opening, its second
+@@ -432,18 +471,15 @@ mod tests {
+     #[test]
+     fn a_held_frame_shown_late_stops_holding_for_a_while() {
+         let mut timing = RenderTiming::default();
+-        timing.queued(Duration::ZERO, MS, Waits::Nothing, None);
++        timing.queued(Duration::ZERO, MS, Waits::Nothing, None, PERIOD);
+         timing.showed_late(100 * MS);
++        assert_eq!(timing.margin(100 * MS, Duration::ZERO, PERIOD), None);
+         assert_eq!(
+-            timing.margin(100 * MS, Duration::ZERO, Duration::ZERO),
+-            None
+-        );
+-        assert_eq!(
+-            timing.margin(100 * MS + BACKOFF - MS, Duration::ZERO, Duration::ZERO),
++            timing.margin(100 * MS + BACKOFF - MS, Duration::ZERO, PERIOD),
+             None
+         );
+         assert!(timing
+-            .margin(100 * MS + BACKOFF, Duration::ZERO, Duration::ZERO)
++            .margin(100 * MS + BACKOFF, Duration::ZERO, PERIOD)
+             .is_some());
+     }
+ }

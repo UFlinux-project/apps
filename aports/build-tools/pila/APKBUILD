@@ -2,12 +2,12 @@
 # Maintainer: UFLinux contributors <noreply@example.invalid>
 pkgname=pila
 pkgver=0.15.0
-pkgrel=2
+pkgrel=4
 _commit=d5653c5bd6cca39b2b871507f602c2feaabe9c75
 pkgdesc="Pila stacking Wayland compositor with UFlinux session integration"
 url="https://github.com/igalmarino/pila"
 arch="x86_64 aarch64 ppc64le riscv64"
-license="GPL-3.0-or-later"
+license="GPL-3.0-or-later AND BSD-2-Clause"
 depends="mesa-egl mesa-dri-gallium xkeyboard-config xwayland"
 makedepends="cargo cargo-auditable libseat-dev libinput-dev eudev-dev mesa-dev
 	libxkbcommon-dev pipewire-dev clang23-dev pkgconf"
@@ -15,7 +15,8 @@ checkdepends="font-dejavu"
 subpackages="$pkgname-dbg $pkgname-doc"
 source="pila-$pkgver.tar.gz::https://codeload.github.com/igalmarino/pila/tar.gz/$_commit
 	pila-$pkgver-vendor.tar.xz::$url/releases/download/v$pkgver/pila-$pkgver-vendor.tar.xz
-	uflinux-desktop.patch uflinux-session.patch uflinux-tiling.patch uflinux-vulkan.patch tiling.rs headless.sh"
+	uflinux-desktop.patch uflinux-session.patch uflinux-tiling.patch uflinux-vulkan.patch
+	uflinux-adaptive-vblank.patch tiling.rs headless.sh"
 builddir="$srcdir/pila-$_commit"
 export PILA_BUILD_COMMIT=$_commit CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
 
@@ -41,16 +42,17 @@ package() {
 	install -Dm755 "$srcdir/pila" "$pkgdir/usr/bin/pila"
 	install -Dm644 "$srcdir/headless.sh" "$pkgdir/usr/libexec/pila-headless.sh"
 	install -Dm644 resources/portals/pila.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/pila.portal"
-	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/pila/LICENSE"
+	install -Dm644 -t "$pkgdir/usr/share/licenses/pila/" LICENSE LICENSE.gamescope
 	install -Dm644 -t "$pkgdir/usr/share/doc/pila/" docs/MANUAL.md docs/IPC.md config.example.toml
 }
 sha512sums="
 70328eb9be67eb8fcbfc91802cf78e5bb5ecf2ff8b09eecf16826a4975029ced43cccf7b8f54ba162a0ed37c3b13399bf28c67581c20b4fa4342f5755825cba7  pila-0.15.0.tar.gz
 566fa1353ebc6d7da0b46d262fe42100c0464c95b210046f9080ef541bf42c5d9a047223b1c996142a89da1b0f1978532d0954d62e66ec651df78ca445046fe5  pila-0.15.0-vendor.tar.xz
-4dc2dcfcee54faddbc0f5340fe9f1d58c70f12969c41b9bd34e7b9f30f7a7a0823f70d943e447663edcff4dc3e329f97531545e7e23d8ebdc8d7a9451d3a212e  uflinux-desktop.patch
+0a6dcd69138aed11a6af019c88d81eb8f4a17493b5cf30e6d13bb70fb8ebeb0130316b3075890e5d168b3f930215f6831000920a73400fab44b1c2450f93a55e  uflinux-desktop.patch
 4dfda7bf07efdde45187a28ae4622004f4c4cd60fb9d63b5c98f671d2e9162f8987f937f58f49b0b3c009f3a3036345a9f852d42aa0d6cd5b40dac268472b537  uflinux-session.patch
 109bb9955509d50186ceab1ea07959ce8548c75da920bf3fe417ec5ca1d13adcd50473666191c4c7bfb4e2c23e158cf32cf44bfe79618d51faa06770c71e49e7  uflinux-tiling.patch
 7de0fbc1b7e0c41e694c0d65560680d719e5958e311aabb20891f2e03fe5ec13d61a7a4cf8c7d7162cf82ee74afb5b66747af81720c65ae312f66fece15ce904  uflinux-vulkan.patch
+96ca29b18f3dae27a2c906ac4aeec5dbf01d7b139b24caa4696c7366b29df525b61700b630f7204dc8fb825543b89178690cfa4afce47966d6679c40acf0fac3  uflinux-adaptive-vblank.patch
 ed890589da67228e0881423e5b59fc5dfe486e6ae4dc81c4f76cb8207e769d0c6254bba8b8ce3463597675b1350821d8a003f3021747fa33fcc5c66354f89fa7  tiling.rs
 e5ae4ed621d6bc66cbce75ead514a67a5936b66216b1a22f08152a400a84ed05185cef5996ceb70ad85ec1c595ba015829afe8f3acd952c5ce82c41aa356c5c8  headless.sh
 "
