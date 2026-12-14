@@ -94,7 +94,6 @@ esac
 _commit="2595af67ca0c653c214f26a1c81536c6cd8b5211"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	uflinux-pila.patch
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
@@ -270,7 +269,6 @@ data() {
 # the first line when that pin moves.
 sha512sums="
 6e6af52997d6d26541cf1a25ac8501f7307869bb0e4508c53b1fbcda166d912e67145dad75c87386d79eab09ee61ea3a2f3d231accfbcf290818b4e97313bef0  uflinux-software-2595af67ca0c653c214f26a1c81536c6cd8b5211.tar.gz
-24d19d6a0cba591c39116603d607c8f55716a187433085d98a1dea34c6731b0508f43b20eaf65979abc762886e35143aa75474c2134f29a973a7b139f5950876  uflinux-pila.patch
 1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
 4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
 5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py

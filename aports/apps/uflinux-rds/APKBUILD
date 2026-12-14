@@ -36,8 +36,7 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
 _commit="61593c77e1d645e0202be518b8e551d482ea9292"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	uflinux-pila.patch"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
 # so the vaapi feature costs nothing at build time and the runtime packages live in the
@@ -216,5 +215,4 @@ vaapi() {
 
 sha512sums="
 775f883a2c5a54194c35ace8b354e7036a637378cf7d1955055041ace220d8d99d3d2e427304a5f0a7d15e3a0e4b750a4170e0f7179a40aa78b8e13b2d865ee6  uflinux-rds-61593c77e1d645e0202be518b8e551d482ea9292.tar.gz
-942cdaa662d99eb7145c919e0674b8b007734cda8cd97a5ccc8a75de993c22a9674e794ac1fd56a0a6a1bab615efc19bb1c45044c63e2548c0dd60a21701ae11  uflinux-pila.patch
 "
