@@ -652,6 +652,10 @@ class Build:
             # repositories, and every hand-written recipe that uses it - Files,
             # Mission Center, the software centre, Remote Desktop - installs it.
             pgo = not emulated and self.arch in {"x86_64", "aarch64"}
+            if pgo and "uflinux-files" in self.args.selected():
+                # The chroot has no login session to create the builder's runtime directory.
+                self.chroot("install", "-d", "-m", "0700", "-o", "builder", "-g", "builder",
+                            "/run/user/1000")
             pgo_env = {
                 "UFLINUX_FILES_PGO": "1" if pgo else "0",
                 "MISSION_CENTER_PGO": "1" if pgo else "0",
