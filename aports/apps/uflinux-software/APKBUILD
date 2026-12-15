@@ -91,7 +91,7 @@ esac
 # and the archive's hash in the sha512sums at the foot of this file, when the
 # store's default branch moves. The other hashes cover files shipped by this
 # repository.
-_commit="2eb5e58eb0c4c6bd9fd79c53478d954b393f3cd5"
+_commit="e5eeb4c5a201df326ef8cb3aec37b9169e3d34a4"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
@@ -272,7 +272,7 @@ data() {
 # an older pin, and scripts/update-software.py rewrites the first line and only
 # the first line when that pin moves.
 sha512sums="
-28499fb83eba4975abdf137e12d8f80f1558330bdca9fd641a211459b895c08d5df9856f0494dd93a86228f471c05a668eff211c05f8f85b2e5376f38f6c99a6  uflinux-software-2eb5e58eb0c4c6bd9fd79c53478d954b393f3cd5.tar.gz
+f0c4219c26fb8cfa7451ceac798202dbb482014c2d363d8250e046f4841842653fd8a539505b4d119a44e504290e3e4afea48edb39da524036c2ec171fa52588  uflinux-software-e5eeb4c5a201df326ef8cb3aec37b9169e3d34a4.tar.gz
 1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
 4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
 5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py
