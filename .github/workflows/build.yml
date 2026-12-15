@@ -1,14 +1,5 @@
 name: Build and publish apps
 
-# Every package is built in its own shard: an Alpine chroot unpacked from a
-# locked minirootfs, created, used and thrown away by scripts/build.py. What is
-# published is the APK repository itself, served by GitHub Pages out of
-# out/pages, so no commit step or extra branch is involved.
-#
-# A run that publishes rebuilds what it was asked to rebuild and takes the rest
-# from the repository already deployed, so one failed shard no longer holds up
-# the packages that did build. See the publish job.
-
 on:
   pull_request:
   push:
@@ -199,7 +190,7 @@ jobs:
       # shard generates its own throwaway key and the index job fails with
       # "BAD signature" on every APK. A pull request from a fork cannot read them,
       # and gets throwaway keys; that run does not publish either.
-      APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+      APK_SIGNING_PRIVATE_KEY: ${{ needs.checks.outputs.full == 'true' && secrets.APK_SIGNING_PRIVATE_KEY || '' }}
       APK_SIGNING_PUBLIC_KEY: ${{ secrets.APK_SIGNING_PUBLIC_KEY }}
       # No CARGO_BUILD_JOBS here: build.py compares the target architecture
       # against the runner's own `uname -m`, which is the same fact
@@ -328,76 +319,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  gate:
-    # The last run to finish wins a Pages deployment, which is not always the
-    # newest release: a release whose slowest shard is a ppc64le or riscv64
-    # package can take the best part of a day, and by the time it reaches
-    # publish an evening release may have published. The gate is a separate job
-    # so that the question is asked at publish time rather than when `checks`
-    # ran hours earlier, and it runs on nothing but a two-second HTTP HEAD of
-    # the deployed index. See scripts/publish-gate.py.
-    name: check that this release is still the newest
+  collect:
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.full == 'true' }}
     needs: [checks, compile]
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pages: write
-    outputs:
-      current: ${{ steps.gate.outputs.current }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-        id: pages
-      - id: gate
-        env:
-          BASE_URL: ${{ steps.pages.outputs.base_url }}
-          EPOCH: ${{ needs.checks.outputs.epoch }}
-          RELEASE: ${{ needs.checks.outputs.release }}
-        run: python3 scripts/publish-gate.py --base-url "$BASE_URL"
-          --epoch "$EPOCH" --release "$RELEASE"
-
-  publish:
-    # Gate on ci-matrix.py's own decision rather than a copy of it: publishing
-    # replaces the whole repository, so it may only happen from a run that built
-    # every architecture - a push to the watched branch builds x86_64 alone and
-    # would otherwise deploy a site missing the other architectures. A pull request
-    # cannot sign the result anyway, and deploying with an ephemeral key would
-    # lock every client out. Forks still get every package built on x86_64.
-    #
-    # `!cancelled()` is what makes a release survive a failed shard: without it
-    # one red shard skips this job and every package that did build goes
-    # unpublished. The job then rebuilds the repository from the artifacts that
-    # arrived plus whatever build.py carries over from the deployed site, so a
-    # package whose shard failed keeps the version already published. A run
-    # where a package is neither built nor published fails in build.py instead
-    # of quietly shrinking the repository.
-    #
-    # `gate` is the third condition: a run that built an older commit than the one
-    # already deployed publishes an older repository, and being skipped is the
-    # right outcome for it - the newer release is on the site, which is the point.
-    if: ${{ !cancelled() && needs.checks.result == 'success' &&
-      needs.checks.outputs.full == 'true' &&
-      needs.gate.outputs.current == 'true' }}
-    needs: [checks, compile, gate]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-      # Only to delete this run's own leftover Pages artifact; see
-      # scripts/clear-pages-artifact.py.
-      actions: write
-    concurrency:
-      group: release-publication
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -429,66 +354,23 @@ jobs:
             sudo apt-get install --no-install-recommends -y zstd
           }
           python3 scripts/webbrowser-release.py fetch
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-        id: pages
-      - name: Index and sign the repository
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.checks.outputs.epoch }}
-          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
-          APK_SIGNING_PUBLIC_KEY: ${{ secrets.APK_SIGNING_PUBLIC_KEY }}
-          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
-          SCOPED: ${{ needs.checks.outputs.scoped }}
-          EXPECT: ${{ needs.checks.outputs.expect }}
-        run: |
-          expect=()
-          # A scoped run promises a complete repository, so it has to say which
-          # names it is on the hook for: a package that was neither rebuilt nor
-          # already published means the release would drop it, and build.py
-          # fails rather than publishing a smaller repository. A full run does
-          # not need the promise - it rebuilt everything, so anything missing
-          # from the spool is a shard that failed, and carry-over alone is what
-          # keeps that package published.
-          if [ "$SCOPED" = true ]; then
-            expect=(--expect-packages "$EXPECT")
-          fi
-          sudo --preserve-env=SOURCE_DATE_EPOCH,APK_SIGNING_PRIVATE_KEY,APK_SIGNING_PUBLIC_KEY,PAGES_BASE_URL \
-            python3 scripts/build.py --stage index "${expect[@]}"
-      - name: Summary
-        env:
-          RELEASE: ${{ needs.checks.outputs.release }}
-          SCOPED: ${{ needs.checks.outputs.scoped }}
-          BASE_URL: ${{ steps.pages.outputs.base_url }}
-          REPOSITORY: ${{ needs.checks.outputs.repository }}
-          COMPILE_RESULT: ${{ needs.compile.result }}
-        run: |
-          {
-            echo "### $(find out/pages -name '*.apk' | wc -l) packages, $(find out/pages -name APKINDEX.tar.gz | wc -l) architectures"
-            echo
-            echo "Published \`$BASE_URL/$REPOSITORY\` (release=$RELEASE)."
-            if [ "$SCOPED" = true ]; then
-              echo
-              echo "Rebuilt only the packages this release bumped; every other" \
-                "package was carried over from the previous deployment."
-            fi
-            if [ "$COMPILE_RESULT" != success ]; then
-              echo
-              echo "> [!WARNING]"
-              echo "> At least one build shard failed (compile=$COMPILE_RESULT)."
-              echo "> Those packages keep the version already published, or are" \
-                "missing from this release if they never were."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Clear a Pages artifact from an earlier attempt
-        # A re-run of a run that had already reached this job leaves a second
-        # artifact named github-pages behind, and the deploy step refuses to pick
-        # between two. Retrying a transient Pages failure is the cheap way to
-        # recover a release whose sixteen shards already built, so make it work.
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/clear-pages-artifact.py
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: out/pages
-      - name: Deploy
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          name: repository-input
+          path: out/packages
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 2
+
+  publish:
+    needs: [checks, collect]
+    if: ${{ !cancelled() && needs.collect.result == 'success' }}
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@929473f9398b7e2a6766c43ad84646a0d8c2a569
+    with:
+      publisher_sha: "929473f9398b7e2a6766c43ad84646a0d8c2a569"
+      epoch: ${{ needs.checks.outputs.epoch }}
+      revision: ${{ github.sha }}
+    secrets:
+      APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+      REPO_SFTP_PRIVATE_KEY: ${{ secrets.REPO_SFTP_PRIVATE_KEY }}

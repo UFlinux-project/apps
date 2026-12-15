@@ -15,14 +15,11 @@ Layout produced under --outdir:
   packages/<arch>/*.apk   freshly built packages, one directory per architecture
   repository/<arch>/      signed repository (APKs plus APKINDEX.tar.gz)
   repository/<key id>     the public signing key to drop in /etc/apk/keys
-  pages/                  the same repository under repository_path/, plus a
-                          landing page: this is what GitHub Pages serves
 """
 
 import argparse
 import contextlib
 import hashlib
-import io
 import json
 import os
 import platform
@@ -46,13 +43,6 @@ BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # keeps it current, so the list is short enough to write out.
 PACKAGES = sorted(["hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
                    "uflinux-rds-moonlight", "uflinux-software"])
-# Every origin a published APK may carry. Most are recipes this repository builds,
-# but the web browser arrives prebuilt from its own repository (see
-# scripts/webbrowser-release.py) and its .PKGINFO names that repository as its
-# origin, so the carry-over has to recognise it or a scoped release would drop the
-# browser from an otherwise complete repository.
-ORIGINS = set(PACKAGES) | {BROWSER["origin"]}
-
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
 
@@ -301,28 +291,6 @@ def apk_metadata(path):
     return fields["pkgname"], fields["pkgver"], fields["origin"]
 
 
-def index_records(blob):
-    """Parse the APKINDEX member of an APKINDEX.tar.gz into one dict per package.
-
-    Keys are apk's single-letter field names; the ones relied on here are P
-    (name), V (version-release), A (architecture), o (origin) and C (checksum).
-    """
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as archive:
-        member = archive.extractfile("APKINDEX")
-        if member is None:
-            return
-        record = {}
-        for line in member.read().decode("utf-8", "replace").splitlines():
-            key, sep, value = line.partition(":")
-            if sep and len(key) == 1:
-                record[key] = value
-            elif not line and record:
-                yield record
-                record = {}
-        if record:
-            yield record
-
-
 class Build:
     def __init__(self, args):
         self.args = args
@@ -332,14 +300,7 @@ class Build:
         self.out = Path(args.outdir).resolve()
         self.packages = self.out / "packages" / self.arch
         self.repository = self.out / "repository"
-        # What GitHub Pages serves: the signed repository under
-        # repository_path/, the signing key next to it, and a landing page.
-        self.pages = self.out / "pages"
         self.key = CONFIG["signing_key_id"]
-        # The published repository to complete a partial release from. Empty
-        # means "nothing to carry over", which is what a local run wants.
-        self.baseline = getattr(args, "baseline_url", "").strip().rstrip("/")
-        self.expect = [p for p in getattr(args, "expect_packages", "").split(",") if p]
         self.epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
         self.mounts = []
         self.env = {
@@ -725,44 +686,6 @@ class Build:
                 raise RuntimeError("abuild produced no packages for " + self.arch)
             print(f"built {found} packages into {self.packages}")
 
-    def landing_page(self, architectures, others=()):
-        origin = CONFIG["origin"]
-        # What a client has to trust: this repository signs its own APKs and the
-        # index, but a republished package keeps the signature it arrived with, so
-        # installing the web browser needs the browser project's key as well.
-        keys = [self.key, *others]
-        # The Pages workflow passes the URL this site is served from; the
-        # fallback keeps the page useful for a local "build.py --stage index".
-        base = os.environ.get("PAGES_BASE_URL", "").strip().rstrip("/")
-        repo = base + "/" + CONFIG["repository_path"] if base else \
-            "https://OWNER.github.io/apps/" + CONFIG["repository_path"]
-        lines = [
-            "<!doctype html>",
-            '<meta charset="utf-8">',
-            "<title>" + origin + "</title>",
-            "<h1>" + origin + "</h1>",
-            "<p>Applications for <a href=\"https://github.com/"
-            "UFlinux-project/uflinux\">UFLinux</a>, built against Alpine "
-            + CONFIG["alpine"]["version"] + ".</p>",
-            # apk-tools reads top-level *.list files from /etc/apk/repositories.d
-            # but no package ships that directory, so it has to be created first.
-            # The URL is piped through tee rather than echoed inside the elevated
-            # shell, because doas resets the environment and would lose $REPO.
-            "<p>On a UFLinux system:</p>",
-            "<pre>REPO=\"" + repo + "\"" + ("" if base else "   # this page, minus index.html"),
-            *["doas wget -qO /etc/apk/keys/" + key + " \"$REPO/" + key + "\""
-              for key in keys],
-            "doas mkdir -p /etc/apk/repositories.d",
-            "printf '%s\\n' \"$REPO\" | doas tee /etc/apk/repositories.d/"
-            + origin + ".list &gt;/dev/null",
-            "doas apk update</pre>",
-            ("<p>APKs signed by another project, such as the web browser, are "
-             "indexed exactly as they were published; every key listed above is "
-             "needed to install them.</p>" if others else ""),
-            "<p>Indexed for: " + ", ".join(architectures) + ".</p>",
-        ]
-        (self.pages / "index.html").write_text("\n".join(lines) + "\n")
-
     def prune_duplicates(self, directory):
         """Drop every but the newest APK of each package name; return what is left.
 
@@ -783,86 +706,6 @@ class Build:
                 print("removing superseded " + apk.name)
                 apk.unlink()
         return sorted(directory.glob("*.apk"))
-
-    def carry_over(self, directory):
-        """Add the packages this run did not build from the published repository.
-
-        A release that builds a subset, or one where a shard failed, would
-        otherwise publish a repository missing whatever it did not rebuild. The
-        live Pages deployment is the baseline: its APKINDEX says what is
-        published, and the APKs it names are fetched back into the spool so that
-        `apk index` describes them again. Only entries whose origin is a recipe
-        this repository builds, or the prebuilt package it republishes, are
-        adopted, so a third-party APK sharing the directory can never be picked
-        up, and everything this run did build is replaced by the fresh APK rather
-        than kept beside it.
-
-        apk verifies each APK's own signature before indexing it, so this only
-        works while the published repository was signed with the current key.
-        After a key rotation, run a full release before relying on this.
-
-        Returns the set of origins now present in the directory.
-        """
-        arch = directory.name
-        origins = set()
-        apks = sorted(directory.glob("*.apk"))
-        for apk in apks:
-            origins.add(apk_metadata(apk)[2])
-        if not self.baseline:
-            return origins
-        url = "/".join((self.baseline, CONFIG["repository_path"], arch,
-                        "APKINDEX.tar.gz"))
-        try:
-            with urllib.request.urlopen(url, timeout=120) as response:
-                published = response.read()
-        except urllib.error.HTTPError as failure:
-            # A 404 is the first release for this architecture, or the first one
-            # after it was dropped from the matrix: nothing to keep.
-            if failure.code != 404:
-                raise RuntimeError(f"cannot read {url}: HTTP {failure.code}")
-            print(f"note: nothing published for {arch} yet, nothing carried over")
-            return origins
-        except urllib.error.URLError as failure:
-            raise RuntimeError(f"cannot read {url}: {failure.reason}")
-        # One entry per package name, newest first: a published repository holds
-        # one APK per name, but the index is not guaranteed to say so.
-        wanted = {}
-        for record in index_records(published):
-            name, version, origin = (record.get("P", ""), record.get("V", ""),
-                                     record.get("o", ""))
-            if record.get("A") != arch or origin not in ORIGINS:
-                continue
-            if origin in origins or not re.fullmatch(r"[\w.+~-]+", name):
-                continue
-            if not re.fullmatch(r"[\w.+~-]+", version):
-                continue
-            if name not in wanted or version_compare(version, wanted[name][0]) > 0:
-                wanted[name] = (version, origin)
-        carried = set()
-        for name, (version, origin) in sorted(wanted.items()):
-            filename = f"{name}-{version}.apk"
-            source = "/".join((self.baseline, CONFIG["repository_path"], arch, filename))
-            destination = directory / filename
-            try:
-                with urllib.request.urlopen(source, timeout=300) as response:
-                    destination.write_bytes(response.read())
-            except urllib.error.HTTPError as failure:
-                # The index promised the package but the file is gone. Skipping
-                # it keeps the rest of the release intact; --expect-packages
-                # turns it into a failure when the package was supposed to be
-                # rebuilt anyway.
-                print(f"::warning::{filename} is indexed but not published "
-                      f"(HTTP {failure.code}); dropped from this release")
-                continue
-            except urllib.error.URLError as failure:
-                raise RuntimeError(f"cannot download {source}: {failure.reason}")
-            origins.add(origin)
-            carried.add(origin)
-            print("carried " + filename)
-        if carried:
-            print(f"carried {len(carried)} packages ({len(wanted)} files) "
-                  f"previously published for {arch}")
-        return origins
 
     def third_party_keys(self):
         """Trust the keys of APKs this repository indexes but did not sign.
@@ -889,16 +732,7 @@ class Build:
             trusted = self.third_party_keys()
             shutil.rmtree(self.repository, ignore_errors=True)
             self.repository.mkdir(parents=True, exist_ok=True)
-            shutil.rmtree(self.pages, ignore_errors=True)
-            (self.pages / CONFIG["repository_path"]).mkdir(parents=True)
             packages = self.out / "packages"
-            # Index every architecture this repository is published for, not just
-            # the ones whose shard handed over an artifact: a cancelled shard
-            # leaves no directory behind, and indexing only what arrived would
-            # delete an architecture clients still point apk at. carry_over()
-            # fills the gap with what is already published for that architecture,
-            # which is the same thing a failed package inside an arrived
-            # architecture already gets.
             architectures = []
             for name in sorted(ARCHES):
                 directory = packages / name
@@ -906,29 +740,11 @@ class Build:
                 architectures.append(directory)
             if not any(any(d.iterdir()) for d in architectures):
                 raise RuntimeError("No built packages to index under " + str(packages))
-            if self.expect and not self.baseline:
-                # A scoped run promises every package it did not rebuild is
-                # already published, so it cannot check that promise without a
-                # baseline. Better to say so loudly than to publish a partial
-                # repository and call it a release.
-                raise RuntimeError("--expect-packages needs a baseline: set "
-                                   "PAGES_BASE_URL or pass --baseline-url")
-            # Only the architectures that really produced an index are advertised
-            # on the landing page: an empty directory is skipped below, and
-            # promising one the site does not contain would be wrong.
             indexed = []
             for directory in architectures:
-                origins = self.carry_over(directory)
                 apks = self.prune_duplicates(directory)
                 if not apks:
                     continue
-                if self.expect:
-                    missing = sorted(set(self.expect) - origins)
-                    if missing:
-                        raise RuntimeError(
-                            f"{directory.name}: {' '.join(missing)} were neither "
-                            "built by this run nor published before, so this "
-                            "release would silently drop them")
                 target = self.root / "repo" / directory.name
                 if target.exists():
                     shutil.rmtree(target)
@@ -958,19 +774,13 @@ class Build:
                 if final.exists():
                     shutil.rmtree(final)
                 shutil.copytree(target, final)
-                shutil.copytree(target, self.pages / CONFIG["repository_path"] /
-                                directory.name)
                 indexed.append(directory.name)
                 print(f"indexed {len(apks)} packages for {directory.name}")
             if not indexed:
                 raise RuntimeError("No built packages to index under " + str(self.out / "packages"))
             shutil.copy2(self.root / "etc/apk/keys" / self.key, self.repository / self.key)
-            shutil.copy2(self.repository / self.key,
-                         self.pages / CONFIG["repository_path"] / self.key)
             for path in trusted:
                 shutil.copy2(path, self.repository / path.name)
-                shutil.copy2(path, self.pages / CONFIG["repository_path"] / path.name)
-            self.landing_page(indexed, [path.name for path in trusted])
 
 
 def main(argv=None):
@@ -979,12 +789,6 @@ def main(argv=None):
     parser.add_argument("--package", action="append", choices=PACKAGES,
                         help="Build only this package (repeatable); default: every recipe")
     parser.add_argument("--stage", choices=["packages", "index", "all"], default="all")
-    parser.add_argument("--baseline-url", default=os.environ.get("PAGES_BASE_URL", ""),
-                        help="URL of the deployed site to carry unpublished "
-                             "packages from; empty disables the carry-over")
-    parser.add_argument("--expect-packages", default="",
-                        help="comma-separated package names that must be present "
-                             "for every indexed architecture")
     parser.add_argument("--workdir", default=str(PROJECT / ".state" / "{arch}"))
     parser.add_argument("--cache", default=str(PROJECT / ".cache/build"))
     parser.add_argument("--outdir", default=str(PROJECT / "out"))
@@ -993,9 +797,6 @@ def main(argv=None):
     # preflight() measures free space on the workdir's filesystem, so it has to
     # exist before anything else looks at it.
     os.makedirs(args.workdir, exist_ok=True)
-    unknown = sorted(set(args.expect_packages.split(",")) - set(PACKAGES) - {""})
-    if unknown:
-        parser.error("--expect-packages names no recipe: " + " ".join(unknown))
     selected = args.package or PACKAGES
     args.selected = lambda: selected
     build = Build(args)
