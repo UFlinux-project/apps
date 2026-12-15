@@ -19,11 +19,10 @@ scripts/webbrowser-release.py    update / check / fetch, the three commands
 
 ## The record
 
-`config/webbrowser.json` is a lock file in the same spirit as
-`config/apps.lock.json`: it names a release tag, its download URL, and per
+`config/webbrowser.json` is a lock file. It names a release tag, its download URL, and per
 architecture and package the asset name, the SHA-512 of the compressed asset and
 of the APK inside it, and its size. `scripts/webbrowser-release.py update
---release v153.8.0` writes it, after verifying every asset's detached `.sig`
+--release v153.9.0` writes it, after verifying every asset's detached `.sig`
 against `keys/uflinux-webbrowser.ec384.pub` and reading the package identity out
 of each APK's `.PKGINFO`. Nothing is recorded that was not verified, so the file
 is a claim about a release rather than a hand-typed guess: a wrong hash in it is
@@ -37,7 +36,7 @@ a repository that quietly got smaller.
 The pinned release does not have to be newer than the one before it. The browser
 tracks Firefox ESR, which is a stable branch with its own number series: moving
 from a rapid-release build to an ESR build is a *downgrade* in version terms, and
-`apk` will not take an installed 161.0 down to 153.8.0 on its own. `apk add -u`
+`apk` will not take an installed 161.0 down to 153.9.0 on its own. `apk add -u`
 leaves the newer package in place; the upgrade needs `--allow-downgrades`. That is
 the cost of shipping the supported branch rather than whatever was cut last week,
 and it is a one-time cost per transition, paid by the person doing the upgrade.
@@ -94,10 +93,9 @@ until it fetches the new one.
 
 ## Architectures
 
-The browser ships `x86_64` and `aarch64`; this repository also targets
-`ppc64le` and `riscv64`. `fetch` skips an architecture whose spool directory does
-not exist, so an architecture with no browser build simply does not get the
-package. If a build shard failed, the same mechanism keeps the browser version
+The pinned Firefox ESR release provides `x86_64`, `aarch64`, `ppc64le` and
+`riscv64` APKs. `fetch` skips an architecture whose spool directory does not
+exist. If a build shard failed, the carry-over keeps the browser version
 that is already published for that architecture, since the carry-over recognises
 the browser's origin as one this repository publishes.
 

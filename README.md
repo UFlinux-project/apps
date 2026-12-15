@@ -46,20 +46,20 @@ Re-signing it here would break the signature it arrives with - see
 | --- | --- | --- |
 | `uflinux-files` | [UFLinux Files](https://github.com/UFlinux-project/uflinux-files) | Rust, GTK4 file manager; pinned to the head of upstream's default branch, since upstream has no releases |
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
+| `hylki` | [Hylki](https://github.com/hyprlab/hylki) | Rust, GTK4 email client built from upstream's stable releases |
 | `uflinux-hardinfo2` | [uflinux-hardinfo2-gtk4](https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4) | UFlinux System Information, a C fork of HardInfo2 for GTK 4.24 and libadwaita 1.10. Pinned to the head of upstream's default branch, since upstream has no releases. Built with clang and full LTO at `-Os` |
 | `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
 | `uflinux-rds`, `-server`, `-web`, `-system`, `-vaapi` | [uflinux-rds](https://github.com/UFlinux-project/uflinux-rds) | Rust, IronRDP-based Remote Desktop Services: the broker, the per-user session process, the web gateway and the polkit helper, split into one subpackage per privilege boundary; the browser client is a `wasm32-unknown-unknown` build embedded in the gateway. Pinned to the head of upstream's default branch, since upstream has no releases. The distribution's images install it and leave the service stopped |
 | `uflinux-rds-moonlight` | [Wolf](https://github.com/games-on-whales/wolf) | Native GameStream server and GStreamer plugins for Moonlight desktop sessions |
-| `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox](https://www.mozilla.org/firefox/) | Not built here: republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. `x86_64` and `aarch64` only |
+| `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox ESR](https://www.mozilla.org/firefox/enterprise/) | Republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. Covers all four architectures. |
 
 The Craft apps were built and indexed here up to and including `v2026.12.05`.
 Their generated recipes, their lockfile and the scripts that maintained both are
 in the history, which is where to look if they come back.
 
 The full build targets `x86_64`, `aarch64`, `ppc64le` and `riscv64`.
-The republished web browser covers the two architectures its own project builds
-for, `x86_64` and `aarch64`; an architecture with no browser build simply does not
-offer the package.
+The pinned browser release in `config/webbrowser.json` provides packages for
+`x86_64`, `aarch64`, `ppc64le` and `riscv64`.
 Shared libraries come from Alpine wherever a
 compatible package exists (`ffmpeg`, `openh264`, `pipewire`,
 `mesa`, `fontconfig`, `icu`, ...), so an installed app pulls dependencies that
@@ -85,14 +85,15 @@ scripts/update-hardinfo2.py      re-pins uflinux-hardinfo2 to upstream's default
 scripts/update-rds.py            re-pins uflinux-rds to upstream's default branch
 scripts/update-software.py       re-pins uflinux-software to upstream's default branch
 scripts/update-mission-center.py re-pins mission-center to its newest upstream release
+scripts/update-hylki.py          re-pins hylki to its newest stable upstream release
 scripts/collect-packages.py      turns workflow artifacts back into out/packages/<arch>/
 .github/workflows/build.yml      build every package, then publish the repository
-.github/workflows/update.yml     daily: bump the five pinned recipes, release if upstream moved
+.github/workflows/update.yml     daily: bump pinned recipes, release if upstream moved
 ```
 
 Every recipe here is hand-written, with its pin in the recipe itself and a pinner
 script that keeps it current: `aports/apps/uflinux-files/APKBUILD`,
-`aports/apps/uflinux-hardinfo2/APKBUILD`,
+`aports/apps/uflinux-hardinfo2/APKBUILD`, `aports/apps/hylki/APKBUILD`,
 `aports/apps/mission-center/APKBUILD`,
 `aports/apps/uflinux-rds/APKBUILD` and
 `aports/apps/uflinux-software/APKBUILD`. There is no generated recipe and no
@@ -173,6 +174,7 @@ Before pushing, the checks CI runs are all local: `python3 scripts/update-files.
 `python3 scripts/update-rds.py --check`,
 `python3 scripts/update-software.py --check`,
 `python3 scripts/update-mission-center.py --check`,
+`python3 scripts/update-hylki.py --check`,
 `python3 scripts/check-distfiles.py` (the files a recipe ships rather than
 downloads still match their sums),
 `python3 scripts/webbrowser-release.py check` (the pinned browser release is still
@@ -194,8 +196,9 @@ include its matching server APK, which provides `uflinux-rds-moonlight-session`.
 Every day, `.github/workflows/update.yml` runs `scripts/update-files.py` for
 the file manager, `scripts/update-hardinfo2.py` for the system monitor fork,
 `scripts/update-rds.py` for the remote desktop broker,
-`scripts/update-software.py` for the software centre and
-`scripts/update-mission-center.py` for Mission Center. The file manager's upstream
+`scripts/update-software.py` for the software centre,
+`scripts/update-mission-center.py` for Mission Center and
+`scripts/update-hylki.py` for Hylki. The file manager's upstream
 has no releases to resolve, so that script pins the recipe to the head of the
 default branch in the [UFLinux Files source repository](https://github.com/UFlinux-project/uflinux-files).
 The hardinfo2 fork, [Remote Desktop Services](https://github.com/UFlinux-project/uflinux-rds) and
@@ -207,8 +210,9 @@ newest stable tag, re-hashes the archive, and follows
 the two gitlinks the release archive omits - the gatherer and the app-detection
 crate - pinning each at the commit the tag names. It also refuses a bump whose
 vendored nvtop snapshot differs from the one hashed into this repository, since
-that distfile has to be replaced by hand. If nothing moved, that is the end of
-it. If anything did, the workflow commits the re-pinned recipes to `main`, tags
+that distfile has to be replaced by hand. Hylki's script checks GitHub's latest
+stable release and verifies the version in the source archive's `Cargo.toml`.
+When a pin changes, the workflow commits the re-pinned recipes to `main`, tags
 the commit, and starts a release of it - so an upstream release becomes a package
 here without anyone noticing it first.
 

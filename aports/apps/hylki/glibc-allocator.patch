@@ -1,0 +1,126 @@
+Limit glibc allocator tuning and diagnostics to GNU targets.
+
+The musl allocator has no mallopt, mallinfo2, or malloc_trim.
+
+--- a/src/desktop/memory_report.rs
++++ b/src/desktop/memory_report.rs
+@@ -178,6 +178,7 @@
+ }
+ 
+ /// glibc's `struct mallinfo2`: every field a `size_t`, in this order.
++#[cfg(target_env = "gnu")]
+ #[repr(C)]
+ #[derive(Debug, Clone, Copy, Default)]
+ struct MallInfo2 {
+@@ -193,6 +194,7 @@
+     keepcost: usize,
+ }
+ 
++#[cfg(target_env = "gnu")]
+ extern "C" {
+     fn mallinfo2() -> MallInfo2;
+ }
+@@ -202,6 +204,7 @@
+ /// and bytes in large blocks it mapped directly. Rust's allocations are
+ /// glibc's too, so this is the whole heap. The difference between "live" and
+ /// the resident heap is what a `malloc_trim` could return.
++#[cfg(target_env = "gnu")]
+ fn allocator() -> Allocator {
+     // SAFETY: mallinfo2 takes nothing and returns a plain struct by value; it
+     // exists in every glibc since 2.33, which every build target has.
+@@ -213,6 +216,7 @@
+     }
+ }
+ 
++#[cfg(target_env = "gnu")]
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ struct Allocator {
+     live: usize,
+@@ -250,13 +254,16 @@
+     names
+ }
+ 
++#[cfg(target_env = "gnu")]
+ extern "C" {
+     fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+     fn malloc_trim(pad: usize) -> std::ffi::c_int;
+ }
+ 
+ /// glibc's `mallopt` parameters (malloc.h).
++#[cfg(target_env = "gnu")]
+ const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
++#[cfg(target_env = "gnu")]
+ const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+ 
+ /// Above this, an allocation is its own mapping and goes back to the system
+@@ -265,20 +272,24 @@
+ /// attachment or decoded image has come and gone, every later one that size
+ /// is carved out of the heap instead, and the heap never shrinks around what
+ /// it once held. Pinning the threshold keeps mail-sized buffers off the heap.
++#[cfg(target_env = "gnu")]
+ const MMAP_THRESHOLD_BYTES: std::ffi::c_int = 1024 * 1024;
+ /// How much free space may sit at the top of the heap before it is returned.
++#[cfg(target_env = "gnu")]
+ const TRIM_THRESHOLD_BYTES: std::ffi::c_int = 4 * 1024 * 1024;
+ /// Freed-but-held bytes below which a trim is not worth the call.
++#[cfg(target_env = "gnu")]
+ const TRIM_WORTHWHILE: usize = 64 * 1024 * 1024;
+ 
+-/// Settle the allocator before anything is allocated in earnest: see
+-/// [`MMAP_THRESHOLD_BYTES`]. A user's exported log showed the process at
++/// Tune glibc before the application starts allocating memory.
++/// A user's exported log showed the process at
+ /// 2.17 GB with 270 MB live and 1.73 GB freed but held, twelve minutes in,
+ /// after the gallery had decoded 62 thumbnails: the heap had grown around
+ /// the attachment bytes and never let go.
+ pub(crate) fn tune_allocator() {
+     // SAFETY: mallopt takes two ints and touches only malloc's own tunables;
+     // it is meant to be called before the first allocation, which main does.
++    #[cfg(target_env = "gnu")]
+     unsafe {
+         mallopt(M_MMAP_THRESHOLD, MMAP_THRESHOLD_BYTES);
+         mallopt(M_TRIM_THRESHOLD, TRIM_THRESHOLD_BYTES);
+@@ -289,6 +300,7 @@
+ /// to matter, across every arena. Returns what was held before the trim, or
+ /// `None` when it was not worth one. A few milliseconds on a big heap; called
+ /// from an idle timer, never from a hot path.
++#[cfg(target_env = "gnu")]
+ pub(crate) fn trim_if_worthwhile() -> Option<usize> {
+     let held = allocator().held_free;
+     if held < TRIM_WORTHWHILE {
+@@ -299,6 +311,11 @@
+         malloc_trim(0);
+     }
+     Some(held)
++}
++
++#[cfg(not(target_env = "gnu"))]
++pub(crate) fn trim_if_worthwhile() -> Option<usize> {
++    None
+ }
+ 
+ thread_local! {
+@@ -500,13 +517,16 @@
+             p.threads
+         ));
+     }
+-    let a = allocator();
+-    lines.push(format!(
+-        "  hylki heap as the allocator sees it: {} live, {} freed but held, {} in large mapped blocks",
+-        human_bytes(a.live as u64),
+-        human_bytes(a.held_free as u64),
+-        human_bytes(a.mapped as u64)
+-    ));
++    #[cfg(target_env = "gnu")]
++    {
++        let a = allocator();
++        lines.push(format!(
++            "  hylki heap as the allocator sees it: {} live, {} freed but held, {} in large mapped blocks",
++            human_bytes(a.live as u64),
++            human_bytes(a.held_free as u64),
++            human_bytes(a.mapped as u64)
++        ));
++    }
+     if procs.len() > 1 {
+         let rss: u64 = procs.iter().map(|p| p.rss).sum();
+         let pss: Option<u64> = procs.iter().map(|p| p.pss).sum();

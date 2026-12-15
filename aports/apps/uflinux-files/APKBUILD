@@ -12,17 +12,15 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=31
+pkgrel=32
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
 # in config/architectures.json, so the recipe must not narrow it.
 arch="x86_64 aarch64 ppc64le riscv64"
 license="GPL-3.0-only"
-depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-theme $pkgname-mount-helper=$pkgver-r$pkgrel p7zip libarchive-tools xdg-utils"
-# Not `udisks2`: UFLinux has no udisks2, so SMB and NFS go through our own
-# polkit action and /usr/libexec/uflinux-files-mount. The session agent that
-# answers the pkexec prompt is the one uflinux-desktop already registers.
+depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-theme rclone sshfs fuse3 gnome-disk-utility ptyxis lsblk $pkgname-mount-helper=$pkgver-r$pkgrel p7zip libarchive-tools xdg-utils"
+# UDisks handles eject. SMB and NFS use the dedicated polkit helper.
 # libadwaita-dev: the workspace links libadwaita-sys, whose build script
 # pkg-configs for libadwaita-1 >= 1.9; without it the build dies in the
 # sys crate before cargo ever reaches our crates.
@@ -52,7 +50,7 @@ options="net"
 # Upstream has no tags and no releases, so a commit is the only addressable pin.
 # scripts/update-files.py rewrites this, pkgver, pkgrel and the checksum below
 # when the default branch moves.
-_commit="ba2701f87754ed1167655bf1e27e9364d4691d8f"
+_commit="0075753c4ab875c8013b3fbc881a4bce813b0353"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
@@ -160,10 +158,9 @@ package() {
 		"$pkgdir/usr/share/polkit-1/actions/org.uflinux.files.mount.policy"
 	install -Dm644 data/50-uflinux-files.rules \
 		"$pkgdir/usr/share/polkit-1/rules.d/50-uflinux-files.rules"
-	# Not /etc/davfs2/davfs2.conf.d: davfs2 reads two files and has no include
-	# directive, so this ships as the template Files copies to ~/.davfs2 once.
-	install -Dm644 data/davfs2.conf \
-		"$pkgdir/usr/share/uflinux-files/davfs2.conf"
+	if [ -f data/papirus/NOTICE ]; then
+		install -Dm644 data/papirus/NOTICE "$pkgdir/usr/share/licenses/$pkgname/Papirus-NOTICE"
+	fi
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 	if [ -f po/Makefile ]; then
@@ -191,14 +188,11 @@ desktop() {
 }
 mount_helper() {
 	pkgdesc="Privileged mount helper for UFlinux Files"
-	# cifs-utils/nfs-utils are the mount helpers the two kernel filesystems
-	# actually call; sshfs-fuse and davfs2 are the unprivileged paths and belong
-	# to the main package's recommends instead.
-	depends="polkit-elogind cifs-utils nfs-utils"
-	amove usr/libexec/uflinux-files-mount usr/share/polkit-1 usr/share/uflinux-files
+	depends="polkit-elogind cifs-utils nfs-utils blkid mount umount"
+	amove usr/libexec/uflinux-files-mount usr/share/polkit-1
 }
 # Written by scripts/update-files.py. The distfile name includes the commit so
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
-73b6285d9dbfcd1a7dadf1c47eda1073cf2d1ddd0e42f9fa36ed4a2b37b43dc8b4166e93eb5d118e8d26210650d0bfd41e119c979c315f00900e3d017d0badef  uflinux-files-ba2701f87754ed1167655bf1e27e9364d4691d8f.tar.gz
+a5852d9d22e4684cd6c286ac4d59976578fc400bf4716dae2ebbd34bcc31fa2a3e5f30b7be3d8a50dc465786395346b2bc73cc1971f34c730a19fb2d462cabfa  uflinux-files-0075753c4ab875c8013b3fbc881a4bce813b0353.tar.gz
 "

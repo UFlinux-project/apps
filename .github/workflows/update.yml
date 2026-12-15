@@ -14,16 +14,10 @@ name: Check for upstream updates
 # belongs to a bumped package, so a change to anything shared - the architecture
 # list, a recipe's helper script - releases a full build instead.
 #
-# uflinux-files, uflinux-hardinfo2, uflinux-rds, uflinux-software and
-# mission-center are checked by scripts/update-files.py,
-# scripts/update-hardinfo2.py, scripts/update-rds.py,
-# scripts/update-software.py and scripts/update-mission-center.py in the same run,
-# because a bump of any of them is released the same way and should
-# not need its own commit, tag and matrix run. The scripts differ only in what
-# they resolve against: uflinux-files, uflinux-hardinfo2, uflinux-rds and
-# uflinux-software have no releases, so their scripts follow the head of the
-# upstream repository's default branch, while mission-center does have tagged
-# releases on GitLab, so its script resolves the newest stable one from those.
+# Packages with a pinner script are checked in one run and get one commit, tag
+# and matrix run. Hylki and Mission Center track stable tagged releases on
+# GitHub and GitLab respectively. The other pinners follow the head of each
+# upstream repository's default branch.
 #
 # The tag names a repository release, not an app version: the apps move
 # independently, so no single app's version describes the set. It is therefore
@@ -79,6 +73,7 @@ jobs:
         id: bump
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           log="$RUNNER_TEMP/update.log"
           status=0
@@ -92,6 +87,7 @@ jobs:
           python3 scripts/update-rds.py >>"$log" 2>&1 || status=$?
           python3 scripts/update-software.py >>"$log" 2>&1 || status=$?
           python3 scripts/update-mission-center.py >>"$log" 2>&1 || status=$?
+          python3 scripts/update-hylki.py >>"$log" 2>&1 || status=$?
           cat "$log"
 
           if [ "$status" -ne 0 ]; then
