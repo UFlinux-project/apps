@@ -1,0 +1,3438 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 9fd68ad..7ce90e8 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1987,6 +1987,7 @@ name = "uflinux-files-mount"
+ version = "0.1.0"
+ dependencies = [
+  "libc",
++ "rustix",
+  "tempfile",
+  "ufm-core",
+  "ufm-mount",
+diff --git a/crates/uflinux-files-mount/Cargo.toml b/crates/uflinux-files-mount/Cargo.toml
+index 178c7cb..6fbcda4 100644
+--- a/crates/uflinux-files-mount/Cargo.toml
++++ b/crates/uflinux-files-mount/Cargo.toml
+@@ -12,13 +12,12 @@ publish = false
+ name = "uflinux-files-mount"
+ path = "src/main.rs"
+ 
+-# Deliberately no GTK and no tokio. This runs as root, invoked by pkexec, and
+-# every dependency it pulls in is code running with elevated privileges and
+-# resident in a process that exists for a few hundred milliseconds.
++# No GTK in the privileged helper. Administrator sessions end on pipe EOF.
+ [dependencies]
+ ufm-core.workspace = true
+ ufm-mount.workspace = true
+ libc.workspace = true
++rustix = { version = "1", features = ["fs"] }
+ tempfile.workspace = true
+ 
+ [lints]
+diff --git a/crates/uflinux-files-mount/src/main.rs b/crates/uflinux-files-mount/src/main.rs
+index b9c7aa3..c70626a 100644
+--- a/crates/uflinux-files-mount/src/main.rs
++++ b/crates/uflinux-files-mount/src/main.rs
+@@ -1,7 +1,9 @@
+ //! The privileged helper: `/usr/libexec/uflinux-files-mount`.
+ //!
+ //! Files invokes this helper through polkit for kernel SMB and NFS mounts
+-//! and for local filesystems in the private device directory.
++//! and for legacy private volume detachment. Administrator mode has its
++//! own authentication action and a separate protocol implemented in `admin`.
++//! The following checks apply to network mounts.
+ //!
+ //! * the argv shape is fixed by [`ufm_mount::plan::helper_argv`], which this
+ //!   file parses rather than re-derives, so planner and helper cannot drift;
+@@ -35,6 +37,7 @@
+ // mount.cifs — which `doc_markdown` reads as unquoted code.
+ #![allow(clippy::doc_markdown)]
+ 
++mod admin;
+ use std::io::Write;
+ use std::os::unix::fs::FileTypeExt;
+ use std::os::unix::fs::{MetadataExt, PermissionsExt};
+@@ -132,10 +135,14 @@ const USAGE: &str = "usage: uflinux-files-mount mount|unmount --type cifs|nfs --
+ /// Parse, check, and run. The split exists so the tests can cover every
+ /// rejection without a root-owned mount namespace.
+ fn dispatch(argv: &[String]) -> Result<u8, String> {
+-    if argv
+-        .first()
+-        .is_some_and(|s| matches!(s.as_str(), "device-mount" | "device-unmount"))
+-    {
++    if argv == ["admin-session"] {
++        owner()?;
++        if ufm_core::paths::uid() != 0 {
++            return Err("Administrator authentication is required".into());
++        }
++        return admin::serve().map(|()| 0).map_err(|e| e.to_string());
++    }
++    if argv.first().is_some_and(|s| s == "device-unmount") {
+         return device_dispatch(argv);
+     }
+     let request = parse(argv)?;
+@@ -170,13 +177,9 @@ fn dispatch(argv: &[String]) -> Result<u8, String> {
+ /// not accept caller-supplied filesystem types or mount options.
+ fn device_dispatch(argv: &[String]) -> Result<u8, String> {
+     if argv.len() != 5 || argv[1] != "--device" || argv[3] != "--target" {
+-        return Err(
+-            "device request expects device-mount|device-unmount --device /dev/NAME --target DIR"
+-                .into(),
+-        );
++        return Err("device request expects device-unmount --device /dev/NAME --target DIR".into());
+     }
+     let owner = owner()?;
+-    let mount = argv[0] == "device-mount";
+     let source = PathBuf::from(&argv[2]);
+     let device =
+         std::fs::canonicalize(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+@@ -197,16 +200,7 @@ fn device_dispatch(argv: &[String]) -> Result<u8, String> {
+     if canonical != target {
+         return Err("the mount target contains a symlink".into());
+     }
+-    let request = Request {
+-        verb: if mount { Verb::Mount } else { Verb::Unmount },
+-        fstype: "ext4",
+-        source: device.display().to_string(),
+-        target: target.clone(),
+-        options: Vec::new(),
+-    };
+-    if mount {
+-        check_target(&request, owner)?;
+-    } else {
++    {
+         let meta = std::fs::metadata(&allowed).map_err(|e| e.to_string())?;
+         if meta.uid() != owner || meta.permissions().mode() & 0o077 != 0 {
+             return Err("the device mount directory is not private to the caller".into());
+@@ -214,62 +208,7 @@ fn device_dispatch(argv: &[String]) -> Result<u8, String> {
+     }
+     let observer = ufm_mount::monitor::Observer::new();
+     let existing = observer.find(&target);
+-    if mount {
+-        if existing.is_some() {
+-            return Err("the target is already mounted".into());
+-        }
+-        if observer
+-            .points()
+-            .iter()
+-            .any(|point| point.source == device.display().to_string())
+-        {
+-            return Err("the device is already mounted elsewhere".into());
+-        }
+-        let blkid = program("blkid").ok_or("blkid is not installed")?;
+-        let output = OsCommand::new(blkid)
+-            .args(["-o", "value", "-s", "TYPE"])
+-            .arg(&device)
+-            .output()
+-            .map_err(|e| e.to_string())?;
+-        if !output.status.success() {
+-            return Err("cannot determine the device filesystem".into());
+-        }
+-        let kind = String::from_utf8_lossy(&output.stdout).trim().to_string();
+-        if !matches!(
+-            kind.as_str(),
+-            "ext2"
+-                | "ext3"
+-                | "ext4"
+-                | "btrfs"
+-                | "xfs"
+-                | "f2fs"
+-                | "vfat"
+-                | "exfat"
+-                | "ntfs"
+-                | "ntfs3"
+-                | "iso9660"
+-                | "udf"
+-        ) {
+-            return Err(format!("{kind} is not a supported unencrypted filesystem"));
+-        }
+-        let mut options = "nosuid,nodev".to_string();
+-        if matches!(kind.as_str(), "iso9660" | "udf") {
+-            options.push_str(",ro,noexec");
+-        }
+-        if matches!(kind.as_str(), "vfat" | "exfat" | "ntfs" | "ntfs3") {
+-            let group = std::fs::metadata(&allowed)
+-                .map_err(|e| e.to_string())?
+-                .gid();
+-            options.push_str(&format!(",uid={owner},gid={group},umask=077"));
+-        }
+-        let program = program("mount").ok_or("mount is not installed")?;
+-        let mut command = OsCommand::new(program);
+-        command
+-            .args(["-t", &kind, "-o", &options])
+-            .arg(&device)
+-            .arg(&target);
+-        Ok(execute(&mut command, "mount"))
+-    } else {
++    {
+         let Some(point) = existing else {
+             return Ok(0);
+         };
+@@ -726,11 +665,65 @@ fn run(request: &Request) -> u8 {
+             };
+             let mut command = OsCommand::new(program);
+             command.args(&argv[1..]);
++            if request.verb == Verb::Mount && request.fstype == "nfs" {
++                return mount_nfs(&mut command, request);
++            }
+             execute(&mut command, &argv[0])
+         }
+     }
+ }
+ 
++// NFSv4 has integrated locking. Only older protocols need the extra
++// services, and only after mount.nfs explicitly requests them.
++fn needs_statd(message: &str) -> bool {
++    message.contains("rpc.statd")
++        && (message.contains("not running") || message.contains("required"))
++}
++
++fn mount_nfs(command: &mut OsCommand, request: &Request) -> u8 {
++    use std::io::{Read, Seek};
++    let Ok(mut log) = tempfile::tempfile_in("/run") else {
++        return execute(command, "mount");
++    };
++    let Ok(stderr) = log.try_clone() else {
++        return execute(command, "mount");
++    };
++    let status = execute_with_status(command.env("LC_ALL", "C").stderr(stderr), "mount", false);
++    if status == 0 {
++        return 0;
++    }
++    let mut diagnostic = String::new();
++    if log
++        .rewind()
++        .and_then(|()| log.take(16384).read_to_string(&mut diagnostic))
++        .is_err()
++    {
++        return status;
++    }
++    if needs_statd(&diagnostic)
++        && let Some(rc) = program("rc-service")
++    {
++        for service in ["rpcbind", "rpc.statd"] {
++            if execute(
++                OsCommand::new(&rc).args(["--ifnotstarted", service, "start"]),
++                service,
++            ) != 0
++            {
++                eprint!("{diagnostic}");
++                return status;
++            }
++        }
++        if let Ok(uid) = owner()
++            && check_target(request, uid).is_ok()
++            && observe(&request.target) == MountState::Absent
++        {
++            return execute(command.stderr(Stdio::inherit()), "mount");
++        }
++    }
++    eprint!("{diagnostic}");
++    status
++}
++
+ /// The argv to run: `mount -t TYPE [-o OPTS] SOURCE TARGET`, or `umount TARGET`.
+ /// Built in one place so the shape can be asserted as a whole, and so the only
+ /// arguments beginning with `-` are the literals here — nothing parsed from the
+@@ -761,6 +754,10 @@ fn argv(request: &Request) -> Vec<String> {
+ /// password fails instead of blocking forever, and stderr is inherited so the
+ /// message from `mount.cifs` reaches the file manager through pkexec unchanged.
+ fn execute(command: &mut OsCommand, name: &str) -> u8 {
++    execute_with_status(command, name, true)
++}
++
++fn execute_with_status(command: &mut OsCommand, name: &str, report_status: bool) -> u8 {
+     let mut child = match command.stdin(Stdio::null()).spawn() {
+         Ok(child) => child,
+         Err(e) => {
+@@ -787,6 +784,7 @@ fn execute(command: &mut OsCommand, name: &str) -> u8 {
+             eprintln!("{name} gave up after {} seconds", DEADLINE.as_secs());
+             1
+         }
++        Ok(_) if !report_status => 1,
+         Ok(status) => {
+             // The child's own message is already on stderr; this only names the
+             // status so a code of 32 is not mistaken for a refusal.
+@@ -1327,12 +1325,24 @@ mod tests {
+         assert!(USAGE.starts_with("usage:"));
+     }
+ 
++    #[test]
++    fn nfs_locking_is_started_only_on_demand() {
++        assert!(needs_statd(
++            "mount.nfs: rpc.statd is not running but is required for remote locking."
++        ));
++        assert!(!needs_statd("mount.nfs: access denied by server"));
++    }
++
+     #[test]
+     fn device_requests_reject_wrong_shape_and_non_devices() {
+-        let bad = vec!["device-mount".into(), "--device".into(), "/dev/null".into()];
++        let bad = vec![
++            "device-unmount".into(),
++            "--device".into(),
++            "/dev/null".into(),
++        ];
+         assert!(device_dispatch(&bad).is_err());
+         let bad = vec![
+-            "device-mount".into(),
++            "device-unmount".into(),
+             "--device".into(),
+             "/tmp".into(),
+             "--target".into(),
+diff --git a/crates/uflinux-files/src/runner.rs b/crates/uflinux-files/src/runner.rs
+index a9491a5..7afb3b2 100644
+--- a/crates/uflinux-files/src/runner.rs
++++ b/crates/uflinux-files/src/runner.rs
+@@ -37,7 +37,7 @@ use ufm_mount::uri::Share;
+ 
+ /// Called on the connection worker before creating temporary credentials.
+ /// Only the desktop talks to PAM. This call carries no passwords or share data.
+-fn ensure_authorization_agent() -> std::result::Result<(), String> {
++pub(crate) fn ensure_authorization_agent() -> std::result::Result<(), String> {
+     let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
+         .map_err(|_| tr("The desktop session bus is unavailable. Sign in again."))?;
+     bus.call_sync(Some("org.uflinux.Desktop"), "/org/uflinux/Desktop/Authorization",
+diff --git a/crates/uflinux-files/src/ui/computer.rs b/crates/uflinux-files/src/ui/computer.rs
+index 958b158..987d899 100644
+--- a/crates/uflinux-files/src/ui/computer.rs
++++ b/crates/uflinux-files/src/ui/computer.rs
+@@ -331,7 +331,7 @@ struct VolumeRow {
+ 
+ impl Card {
+     fn activatable(&self) -> bool {
+-        self.can_open || self.volume.as_ref().is_some_and(|v| v.blank && v.format)
++        self.can_open || self.volume.as_ref().is_some_and(|v| v.mount || (v.blank && v.format))
+     }
+ }
+ 
+diff --git a/crates/uflinux-files/src/ui/css.rs b/crates/uflinux-files/src/ui/css.rs
+index ff7ec42..6a43c53 100644
+--- a/crates/uflinux-files/src/ui/css.rs
++++ b/crates/uflinux-files/src/ui/css.rs
+@@ -94,13 +94,28 @@ scrolledwindow.ufm-pane {
+ scrolledwindow.ufm-columns {
+     background-color: alpha(currentColor, 0.02);
+ }
+-headerbar.ufm-archive-header {
+-    background-image: none;
+-    background-color: mix(@theme_bg_color, #e5a50a, 0.34);
++/* The toolbar paints the header, tab strip and the spacing around them. */
++.ufm-main-toolbar > .top-bar {
++    box-shadow: none;
+ }
+-headerbar.ufm-remote-header, .ufm-remote-navigation {
+-    background-image: none;
+-    background-color: mix(@theme_bg_color, #9141ac, 0.34);
++.ufm-main-toolbar.ufm-admin-header > .top-bar {
++    --headerbar-bg-color: #a51d2d;
++    --headerbar-fg-color: white;
++    --headerbar-backdrop-color: #8d1b29;
++    background-color: var(--headerbar-bg-color);
++    color: var(--headerbar-fg-color);
++}
++.ufm-admin-pane {
++    border-top: 3px solid #e01b24;
++    padding: 6px;
++}
++.ufm-main-toolbar.ufm-archive-header > .top-bar {
++    --headerbar-bg-color: mix(@theme_bg_color, #e5a50a, 0.34);
++    --headerbar-backdrop-color: var(--headerbar-bg-color);
++}
++.ufm-main-toolbar.ufm-remote-header > .top-bar {
++    --headerbar-bg-color: mix(@theme_bg_color, #9141ac, 0.34);
++    --headerbar-backdrop-color: var(--headerbar-bg-color);
+ }
+ .ufm-path {
+     border-radius: 9px;
+@@ -213,6 +228,9 @@ mod tests {
+             "ufm-usage",
+             "ufm-pane",
+             "ufm-columns",
++            "ufm-main-toolbar",
++            "ufm-admin-header",
++            "ufm-admin-pane",
+             "ufm-archive-header",
+             "ufm-remote-header",
+             "ufm-transfer",
+diff --git a/crates/uflinux-files/src/ui/devices.rs b/crates/uflinux-files/src/ui/devices.rs
+index ecba35b..540eadd 100644
+--- a/crates/uflinux-files/src/ui/devices.rs
++++ b/crates/uflinux-files/src/ui/devices.rs
+@@ -43,6 +43,29 @@ impl Volume {
+     }
+ }
+ 
++/// Computer keeps the full inventory. Sidebars only link to real directories.
++pub fn sidebar_place(card: &Card, controls: bool) -> Option<super::panel::Place> {
++    let CardId::Device {
++        path,
++        mountpoint: Some(point),
++    } = &card.id
++    else {
++        return None;
++    };
++    if !point.is_absolute() || point.starts_with("/dev") {
++        return None;
++    }
++    Some(super::panel::Place::Device {
++        volume: if controls { card.volume.clone() } else { None },
++        path: path.clone(),
++        mountpoint: Some(point.clone()),
++        label: card.label.clone(),
++        icon: card.icon.clone(),
++        usage: card.usage.clone(),
++        used_per_mille: card.fraction.map(|f| (f * 1000.0) as u16),
++    })
++}
++
+ pub fn discover() -> Vec<Card> {
+     let mut cards = local();
+     external_shares(&mut cards);
+@@ -254,12 +277,13 @@ fn visit_volume(
+     let root = mountpoint
+         .as_deref()
+         .is_some_and(|p| p == std::path::Path::new("/"));
++    let fallback = crate::tr("{size} Volume").replace("{size}", &ufm_core::entry::human_size(size));
+     let label = if root {
+         "System"
+     } else if optical {
+         field(node, "label").unwrap_or("DVD Drive")
+     } else {
+-        field(node, "label").unwrap_or(path)
++        field(node, "label").unwrap_or(&fallback)
+     };
+     let icon = if optical {
+         "media-optical-dvd"
+@@ -319,9 +343,9 @@ fn visit_volume(
+             && !matches!(fstype, "crypto_LUKS" | "LVM2_member" | "linux_raid_member"),
+         eject: safe && (removable || optical),
+         mount: state == Some("Not mounted"),
+-        managed: mountpoint
+-            .as_ref()
+-            .is_some_and(|p| p.starts_with(ufm_core::paths::mount_root().join("devices"))),
++        managed: mountpoint.as_ref().is_some_and(|p| {
++            private(p) || p.starts_with("/run/media") || p.starts_with("/media") && !system
++        }),
+         automount: removable && !system && state == Some("Not mounted"),
+     };
+     cards.push(Card {
+@@ -420,9 +444,60 @@ fn open_disks(device: &std::path::Path, format: bool) -> Result<(), String> {
+         .map_err(|e| format!("{} {e}", crate::tr("Could not open GNOME Disks.")))
+ }
+ 
+-/// Only called on explicit activation. Refresh both the kernel identity and
+-/// `UDisks` signatures before handing off to another application.
+-pub fn drive_operation(token: &str, action: DriveAction) -> Result<(), String> {
++/// Get a single snapshot for each mount or drive operation.
++fn inventory() -> Result<(gio::DBusConnection, Objects), String> {
++    let changed = || crate::tr("The drive changed or is no longer available.");
++    let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)
++        .map_err(|e| e.to_string())?;
++    let reply = bus
++        .call_sync(
++            Some(SERVICE),
++            "/org/freedesktop/UDisks2",
++            "org.freedesktop.DBus.ObjectManager",
++            "GetManagedObjects",
++            None,
++            None,
++            gio::DBusCallFlags::NONE,
++            5000,
++            gio::Cancellable::NONE,
++        )
++        .map_err(|e| e.to_string())?;
++    let (objects,) = reply.get::<(Objects,)>().ok_or_else(changed)?;
++    Ok((bus, objects))
++}
++
++fn private(point: &std::path::Path) -> bool {
++    point.starts_with(ufm_core::paths::mount_root().join("devices"))
++}
++
++fn legacy_unmount(device: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
++    let out = Command::new("/usr/bin/pkexec")
++        .arg(ufm_mount::plan::HELPER)
++        .arg("device-unmount")
++        .arg("--device")
++        .arg(device)
++        .arg("--target")
++        .arg(target)
++        .output()
++        .map_err(|e| e.to_string())?;
++    if !out.status.success() {
++        return Err(format!(
++            "{} {}",
++            crate::tr("Could not unmount the volume."),
++            String::from_utf8_lossy(&out.stderr).trim()
++        ));
++    }
++    Ok(())
++}
++
++// Revalidate after taking the same queue as eject. UDisks enforces the active
++// session policy, selects safe filesystem defaults and owns the mount directory.
++pub fn change_mount(
++    token: &str,
++    expected: Option<&PathBuf>,
++    automatic: bool,
++) -> Result<PathBuf, String> {
++    use glib::variant::ToVariant;
+     let _guard = DRIVE_QUEUE
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+@@ -433,31 +508,95 @@ pub fn drive_operation(token: &str, action: DriveAction) -> Result<(), String> {
+         .find(|c| c.volume.as_ref().is_some_and(|v| v.token == token))
+         .ok_or_else(changed)?;
+     let v = card.volume.as_ref().ok_or_else(changed)?;
+-    let CardId::Device { path, .. } = &card.id else {
++    let CardId::Device { path, mountpoint } = &card.id else {
+         return Err(changed());
+     };
+-    match action {
+-        DriveAction::Properties => return open_disks(path, false),
+-        DriveAction::Format if !v.format => return Err(changed()),
+-        DriveAction::Eject if !v.eject => return Err(changed()),
+-        _ => {}
++    if expected.is_none()
++        && let Some(point) = mountpoint
++    {
++        return Ok(point.clone());
+     }
+-    let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)
+-        .map_err(|e| e.to_string())?;
++    if mountpoint.as_ref() != expected || (automatic && !v.automount) || !(v.mount || v.managed) {
++        return Err(changed());
++    }
++    if let Some(point) = expected
++        && private(point)
++    {
++        legacy_unmount(path, point)?;
++        return Ok(point.clone());
++    }
++    let (bus, objects) = inventory()?;
++    let (object, interfaces) = objects
++        .iter()
++        .find(|(_, i)| {
++            i.contains_key(FS)
++                && i.get(BLOCK)
++                    .is_some_and(|b| is_device(b, path) && !property(b, "HintIgnore"))
++        })
++        .ok_or_else(changed)?;
++    if automatic
++        && (property(&interfaces[BLOCK], "HintSystem") || !property(&interfaces[BLOCK], "HintAuto"))
++    {
++        return Err(changed());
++    }
++    let mut options = Props::new();
++    if automatic {
++        options.insert("auth.no_user_interaction".into(), true.to_variant());
++    }
++    let method = if expected.is_none() {
++        options.insert("options".into(), "nodev,nosuid".to_variant());
++        "Mount"
++    } else {
++        "Unmount"
++    };
+     let reply = bus
+         .call_sync(
+             Some(SERVICE),
+-            "/org/freedesktop/UDisks2",
+-            "org.freedesktop.DBus.ObjectManager",
+-            "GetManagedObjects",
+-            None,
++            object.as_str(),
++            FS,
++            method,
++            Some(&(options,).to_variant()),
+             None,
+-            gio::DBusCallFlags::NONE,
+-            5000,
++            if automatic {
++                gio::DBusCallFlags::NONE
++            } else {
++                gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION
++            },
++            60_000,
+             gio::Cancellable::NONE,
+         )
+         .map_err(|e| e.to_string())?;
+-    let (objects,) = reply.get::<(Objects,)>().ok_or_else(changed)?;
++    if let Some(point) = expected {
++        return Ok(point.clone());
++    }
++    reply
++        .get::<(String,)>()
++        .map(|(point,)| PathBuf::from(point))
++        .filter(|p| p.is_absolute())
++        .ok_or_else(changed)
++}
++
++pub fn drive_operation(token: &str, action: DriveAction) -> Result<(), String> {
++    let _guard = DRIVE_QUEUE
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    let changed = || crate::tr("The drive changed or is no longer available.");
++    let cards = local();
++    let card = cards
++        .iter()
++        .find(|c| c.volume.as_ref().is_some_and(|v| v.token == token))
++        .ok_or_else(changed)?;
++    let v = card.volume.as_ref().ok_or_else(changed)?;
++    let CardId::Device { path, .. } = &card.id else {
++        return Err(changed());
++    };
++    match action {
++        DriveAction::Properties => return open_disks(path, false),
++        DriveAction::Format if !v.format => return Err(changed()),
++        DriveAction::Eject if !v.eject => return Err(changed()),
++        _ => {}
++    }
++    let (bus, objects) = inventory()?;
+     let block = block_for(&objects, path).ok_or_else(changed)?;
+     if property(block, "HintIgnore") {
+         return Err(changed());
+@@ -558,25 +697,10 @@ fn eject(
+             else {
+                 return None;
+             };
+-            (card.volume.as_ref()?.managed && is_device(block, path)).then_some((path, point))
++            (private(point) && is_device(block, path)).then_some((path, point))
+         });
+         if let Some((device, target)) = managed {
+-            let out = Command::new("/usr/bin/pkexec")
+-                .arg(ufm_mount::plan::HELPER)
+-                .arg("device-unmount")
+-                .arg("--device")
+-                .arg(device)
+-                .arg("--target")
+-                .arg(target)
+-                .output()
+-                .map_err(|e| e.to_string())?;
+-            if !out.status.success() {
+-                return Err(format!(
+-                    "{} {}",
+-                    crate::tr("Could not unmount the volume."),
+-                    String::from_utf8_lossy(&out.stderr).trim()
+-                ));
+-            }
++            legacy_unmount(device, target)?;
+         } else {
+             call(object.as_str(), FS, "Unmount")?;
+         }
+@@ -594,6 +718,25 @@ mod tests {
+         cards.into_iter().filter_map(|c| c.volume).collect()
+     }
+ 
++    #[test]
++    fn sidebar_uses_only_mounted_paths_and_never_a_device_node() {
++        for (point, shown) in [
++            (None, false),
++            (Some("/dev/sdb1"), false),
++            (Some("/run/media/test/USB"), true),
++        ] {
++            let node = serde_json::json!({"path":"/dev/sdb1","type":"part","fstype":"ext4","size":4096,"mountpoints":[point]});
++            let mut cards = Vec::new();
++            visit(&node, &FsInfo::new(), &mut cards, false, None);
++            let card = &cards[0];
++            assert!(!card.label.starts_with("/dev/"));
++            assert_eq!(card.volume.as_ref().unwrap().managed, shown);
++            for controls in [false, true] {
++                assert_eq!(sidebar_place(card, controls).is_some(), shown);
++            }
++        }
++    }
++
+     #[test]
+     fn eject_prefers_media_eject_and_refuses_shared_power() {
+         use glib::variant::ToVariant;
+diff --git a/crates/uflinux-files/src/ui/picker/browser.rs b/crates/uflinux-files/src/ui/picker/browser.rs
+index 44959ac..e7aabbd 100644
+--- a/crates/uflinux-files/src/ui/picker/browser.rs
++++ b/crates/uflinux-files/src/ui/picker/browser.rs
+@@ -61,19 +61,11 @@ impl Picker {
+             cards.sort_by_key(|c| c.icon.starts_with("network"));
+             let mut places = p.places.borrow_mut();
+             places.retain(|p| !matches!(p, Place::Device { .. }));
+-            for card in &cards {
+-                if let CardId::Device { path, mountpoint } = &card.id {
+-                    places.push(Place::Device {
+-                        volume: None,
+-                        path: path.clone(),
+-                        mountpoint: mountpoint.clone(),
+-                        label: card.label.clone(),
+-                        icon: card.icon.clone(),
+-                        usage: card.usage.clone(),
+-                        used_per_mille: card.fraction.map(|f| (1000. * f) as u16),
+-                    });
+-                }
+-            }
++            places.extend(
++                cards
++                    .iter()
++                    .filter_map(|card| devices::sidebar_place(card, false)),
++            );
+             p.sidebar.set_places(places.clone());
+             drop(places);
+             p.highlight();
+diff --git a/crates/uflinux-files/src/ui/window.rs b/crates/uflinux-files/src/ui/window.rs
+index 69e2ae6..f6609bd 100644
+--- a/crates/uflinux-files/src/ui/window.rs
++++ b/crates/uflinux-files/src/ui/window.rs
+@@ -19,7 +19,6 @@
+ use std::cell::Cell;
+ use std::cell::RefCell;
+ use std::path::{Path, PathBuf};
+-use std::process::Command as OsCommand;
+ use std::rc::{Rc, Weak};
+ use std::sync::Arc;
+ use std::thread;
+@@ -65,6 +64,7 @@ use super::view::View;
+ use super::watch::Live;
+ use super::{trash, undo};
+ use crate::runner::{Layout, Report, Runner};
++mod admin;
+ mod tabs;
+ use tabs::Deck;
+ 
+@@ -471,8 +471,13 @@ fn build_tab(deck: &Rc<Deck>, start: Location, mode: ViewMode, slot: gtk::Box) -
+         modes,
+         address,
+         mode: Rc::new(Cell::new(mode)),
++        admin: Rc::default(),
++        authenticating: Rc::default(),
++        admin_header: admin::header(),
++        normal: gtk::Box::new(gtk::Orientation::Vertical, 0),
+         body: gtk::Box::new(gtk::Orientation::Vertical, 0),
+         header: adw::HeaderBar::new(),
++        header_tint: Rc::default(),
+         title: gtk::Stack::new(),
+         banner,
+         trash_actions: gtk::Box::new(gtk::Orientation::Horizontal, 8),
+@@ -521,6 +526,7 @@ fn build_tab(deck: &Rc<Deck>, start: Location, mode: ViewMode, slot: gtk::Box) -
+     let filter = folder_filter(&ctx);
+     *ctx.search.borrow_mut() = Some(filter);
+     deck.headers.add_child(&header(&ctx));
++    deck.headers.add_child(&ctx.admin_header);
+     build_page(&ctx, &view);
+     ctx.slot.append(&ctx.body);
+     panel.set_places(places(&shared));
+@@ -795,7 +801,8 @@ fn remember_preview_width(prefs: &mut Preferences, px: u32) {
+ /// The window's body: the error strip, the search bar, the sidebar beside the
+ /// presentations, and the status line.
+ fn build_page(ctx: &Ctx, view: &View) {
+-    let content = &ctx.body;
++    ctx.body.append(&ctx.normal);
++    let content = &ctx.normal;
+     content.append(&ctx.banner);
+     for (label, action) in [
+         (mark("Restore Selected"), "win.restore-trash"),
+@@ -894,12 +901,12 @@ fn build_content(ctx: &Ctx, panel: &Panel, deck: &Rc<Deck>) {
+     nav.add_top_bar(&bar);
+     nav.set_content(Some(panel.widget()));
+     split.set_sidebar(Some(&nav));
+-    let toolbar = adw::ToolbarView::new();
++    let toolbar = &deck.toolbar;
+     toolbar.add_top_bar(&deck.headers);
+     toolbar.add_top_bar(&deck.bar);
+     content.append(files);
+     toolbar.set_content(Some(&content));
+-    split.set_content(Some(&toolbar));
++    split.set_content(Some(toolbar));
+     deck.overview.set_child(Some(split));
+     split.set_sidebar_position(gtk::PackType::Start);
+     split.set_show_sidebar(panel.widget().is_visible());
+@@ -1017,10 +1024,15 @@ struct Ctx {
+     /// The window's vertical body: error strip, search bar, the splits,
+     /// status line. The child of the `AdwToolbarView`'s content slot.
+     body: gtk::Box,
++    admin: Rc<RefCell<Option<Rc<admin::Session>>>>,
++    authenticating: Rc<Cell<bool>>,
++    admin_header: adw::HeaderBar,
++    normal: gtk::Box,
+     /// The header bar, stored rather than fetched from the window: an
+     /// `AdwApplicationWindow` has no titlebar to fetch it from. `header` fills it
+     /// in and the toolbar shows it. Its title widget is the address field.
+     header: adw::HeaderBar,
++    header_tint: Rc<Cell<Option<HeaderTint>>>,
+     /// The header's title: the address, the folder filter and the whole-directory
+     /// find bar, stacked in one slot the way Nautilus does it.
+     ///
+@@ -1921,8 +1933,12 @@ fn apply(ctx: &Ctx, mut event: Event) {
+             let empty = filtered.is_empty();
+             view.set_entries(filtered);
+             match location.virtual_dir() {
+-                Some(VirtualDir::Trash) if empty => view.set_status(Some(&crate::tr("Trash is empty"))),
+-                Some(VirtualDir::Recent) if empty => view.set_status(Some(&crate::tr("No recent files"))),
++                Some(VirtualDir::Trash) if empty => {
++                    view.set_status(Some(&crate::tr("Trash is empty")))
++                }
++                Some(VirtualDir::Recent) if empty => {
++                    view.set_status(Some(&crate::tr("No recent files")))
++                }
+                 Some(VirtualDir::Starred) => {
+                     let shown = ctx.shared.state.borrow().shown.len();
+                     let missing = ctx.shared.starred.borrow().len().saturating_sub(shown);
+@@ -1931,7 +1947,10 @@ fn apply(ctx: &Ctx, mut event: Event) {
+                     } else if missing > 0 {
+                         let text = crate::tr("{available} · {unavailable} unavailable")
+                             .replace("{available}", &ops::count(shown))
+-                            .replace("{unavailable}", &ufm_core::regional::number(missing as f64, 0));
++                            .replace(
++                                "{unavailable}",
++                                &ufm_core::regional::number(missing as f64, 0),
++                            );
+                         view.set_status(Some(&text));
+                     }
+                 }
+@@ -1951,8 +1970,15 @@ fn apply(ctx: &Ctx, mut event: Event) {
+             // The failure replaces any operation message: it is the newer fact
+             // about this folder, and a strip holding both would have to choose.
+             *ctx.shared.spoken.borrow_mut() = None;
+-            view.set_status(Some(&crate::tr("Could not load this location. Press F5 to retry.")));
++            view.set_status(Some(&crate::tr(
++                "Could not load this location. Press F5 to retry.",
++            )));
+             show_banner(ctx, &format!("{}: {message}", location.display()));
++            if location.as_path().is_some() {
++                ctx.banner
++                    .set_button_label(Some(&crate::tr("Enter Administrator Mode")));
++                ctx.banner.set_action_name(Some("win.admin"));
++            }
+         }
+         Event::Mounted { report } => mounted(ctx, report),
+         Event::Unmounted { report } => unmounted(ctx, report),
+@@ -1993,16 +2019,6 @@ fn apply(ctx: &Ctx, mut event: Event) {
+                 .filter_map(|card| card.volume.as_ref().map(|volume| volume.token.as_str()))
+                 .collect();
+             ATTEMPTED.with_borrow_mut(|seen| seen.retain(|token| present.contains(token.as_str())));
+-            for card in &cards {
+-                if let CardId::Device { path, mountpoint } = &card.id
+-                    && let Some(volume) = &card.volume
+-                    && ATTEMPTED.with_borrow_mut(|seen| seen.insert(volume.token.clone()))
+-                    && mountpoint.is_none()
+-                    && volume.automount
+-                {
+-                    device_action(ctx, path.clone(), None);
+-                }
+-            }
+             let lost: Vec<_> = DEVICES.with(|devices| {
+                 devices
+                     .borrow()
+@@ -2026,6 +2042,16 @@ fn apply(ctx: &Ctx, mut event: Event) {
+                 return;
+             }
+             DEVICES.with_borrow_mut(|devices| devices.clone_from(&cards));
++            for card in &cards {
++                if let CardId::Device { path, mountpoint } = &card.id
++                    && let Some(volume) = &card.volume
++                    && ATTEMPTED.with_borrow_mut(|seen| seen.insert(volume.token.clone()))
++                    && mountpoint.is_none()
++                    && volume.automount
++                {
++                    start_device_action(ctx, path.clone(), None, false, true);
++                }
++            }
+             for other in living() {
+                 other.computer.set_devices(cards.clone());
+                 other.network.set_devices(cards.clone());
+@@ -2053,7 +2079,7 @@ fn apply(ctx: &Ctx, mut event: Event) {
+             mounted,
+             open_after,
+         } => {
+-            if !success {
++            if !success && !message.is_empty() {
+                 show_banner(ctx, &message);
+             }
+             if success {
+@@ -2408,6 +2434,7 @@ fn mounted(ctx: &Ctx, report: Report) {
+             .runner
+             .table()
+             .get(id)
++            .filter(|record| display_state(&state.runner, &record.id).alive())
+             .map(|record| mount_place(&state.runner, record))
+     });
+     // A mount point is a folder that was there before the share was. If this
+@@ -2459,7 +2486,10 @@ fn activate_entry(ctx: &Ctx, entry: &Entry) {
+         .as_ref()
+         .is_some_and(|here| here.virtual_dir() == Some(VirtualDir::Trash))
+     {
+-        show_banner(ctx, &crate::tr("Restore this item from Trash before opening it."));
++        show_banner(
++            ctx,
++            &crate::tr("Restore this item from Trash before opening it."),
++        );
+         return;
+     }
+     if entry.navigable()
+@@ -2535,24 +2565,12 @@ fn filter(entries: &[Entry], query: &str) -> Vec<Entry> {
+ fn places(shared: &Rc<Shared>) -> Vec<Place> {
+     let mut places = Place::with_bookmarks(&shared.bookmark_items());
+     DEVICES.with(|devices| {
+-        places.extend(devices.borrow().iter().filter_map(|card| {
+-            if let CardId::Device { path, mountpoint } = &card.id {
+-                if matches!(card.state, Some("No disc" | "No readable disc")) {
+-                    return None;
+-                }
+-                Some(Place::Device {
+-                    volume: card.volume.clone(),
+-                    path: path.clone(),
+-                    mountpoint: mountpoint.clone(),
+-                    label: card.label.clone(),
+-                    icon: card.icon.clone(),
+-                    usage: card.usage.clone(),
+-                    used_per_mille: card.fraction.map(|f| (f * 1000.0) as u16),
+-                })
+-            } else {
+-                None
+-            }
+-        }))
++        places.extend(
++            devices
++                .borrow()
++                .iter()
++                .filter_map(|card| devices::sidebar_place(card, true)),
++        );
+     });
+     places.retain(|p| !matches!(p, Place::Network));
+     places.push(Place::Network);
+@@ -2574,6 +2592,7 @@ fn mount_rows(shared: &Rc<Shared>) -> Vec<Place> {
+         .runner
+         .table()
+         .iter()
++        .filter(|record| display_state(&state.runner, &record.id).alive())
+         .map(|record| mount_place(&state.runner, record))
+         .collect()
+ }
+@@ -2611,6 +2630,8 @@ fn place_for(bookmarks: &[Bookmark], mounts: &[Place], location: &Location) -> O
+ }
+ 
+ fn show_banner(ctx: &Ctx, message: &str) {
++    ctx.banner.set_action_name(None);
++    ctx.banner.set_button_label(Some(&crate::tr("Dismiss")));
+     ctx.banner.set_title(message);
+     ctx.banner.set_revealed(true);
+ }
+@@ -2665,9 +2686,7 @@ fn state(window: &gtk::ApplicationWindow, name: &str, on: bool) {
+ 
+ /// The header bar: navigation, the path, and the menu.
+ ///
+-/// Configures and returns [`Ctx::header`] rather than building a bar, because
+-/// [`tint_header`] has to find the same widget again later and an
+-/// `AdwApplicationWindow` has no titlebar to fetch one from.
++/// Each tab keeps its own header widget in the shared toolbar.
+ fn header(ctx: &Ctx) -> adw::HeaderBar {
+     let bar = ctx.header.clone();
+     bar.set_show_start_title_buttons(true);
+@@ -2715,7 +2734,9 @@ fn header(ctx: &Ctx) -> adw::HeaderBar {
+         .menu_model(&view_menu())
+         .tooltip_text(crate::tr("View and sort"))
+         .build();
+-    view_menu.update_property(&[gtk::accessible::Property::Label(&crate::tr("View and sort"))]);
++    view_menu.update_property(&[gtk::accessible::Property::Label(&crate::tr(
++        "View and sort",
++    ))]);
+     controls.prepend(&view_menu);
+     let search_button = gtk::Button::from_icon_name("system-search-symbolic");
+     search_button.set_tooltip_text(Some(&crate::tr("Search files")));
+@@ -2866,7 +2887,9 @@ fn folder_filter(ctx: &Ctx) -> gtk::SearchEntry {
+             if let Some(view) = ctx.view.upgrade() {
+                 view.set_entries(filtered.clone());
+                 if filtered.is_empty() && !text.is_empty() {
+-                    view.set_status(Some(&crate::tr("No matches. Clear the search to show all items.")));
++                    view.set_status(Some(&crate::tr(
++                        "No matches. Clear the search to show all items.",
++                    )));
+                 }
+             }
+             let current = ctx.shared.state.borrow().current.clone();
+@@ -2906,10 +2929,20 @@ fn menu() -> gio::Menu {
+     ] {
+         window.append(Some(label), Some(action));
+     }
+-    window.append(Some(&crate::tr("Keyboard Shortcuts")), Some("win.shortcuts"));
++    window.append(
++        Some(&crate::tr("Enter Administrator Mode")),
++        Some("win.admin"),
++    );
++    window.append(
++        Some(&crate::tr("Keyboard Shortcuts")),
++        Some("win.shortcuts"),
++    );
+     window.append(Some(&crate::tr("Undo")), Some("win.undo"));
+     window.append(Some(&crate::tr("Sidebar")), Some("win.sidebar"));
+-    window.append(Some(&crate::tr("Automatic Preview")), Some("win.automatic-preview"));
++    window.append(
++        Some(&crate::tr("Automatic Preview")),
++        Some("win.automatic-preview"),
++    );
+     let create = gio::Menu::new();
+     create.append(Some(&crate::tr("New Folder")), Some("win.new-folder"));
+     let show = gio::Menu::new();
+@@ -2918,7 +2951,10 @@ fn menu() -> gio::Menu {
+     let network = gio::Menu::new();
+     network.append(Some(&crate::tr("Connect to Server…")), Some("win.connect"));
+     let search = gio::Menu::new();
+-    search.append(Some(&crate::tr("Filter names in this folder")), Some("win.search"));
++    search.append(
++        Some(&crate::tr("Filter names in this folder")),
++        Some("win.search"),
++    );
+     search.append(Some(&crate::tr("Search files and apps")), Some("win.find"));
+     search.append(Some(&crate::tr("New window")), Some("win.new-window"));
+     menu.append_section(None, &create);
+@@ -2955,7 +2991,10 @@ fn view_menu() -> gio::Menu {
+         (mark("Date modified"), "modified"),
+         (mark("Reverse order"), "reverse"),
+     ] {
+-        sorting.append(Some(&crate::tr(label)), Some(&format!("win.sort('{value}')")));
++        sorting.append(
++            Some(&crate::tr(label)),
++            Some(&format!("win.sort('{value}')")),
++        );
+     }
+     view.append_section(Some(&crate::tr("View")), &modes);
+     view.append_section(Some(&crate::tr("Sort By")), &sorting);
+@@ -2993,23 +3032,11 @@ fn wire_handlers(panel: &Rc<Panel>, view: &Rc<View>, columns: &Rc<Columns>, ctx:
+             if ctx.sidebar_split.is_collapsed() {
+                 ctx.sidebar_split.set_show_sidebar(false);
+             }
+-            if let Place::Device {
+-                path,
+-                volume,
+-                mountpoint: None,
+-                ..
+-            } = place
+-            {
+-                if let Some(v) = volume {
+-                    if v.blank && v.format {
+-                        run_drive_action(&ctx, "format-volume", &v.token);
+-                    } else if v.mount {
+-                        start_device_action(&ctx, path.clone(), None, true);
+-                    } else {
+-                        show_banner(&ctx, &crate::tr("This volume cannot be opened."));
+-                    }
+-                }
+-            } else if let Place::Mount { id, state, .. } = place
++            if let Some(session) = ctx.admin.borrow().as_ref() {
++                session.visit(&place.location());
++                return;
++            }
++            if let Place::Mount { id, state, .. } = place
+                 && !state.alive()
+             {
+                 reconnect_row(&ctx, id);
+@@ -3194,10 +3221,14 @@ fn open_card(ctx: &Ctx, id: CardId) {
+                     .iter()
+                     .find(|c| &c.id == device)
+                     .and_then(|c| c.volume.clone())
+-            }) && v.blank
+-                && v.format
+-            {
+-                run_drive_action(ctx, "format-volume", &v.token);
++            }) {
++                if v.blank && v.format {
++                    run_drive_action(ctx, "format-volume", &v.token);
++                } else if v.mount
++                    && let CardId::Device { path, .. } = device
++                {
++                    start_device_action(ctx, path.clone(), None, true, false);
++                }
+             }
+             return;
+         }
+@@ -3272,121 +3303,51 @@ fn run_drive_action(ctx: &Ctx, action: &str, token: &str) {
+ }
+ 
+ fn device_action(ctx: &Ctx, device: PathBuf, mountpoint: Option<PathBuf>) {
+-    start_device_action(ctx, device, mountpoint, false);
++    start_device_action(ctx, device, mountpoint, false, false);
+ }
+ 
+-fn start_device_action(ctx: &Ctx, device: PathBuf, mountpoint: Option<PathBuf>, open_after: bool) {
++fn start_device_action(
++    ctx: &Ctx,
++    device: PathBuf,
++    mountpoint: Option<PathBuf>,
++    open_after: bool,
++    automatic: bool,
++) {
+     let Some(handle) = ctx.handle.borrow().clone() else {
+         return;
+     };
+-    let Some(name) = device.file_name() else {
+-        return;
+-    };
+-    let root = PathBuf::from(format!("/run/user/{}/ufm/devices", paths::uid()));
+-    let mounting = mountpoint.is_none();
+-    let target = mountpoint.unwrap_or_else(|| root.join(name));
+-    thread::spawn(move || {
+-        let _guard = devices::DRIVE_QUEUE
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        let prepare = || -> std::io::Result<std::fs::File> {
+-            use std::os::fd::AsRawFd;
+-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+-            let make_private = |path: &Path| {
+-                if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(path)
+-                    && e.kind() != std::io::ErrorKind::AlreadyExists
+-                {
+-                    return Err(e);
+-                }
+-                ufm_mount::plan::protect(path)
++    let token = DEVICES.with_borrow(|cards| {
++        cards.iter().find_map(|card| {
++            let CardId::Device { path, .. } = &card.id else {
++                return None;
+             };
+-            make_private(root.parent().unwrap())?;
+-            make_private(&root)?;
+-            let lock = std::fs::OpenOptions::new()
+-                .create(true)
+-                .write(true)
+-                .mode(0o600)
+-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+-                .open(root.join(format!(
+-                    ".{}.lock",
+-                    device.file_name().unwrap().to_string_lossy()
+-                )))?;
+-            // SAFETY: the lock file stays open until the helper exits.
+-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+-                return Err(std::io::Error::last_os_error());
+-            }
+-            Ok(lock)
+-        };
+-        let report = |success, message, target| {
+-            handle.send(Event::DeviceAction {
+-                message,
+-                success,
+-                target,
+-                mounted: mounting,
+-                open_after,
+-            })
+-        };
+-        let _lock = match prepare() {
+-            Ok(lock) => lock,
+-            Err(error) => return report(false, error.to_string(), target),
+-        };
+-        if mounting {
+-            let observer = ufm_mount::monitor::Observer::new();
+-            if let Some(point) = observer
+-                .points()
+-                .iter()
+-                .find(|p| Path::new(&p.source) == device)
+-            {
+-                return report(true, String::new(), point.path.clone());
+-            }
+-            if observer.points().iter().any(|p| p.path == target) {
+-                return report(false, crate::tr("The mount point is in use."), target);
+-            }
+-            use std::os::unix::fs::DirBuilderExt;
+-            if let Err(error) = std::fs::DirBuilder::new().mode(0o700).create(&target)
+-                && error.kind() != std::io::ErrorKind::AlreadyExists
+-            {
+-                return report(false, error.to_string(), target);
+-            }
+-            if let Err(error) = ufm_mount::plan::protect(&target) {
+-                return report(false, error.to_string(), target);
+-            }
+-        }
+-        let action = if mounting {
+-            "device-mount"
+-        } else {
+-            "device-unmount"
+-        };
+-        let result = OsCommand::new("/usr/bin/pkexec")
+-            .arg(ufm_mount::plan::HELPER)
+-            .arg(action)
+-            .arg("--device")
+-            .arg(&device)
+-            .arg("--target")
+-            .arg(&target)
+-            .output();
+-        let (success, message) = match result {
+-            Ok(output) => (output.status.success(), {
+-                let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+-                if output.status.success() {
+-                    if mounting {
+-                        crate::tr("Volume mounted")
+-                    } else {
+-                        crate::tr("Volume safe to remove")
+-                    }
+-                } else if detail.is_empty() {
+-                    crate::tr("Could not change the volume mount")
++            (path == &device).then_some(card.volume.as_ref()?.token.clone())
++        })
++    });
++    let Some(token) = token else { return };
++    thread::spawn(move || {
++        let mounted = mountpoint.is_none();
++        let result = devices::change_mount(&token, mountpoint.as_ref(), automatic);
++        let success = result.is_ok();
++        let (target, message) = match result {
++            Ok(point) => (
++                point,
++                if mounted {
++                    crate::tr("Volume mounted")
+                 } else {
+-                    detail
+-                }
+-            }),
+-            Err(error) => (false, format!("Cannot start device helper: {error}")),
++                    crate::tr("Volume safe to remove")
++                },
++            ),
++            Err(error) => (
++                mountpoint.unwrap_or_default(),
++                if automatic { String::new() } else { error },
++            ),
+         };
+         handle.send(Event::DeviceAction {
+             message,
+             success,
+             target,
+-            mounted: mounting,
++            mounted,
+             open_after,
+         });
+     });
+@@ -3436,7 +3397,12 @@ fn wire_actions(app: &gtk::Application, window: &gtk::ApplicationWindow, ctx: &C
+     actions.extend(op_actions(ctx));
+     actions.extend(bookmark_actions(ctx));
+     actions.extend(mount_actions(ctx));
+-    for name in ["format-volume", "eject", "unmount-volume", "drive-properties"] {
++    for name in [
++        "format-volume",
++        "eject",
++        "unmount-volume",
++        "drive-properties",
++    ] {
+         let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+         let slot = ctx.slot.downgrade();
+         action.connect_activate(move |_, value| {
+@@ -3450,7 +3416,11 @@ fn wire_actions(app: &gtk::Application, window: &gtk::ApplicationWindow, ctx: &C
+     }
+     actions.extend(context_actions(ctx));
+     for action in &actions {
+-        ActionMapExt::add_action(window, action.as_ref());
++        if ctx.admin.borrow().is_some() {
++            ActionMapExt::remove_action(window, &action.name());
++        } else {
++            ActionMapExt::add_action(window, action.as_ref());
++        }
+     }
+     install_accels(app);
+     sync_buttons(ctx);
+@@ -5061,7 +5031,10 @@ fn context_actions(ctx: &Ctx) -> Vec<Rc<gio::SimpleAction>> {
+                 && let Some((window, handle)) = sink_for(&ctx)
+             {
+                 if format.extension == ".rar" && glib::find_program_in_path("rar").is_none() {
+-                    show_banner(&ctx, &crate::tr("The rar command is required to create RAR archives."));
++                    show_banner(
++                        &ctx,
++                        &crate::tr("The rar command is required to create RAR archives."),
++                    );
+                     return;
+                 }
+                 create::ask_archive(
+@@ -5464,17 +5437,28 @@ pub(super) fn breadcrumbs(crumbs: &gtk::Box, location: &Location, go: impl Fn(Lo
+     }
+ }
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum HeaderTint {
++    Archive,
++    Remote,
++}
++
+ fn tint_header(ctx: &Ctx, location: &Location, remote: Option<bool>) {
+-    let bar = &ctx.header;
+-    bar.remove_css_class("ufm-archive-header");
+-    bar.remove_css_class("ufm-remote-header");
+-    if matches!(location, Location::Archive { .. }) {
+-        bar.add_css_class("ufm-archive-header");
++    let tint = if matches!(location, Location::Archive { .. }) {
++        Some(HeaderTint::Archive)
+     } else if location
+         .as_path()
+         .is_some_and(|path| remote.unwrap_or_else(|| ufm_vfs::fsinfo::is_remote_mount(path)))
+     {
+-        bar.add_css_class("ufm-remote-header");
++        Some(HeaderTint::Remote)
++    } else {
++        None
++    };
++    ctx.header_tint.set(tint);
++    if let Some(deck) = ctx.deck.upgrade()
++        && tabs::active(ctx)
++    {
++        deck.update_header_tint(ctx);
+     }
+ }
+ 
+@@ -5603,6 +5587,35 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn admin_header_follows_focus_and_reopened_tabs_are_unprivileged() {
++        super::super::tk::ui(|| {
++            with_navigation_window(|ctx, _| {
++                let deck = ctx.deck.upgrade().unwrap();
++                let window = ctx.window.upgrade().unwrap();
++                let run = |action| {
++                    gtk::prelude::WidgetExt::activate_action(&window, action, None).unwrap()
++                };
++                admin::attach(ctx, admin::fixture());
++                assert!(deck.toolbar.has_css_class("ufm-admin-header"));
++                assert!(window.lookup_action("new-folder").is_none());
++                run("win.new-tab");
++                assert!(!deck.toolbar.has_css_class("ufm-admin-header"));
++                run("win.split");
++                run("win.focus-other");
++                assert!(tabs::active(ctx) && deck.toolbar.has_css_class("ufm-admin-header"));
++                run("win.admin");
++                assert!(ctx.admin.borrow().is_none() && ctx.normal.is_visible());
++                assert!(!deck.toolbar.has_css_class("ufm-admin-header"));
++                admin::attach(ctx, admin::fixture());
++                run("win.close");
++                assert!(ctx.admin.borrow().is_none());
++                run("win.restore-tab");
++                assert!(deck.active().unwrap().admin.borrow().is_none());
++            })
++        });
++    }
++
+     #[test]
+     fn tabs_retain_pair_history_and_focus() {
+         super::super::tk::ui(|| {
+@@ -5897,15 +5910,25 @@ mod tests {
+                 let mut archive = entry("bundle.tar");
+                 archive.kind = EntryKind::Archive;
+                 archive.location = Location::file(&path);
+-                let bar = ctx.header.clone();
++                let deck = ctx.deck.upgrade().unwrap();
++                let toolbar = &deck.toolbar;
+                 tint_header(ctx, &Location::file(temp.path()), Some(true));
+-                assert!(bar.has_css_class("ufm-remote-header"));
++                assert!(toolbar.has_css_class("ufm-remote-header"));
+                 activate_entry(ctx, &archive);
+                 let root = Location::archive(&path, &[] as &[&str]).unwrap();
+                 assert_eq!(ctx.shared.state.borrow().current.as_ref(), Some(&root));
+                 let inner = root.join("docs").unwrap().join("deep").unwrap();
+                 assert_eq!(ctx.address.text(), address_text(&root));
+-                assert!(bar.has_css_class("ufm-archive-header"));
++                assert!(toolbar.has_css_class("ufm-archive-header"));
++                assert!(!toolbar.has_css_class("ufm-remote-header"));
++                let local = add_tab(&deck, Location::file(temp.path()), ctx.mode.get()).unwrap();
++                assert!(!toolbar.has_css_class("ufm-archive-header"));
++                let window = ctx.window.upgrade().unwrap();
++                gtk::prelude::WidgetExt::activate_action(&window, "win.previous-tab", None)
++                    .unwrap();
++                assert!(toolbar.has_css_class("ufm-archive-header"));
++                tint_header(&local, &Location::file(temp.path()), Some(true));
++                assert!(!toolbar.has_css_class("ufm-remote-header"));
+                 ctx.address.set_text(&address_text(&inner));
+                 ctx.address.emit_activate();
+                 assert_eq!(ctx.shared.state.borrow().current.as_ref(), Some(&inner));
+@@ -5917,7 +5940,9 @@ mod tests {
+                 navigate(ctx, Location::computer(), true);
+                 assert_eq!(ctx.address.text(), "computer://");
+                 assert!(!ctx.address.has_css_class("error"));
+-                assert!(!bar.has_css_class("ufm-archive-header"));
++                assert!(!toolbar.has_css_class("ufm-archive-header"));
++                gtk::prelude::WidgetExt::activate_action(&window, "win.next-tab", None).unwrap();
++                assert!(toolbar.has_css_class("ufm-remote-header"));
+             })
+         });
+     }
+@@ -6447,17 +6472,16 @@ mod tests {
+     // harness.
+ 
+     #[test]
+-    fn a_share_written_to_disk_is_a_row_the_window_that_missed_it_follows() {
++    fn saved_share_appears_in_network_but_only_mounted_shares_in_sidebar() {
+         let _guard = env();
+         let _dir = ConfigDir::new();
+         let _root = MountRoot::new();
+         let (_first, second) = two_windows();
+         let record = listed("nfs://srv/videos");
+         let followed = follow_mounts(&second);
+-        assert_eq!(
+-            mount_ids(&followed.places),
+-            vec![record.id.clone()],
+-            "a window that was never told picks the share up off the file"
++        assert!(
++            mount_ids(&followed.places).is_empty(),
++            "saved but disconnected shares stay out of the sidebar"
+         );
+         assert_eq!(
+             card_ids(&followed.cards),
+@@ -6513,21 +6537,17 @@ mod tests {
+         let _ = follow_mounts(&second);
+         marked(&record.id);
+         let followed = follow_mounts(&second);
+-        assert_eq!(
+-            mount_ids(&followed.places),
+-            vec![record.id.clone()],
+-            "the share is still listed"
+-        );
+-        assert!(
+-            followed.places.iter().any(|place| matches!(
+-                place,
+-                Place::Mount {
+-                    autostart: Some(true),
+-                    ..
+-                }
+-            )),
+-            "and it is listed as connecting at login"
+-        );
++        assert!(mount_ids(&followed.places).is_empty());
++        assert_eq!(card_ids(&followed.cards), vec![record.id.clone()]);
++        let state = second.state.borrow();
++        let saved = state.runner.table().get(&record.id).unwrap();
++        assert!(matches!(
++            mount_place(&state.runner, saved),
++            Place::Mount {
++                autostart: Some(true),
++                ..
++            }
++        ));
+         assert!(
+             followed.lost.is_empty(),
+             "a share that only changed its answer is not a share that left"
+@@ -6546,10 +6566,11 @@ mod tests {
+         let (_first, second) = two_windows();
+         let record = listed("nfs://srv/videos");
+         let first = follow_mounts(&second);
+-        assert_eq!(mount_ids(&first.places), vec![record.id.clone()]);
++        assert!(mount_ids(&first.places).is_empty());
++        assert_eq!(card_ids(&first.cards), vec![record.id.clone()]);
+         let again = follow_mounts(&second);
+         assert_eq!(
+-            mount_ids(&again.places),
++            card_ids(&again.cards),
+             vec![record.id.clone()],
+             "the share is still there the second time round"
+         );
+diff --git a/crates/uflinux-files/src/ui/window/tabs.rs b/crates/uflinux-files/src/ui/window/tabs.rs
+index 112737d..6d89435 100644
+--- a/crates/uflinux-files/src/ui/window/tabs.rs
++++ b/crates/uflinux-files/src/ui/window/tabs.rs
+@@ -3,13 +3,15 @@
+ use super::*;
+ 
+ type SavedTab = (Location, ViewMode, History);
++type MovingTab = (gtk::Box, SavedTab, Option<Rc<admin::Session>>);
+ thread_local! {
+-    static MOVING:RefCell<Option<(gtk::Box,SavedTab)>> = const{RefCell::new(None)};
++    static MOVING:RefCell<Option<MovingTab>> = const{RefCell::new(None)};
+ }
+ pub(super) struct Deck {
+     pub window: glib::WeakRef<gtk::ApplicationWindow>,
+     pub tabs: adw::TabView,
+     pub bar: adw::TabBar,
++    pub toolbar: adw::ToolbarView,
+     pub overview: adw::TabOverview,
+     pub headers: gtk::Stack,
+     pub stage: gtk::Stack,
+@@ -42,7 +44,11 @@ pub(super) fn active(ctx: &Ctx) -> bool {
+     })
+ }
+ pub(super) fn title(ctx: &Ctx, location: &Location) {
+-    let label = location.display();
++    let label = if ctx.admin.borrow().is_some() {
++        crate::tr("Administrator Mode")
++    } else {
++        location.display()
++    };
+     ctx.caption
+         .set_label(if label == "~" { "Home" } else { &label });
+     if let Some(deck) = ctx.deck.upgrade()
+@@ -79,6 +85,9 @@ impl Deck {
+         plus.set_tooltip_text(Some(&crate::tr("New Tab (Ctrl+T)")));
+         plus.add_css_class("flat");
+         bar.set_end_action_widget(Some(&plus));
++        let toolbar = adw::ToolbarView::new();
++        toolbar.add_css_class("ufm-main-toolbar");
++        toolbar.set_top_bar_style(adw::ToolbarStyle::Raised);
+         let overview = adw::TabOverview::new();
+         overview.set_view(Some(&tabs));
+         overview.set_enable_new_tab(true);
+@@ -110,6 +119,7 @@ impl Deck {
+             window: window.downgrade(),
+             tabs,
+             bar,
++            toolbar,
+             overview,
+             stage,
+             split,
+@@ -229,9 +239,18 @@ impl Deck {
+                 .as_ref()
+                 .is_some_and(|(a, b)| a == &c.slot || b == &c.slot);
+             if let Some(page) = self.page(c) {
+-                let icon = gio::ThemedIcon::new("view-dual-symbolic");
+-                page.set_indicator_icon(member.then_some(&icon));
+-                page.set_indicator_tooltip("Paired tab");
++                let elevated = c.admin.borrow().is_some();
++                let icon = gio::ThemedIcon::new(if elevated {
++                    "security-high-symbolic"
++                } else {
++                    "view-dual-symbolic"
++                });
++                page.set_indicator_icon((member || elevated).then_some(&icon));
++                page.set_indicator_tooltip(&if elevated {
++                    crate::tr("Administrator Mode")
++                } else {
++                    crate::tr("Paired tab")
++                });
+             }
+             c.caption.set_visible(paired && member);
+             if active(c) {
+@@ -262,7 +281,13 @@ impl Deck {
+         self.inspector.set_collapsed(collapsed);
+         self.bar.set_visible(width >= 700);
+         self.transfers.attach(&ctx.header);
+-        self.headers.set_visible_child(&ctx.header);
++        let elevated = ctx.admin.borrow().is_some();
++        self.headers.set_visible_child(if elevated {
++            &ctx.admin_header
++        } else {
++            &ctx.header
++        });
++        self.update_header_tint(&ctx);
+         self.recent.borrow_mut().retain(|slot| slot != &ctx.slot);
+         self.recent.borrow_mut().push(ctx.slot.clone());
+         if let Some(app) = window.application() {
+@@ -271,8 +296,12 @@ impl Deck {
+         let loc = current(&ctx);
+         title(&ctx, &loc);
+         select_place(&ctx, &loc);
+-        sync_inspector_shown(&ctx);
+-        sync_inspector(&ctx);
++        if elevated {
++            self.inspector.set_show_sidebar(false);
++        } else {
++            sync_inspector_shown(&ctx);
++            sync_inspector(&ctx);
++        }
+         for c in &all {
+             sync_watches(c);
+             if let Some(view) = c.view.upgrade() {
+@@ -284,7 +313,8 @@ impl Deck {
+                 view.overview_thumbnail(self.overview.is_open());
+             }
+         }
+-        if !self.overview.is_open()
++        if !elevated
++            && !self.overview.is_open()
+             && ctx.modes.visible_child_name().as_deref() == Some("view")
+             && let Some(view) = ctx.view.upgrade()
+         {
+@@ -292,6 +322,30 @@ impl Deck {
+         }
+         self.changing.set(false);
+     }
++
++    pub fn update_header_tint(&self, ctx: &Ctx) {
++        if !active(ctx) {
++            return;
++        }
++        let tint = if ctx.admin.borrow().is_some() {
++            self.toolbar.add_css_class("ufm-admin-header");
++            None
++        } else {
++            self.toolbar.remove_css_class("ufm-admin-header");
++            ctx.header_tint.get()
++        };
++        for (kind, class) in [
++            (HeaderTint::Archive, "ufm-archive-header"),
++            (HeaderTint::Remote, "ufm-remote-header"),
++        ] {
++            if tint == Some(kind) {
++                self.toolbar.add_css_class(class);
++            } else {
++                self.toolbar.remove_css_class(class);
++            }
++        }
++    }
++
+     fn pair(&self, a: &Ctx, b: &Ctx) {
+         self.unslot();
+         *self.pair.borrow_mut() = Some((a.slot.clone(), b.slot.clone()));
+@@ -307,7 +361,15 @@ impl Deck {
+         };
+         let other = self.other(&c);
+         let target = self.context.upgrade().or_else(|| self.tabs.selected_page());
++        if let Some(session) = c.admin.borrow().as_ref() {
++            match name {
++                "location" => return session.focus(),
++                "folder-tab" | "folder-split" | "copy-other" | "move-other" | "expand" => return,
++                _ => {}
++            }
++        }
+         match name {
++            "admin" => admin::toggle(&c),
+             "new-tab" => {
+                 add_tab(self, current(&c), c.mode.get());
+             }
+@@ -387,7 +449,7 @@ impl Deck {
+                     && let Some(p) = self.page(&b)
+                 {
+                     self.tabs.set_selected_page(&p);
+-                    b.modes.child_focus(gtk::DirectionType::TabForward);
++                    b.body.child_focus(gtk::DirectionType::TabForward);
+                 }
+             }
+             "folder-tab" | "folder-split" => {
+@@ -535,6 +597,7 @@ impl Deck {
+             }
+         });
+         for (name, key) in [
++            ("admin", ""),
+             ("location", "<Ctrl>L"),
+             ("new-tab", "<Ctrl>t"),
+             ("previous-tab", "<Ctrl>Page_Up"),
+@@ -615,12 +678,16 @@ impl Deck {
+             .connect_create_window(move |_| weak.upgrade()?.new_window());
+         let weak = Rc::downgrade(self);
+         self.tabs.connect_page_attached(move |_, page, _| {
+-            let moved = MOVING.with(|m| m.borrow_mut().take_if(|(slot, _)| slot == &page.child()));
+-            if let Some((slot, (loc, mode, history))) = moved
++            let moved =
++                MOVING.with(|m| m.borrow_mut().take_if(|(slot, _, _)| slot == &page.child()));
++            if let Some((slot, (loc, mode, history), session)) = moved
+                 && let Some(deck) = weak.upgrade()
+                 && let Some(c) = build_tab(&deck, loc, mode, slot)
+             {
+                 c.shared.state.borrow_mut().history = history;
++                if let Some(s) = session {
++                    admin::attach(&c, s);
++                }
+                 deck.layout();
+             }
+         });
+@@ -638,9 +705,10 @@ impl Deck {
+                         c.mode.get(),
+                         c.shared.state.borrow().history.clone(),
+                     );
++                    let session = admin::take(&c);
+                     if tabs.is_transferring_page() {
+                         c.slot.remove(&c.body);
+-                        MOVING.with(|m| *m.borrow_mut() = Some((c.slot.clone(), saved)));
++                        MOVING.with(|m| *m.borrow_mut() = Some((c.slot.clone(), saved, session)));
+                     } else {
+                         closed.push(saved);
+                     }
+@@ -653,6 +721,7 @@ impl Deck {
+                         cancel.cancel();
+                     }
+                     d.headers.remove(&c.header);
++                    d.headers.remove(&c.admin_header);
+                     OPEN.with(|o| o.borrow_mut().retain(|t| t.ctx.slot != c.slot));
+                 }
+                 if tabs.n_pages() == 0 {
+diff --git a/crates/ufm-core/src/lib.rs b/crates/ufm-core/src/lib.rs
+index ca763c6..0e8bc61 100644
+--- a/crates/ufm-core/src/lib.rs
++++ b/crates/ufm-core/src/lib.rs
+@@ -10,6 +10,7 @@
+ 
+ #![deny(unsafe_code)]
+ 
++pub mod admin;
+ pub mod atomic;
+ pub mod config;
+ pub mod entry;
+diff --git a/data/50-uflinux-files.rules b/data/50-uflinux-files.rules
+index 88b1fc5..f0c0168 100644
+--- a/data/50-uflinux-files.rules
++++ b/data/50-uflinux-files.rules
+@@ -4,7 +4,6 @@ polkit.addRule(function (action, subject) {
+     if (subject.active && subject.local && subject.session && subject.seat &&
+         action.lookup("program") === "/usr/libexec/uflinux-files-mount" &&
+         (action.id === "org.uflinux.files.unmount" ||
+-         action.id === "org.uflinux.files.device-mount" ||
+          action.id === "org.uflinux.files.device-unmount")) {
+         return polkit.Result.YES;
+     }
+diff --git a/data/org.uflinux.files.mount.policy b/data/org.uflinux.files.mount.policy
+index 860c4f2..68002f8 100644
+--- a/data/org.uflinux.files.mount.policy
++++ b/data/org.uflinux.files.mount.policy
+@@ -28,17 +28,17 @@
+     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/uflinux-files-mount</annotate>
+     <annotate key="org.freedesktop.policykit.exec.argv1">unmount</annotate>
+   </action>
+-  <action id="org.uflinux.files.device-mount">
+-    <description>Mount a local volume</description>
+-    <message>Mount a local volume.</message>
++  <action id="org.uflinux.files.admin">
++    <description>Enter Administrator Mode</description>
++    <message>Authenticate to manage protected files in this tab.</message>
+     <icon_name>org.uflinux.Files</icon_name>
+     <defaults>
+-      <allow_any>auth_admin</allow_any>
+-      <allow_inactive>auth_admin</allow_inactive>
+-      <allow_active>auth_self_keep</allow_active>
++      <allow_any>no</allow_any>
++      <allow_inactive>no</allow_inactive>
++      <allow_active>auth_admin</allow_active>
+     </defaults>
+     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/uflinux-files-mount</annotate>
+-    <annotate key="org.freedesktop.policykit.exec.argv1">device-mount</annotate>
++    <annotate key="org.freedesktop.policykit.exec.argv1">admin-session</annotate>
+   </action>
+   <action id="org.uflinux.files.device-unmount">
+     <description>Safely unmount a local volume</description>
+diff --git a/po/uflinux-files.pot b/po/uflinux-files.pot
+index 2f59060..3599eec 100644
+--- a/po/uflinux-files.pot
++++ b/po/uflinux-files.pot
+@@ -206,12 +206,19 @@ msgstr ""
+ msgid "Properties"
+ msgstr ""
+ 
++#, rust-format
++msgid "{size} Volume"
++msgstr ""
++
+ msgid "Could not open GNOME Disks."
+ msgstr ""
+ 
+ msgid "The drive changed or is no longer available."
+ msgstr ""
+ 
++msgid "Could not unmount the volume."
++msgstr ""
++
+ msgid ""
+ "This drive shares power with other drives. Unmount its volumes separately."
+ msgstr ""
+@@ -219,9 +226,6 @@ msgstr ""
+ msgid "This drive cannot be ejected. Unmount its volumes separately."
+ msgstr ""
+ 
+-msgid "Could not unmount the volume."
+-msgstr ""
+-
+ msgid "Open With"
+ msgstr ""
+ 
+@@ -491,9 +495,15 @@ msgstr ""
+ msgid "Could not load this location. Press F5 to retry."
+ msgstr ""
+ 
++msgid "Enter Administrator Mode"
++msgstr ""
++
+ msgid "Restore this item from Trash before opening it."
+ msgstr ""
+ 
++msgid "Dismiss"
++msgstr ""
++
+ msgid "Toggle Sidebar (F9)"
+ msgstr ""
+ 
+@@ -566,27 +576,18 @@ msgstr ""
+ msgid "Sort By"
+ msgstr ""
+ 
+-msgid "This volume cannot be opened."
+-msgstr ""
+-
+ msgid "Drive ejected."
+ msgstr ""
+ 
+ msgid "Drive operation failed."
+ msgstr ""
+ 
+-msgid "The mount point is in use."
+-msgstr ""
+-
+ msgid "Volume mounted"
+ msgstr ""
+ 
+ msgid "Volume safe to remove"
+ msgstr ""
+ 
+-msgid "Could not change the volume mount"
+-msgstr ""
+-
+ msgid "Disconnect the stale share before reconnecting."
+ msgstr ""
+ 
+@@ -634,12 +635,76 @@ msgstr ""
+ msgid "Parent folders"
+ msgstr ""
+ 
+-msgid "Dismiss"
++msgid "Administrator Mode"
++msgstr ""
++
++msgid "Exit"
++msgstr ""
++
++msgid "Exit Administrator Mode"
++msgstr ""
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr ""
++
++msgid "Absolute path"
++msgstr ""
++
++msgid "Parent Folder"
++msgstr ""
++
++msgid "Reload"
++msgstr ""
++
++msgid "New File"
++msgstr ""
++
++msgid "Copy To…"
++msgstr ""
++
++msgid "Move To…"
++msgstr ""
++
++msgid "Rename"
++msgstr ""
++
++msgid "Save"
++msgstr ""
++
++msgid "Save or cancel the current edit first."
++msgstr ""
++
++msgid "Administrator Mode only supports local folders."
++msgstr ""
++
++msgid "Working…"
++msgstr ""
++
++msgid "Could not complete the operation"
++msgstr ""
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++
++msgid "Select a file or folder first."
++msgstr ""
++
++#, rust-format
++msgid "Permanently delete {path} and all its contents?"
++msgstr ""
++
++msgid "Enter the full destination path, including the new name."
++msgstr ""
++
++msgid "Invalid name or path"
+ msgstr ""
+ 
+ msgid "New Tab (Ctrl+T)"
+ msgstr ""
+ 
++msgid "Paired tab"
++msgstr ""
++
+ msgid "File Manager"
+ msgstr ""
+ 
+@@ -667,10 +732,7 @@ msgstr ""
+ msgid "Disconnect a managed network share."
+ msgstr ""
+ 
+-msgid "Mount a local volume"
+-msgstr ""
+-
+-msgid "Mount a local volume."
++msgid "Authenticate to manage protected files in this tab."
+ msgstr ""
+ 
+ msgid "Safely unmount a local volume"
+diff --git a/crates/uflinux-files-mount/src/admin.rs b/crates/uflinux-files-mount/src/admin.rs
+new file mode 100644
+index 0000000..d3d9fa0
+--- /dev/null
++++ b/crates/uflinux-files-mount/src/admin.rs
+@@ -0,0 +1,275 @@
++//! The authenticated child serves one inherited pipe pair. Pin parent
++//! directories before every operation and never follow a symlink as root.
++use rustix::fs::{self as unix, CWD, Mode, OFlags, RenameFlags, ResolveFlags};
++use std::fs::{self, File, OpenOptions};
++use std::io::{self, Read, Seek, Write};
++use std::os::fd::AsRawFd;
++use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
++use std::path::{Component, Path, PathBuf};
++use ufm_core::admin::{MAX_TEXT, Reply, Request, Response, receive, send};
++use ufm_mount::monitor::Observer;
++
++pub fn serve() -> io::Result<()> {
++    let mut input = io::stdin().lock();
++    let mut output = io::stdout().lock();
++    send(&mut output, &Response::Ok(Reply::Ready))?;
++    loop {
++        let request = match receive(&mut input) {
++            Ok(request) => request,
++            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
++            Err(e) => return Err(e),
++        };
++        let response = perform(request).map_err(|e| e.to_string());
++        send(&mut output, &response)?;
++    }
++}
++
++fn denied() -> io::Error {
++    io::ErrorKind::PermissionDenied.into()
++}
++
++struct Local<'a>(&'a Observer);
++impl Local<'_> {
++    fn check(&self, path: &Path) -> io::Result<()> {
++        if !path.is_absolute()
++            || path.components().any(|c| matches!(c, Component::ParentDir))
++            || ["/dev", "/sys", "/proc"]
++                .iter()
++                .any(|root| path.starts_with(root))
++        {
++            return Err(denied());
++        }
++        let mount = self
++            .0
++            .points()
++            .iter()
++            .filter(|p| path.starts_with(&p.path))
++            .max_by_key(|p| p.path.as_os_str().len())
++            .ok_or_else(denied)?;
++        if !matches!(
++            mount.fstype.as_str(),
++            "ext2"
++                | "ext3"
++                | "ext4"
++                | "xfs"
++                | "btrfs"
++                | "f2fs"
++                | "vfat"
++                | "exfat"
++                | "ntfs3"
++                | "overlay"
++                | "tmpfs"
++                | "zfs"
++                | "squashfs"
++                | "erofs"
++                | "iso9660"
++                | "udf"
++        ) {
++            return Err(denied());
++        }
++        Ok(())
++    }
++
++    fn dir(&self, path: &Path) -> io::Result<File> {
++        self.check(path)?;
++        Ok(unix::openat2(
++            CWD,
++            path,
++            OFlags::DIRECTORY | OFlags::PATH | OFlags::CLOEXEC,
++            Mode::empty(),
++            ResolveFlags::NO_SYMLINKS,
++        )?
++        .into())
++    }
++
++    fn target(&self, path: &Path) -> io::Result<(File, PathBuf)> {
++        self.check(path)?;
++        let dir = self.dir(path.parent().ok_or_else(denied)?)?;
++        let name = path.file_name().ok_or_else(denied)?;
++        let node = fd_path(&dir).join(name);
++        Ok((dir, node))
++    }
++
++    fn copy(&self, src: &Path, dst: &Path, depth: u32) -> io::Result<()> {
++        if depth > 64 || dst.starts_with(src) {
++            return Err(io::ErrorKind::InvalidInput.into());
++        }
++        let (_parent, out) = self.target(dst)?;
++        let (_base, input) = self.target(src)?;
++        let meta = fs::symlink_metadata(&input)?;
++        if meta.is_dir() {
++            let dir = self.dir(src)?;
++            fs::DirBuilder::new().mode(0o700).create(&out)?;
++            for item in fs::read_dir(fd_path(&dir))? {
++                let name = item?.file_name();
++                self.copy(&src.join(&name), &dst.join(&name), depth + 1)?;
++            }
++        } else {
++            let mut reader = regular(&input, false)?;
++            let mut writer = new_file(&out)?;
++            if let Err(error) = io::copy(&mut reader, &mut writer).and_then(|_| writer.sync_all()) {
++                let _ = fs::remove_file(out);
++                return Err(error);
++            }
++        }
++        Ok(())
++    }
++
++    fn delete(&self, path: &Path, depth: u32) -> io::Result<()> {
++        if depth > 64 || self.0.points().iter().any(|p| p.path.starts_with(path)) {
++            return Err(denied());
++        }
++        let (_parent, node) = self.target(path)?;
++        let meta = fs::symlink_metadata(&node)?;
++        if meta.is_dir() {
++            let dir = self.dir(path)?;
++            for item in fs::read_dir(fd_path(&dir))? {
++                self.delete(&path.join(item?.file_name()), depth + 1)?;
++            }
++            fs::remove_dir(node)
++        } else if meta.is_file() || meta.is_symlink() {
++            fs::remove_file(node)
++        } else {
++            Err(denied())
++        }
++    }
++}
++
++fn fd_path(file: &File) -> PathBuf {
++    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
++}
++fn new_file(path: &Path) -> io::Result<File> {
++    OpenOptions::new()
++        .create_new(true)
++        .write(true)
++        .mode(0o600)
++        .open(path)
++}
++fn regular(path: &Path, write: bool) -> io::Result<File> {
++    if !fs::symlink_metadata(path)?.is_file() {
++        return Err(denied());
++    }
++    let file = OpenOptions::new()
++        .read(true)
++        .write(write)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
++        .open(path)?;
++    if !file.metadata()?.is_file() {
++        return Err(denied());
++    }
++    Ok(file)
++}
++
++fn text(file: &mut File) -> io::Result<String> {
++    let mut value = String::new();
++    file.take(MAX_TEXT as u64 + 1).read_to_string(&mut value)?;
++    if value.len() > MAX_TEXT || value.contains('\0') {
++        return Err(io::ErrorKind::InvalidData.into());
++    }
++    Ok(value)
++}
++
++fn perform(request: Request) -> io::Result<Reply> {
++    let table = Observer::new();
++    let local = Local(&table);
++    match request {
++        Request::List(path) => {
++            let dir = local.dir(&path)?;
++            let mut rows = Vec::new();
++            for entry in fs::read_dir(fd_path(&dir))? {
++                let entry = entry?;
++                let Ok(name) = entry.file_name().into_string() else {
++                    continue;
++                };
++                let Ok(kind) = entry.file_type() else {
++                    continue;
++                };
++                if kind.is_file() || kind.is_dir() {
++                    if rows.len() >= 16000 {
++                        return Err(io::ErrorKind::FileTooLarge.into());
++                    }
++                    rows.push((name, kind.is_dir()));
++                }
++            }
++            rows.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
++            return Ok(Reply::Listing(path, rows));
++        }
++        Request::Create(path, folder) => {
++            let (_dir, node) = local.target(&path)?;
++            if folder {
++                fs::DirBuilder::new().mode(0o700).create(node)?;
++            } else {
++                new_file(&node)?;
++            }
++        }
++        Request::Copy(src, dst) => local.copy(&src, &dst, 0)?,
++        Request::Move(src, dst) => {
++            let (_a, input) = local.target(&src)?;
++            let (_b, out) = local.target(&dst)?;
++            match unix::renameat_with(CWD, input, CWD, out, RenameFlags::NOREPLACE) {
++                Ok(()) => (),
++                Err(rustix::io::Errno::XDEV) => {
++                    local.copy(&src, &dst, 0)?;
++                    local.delete(&src, 0)?;
++                }
++                Err(e) => return Err(e.into()),
++            }
++        }
++        Request::Delete(path) => local.delete(&path, 0)?,
++        Request::Read(path) => {
++            let (_dir, node) = local.target(&path)?;
++            return Ok(Reply::Text(path, text(&mut regular(&node, false)?)?));
++        }
++        Request::Save(path, original, value) => {
++            if value.len() > MAX_TEXT || value.contains('\0') {
++                return Err(io::ErrorKind::InvalidData.into());
++            }
++            let (_dir, node) = local.target(&path)?;
++            let mut file = regular(&node, true)?;
++            if text(&mut file)? != original {
++                return Err(io::ErrorKind::AlreadyExists.into());
++            }
++            // Keep the original ownership, mode and ACLs. Verify the same
++            // descriptor we write and restore the old bytes on a write error.
++            let mut save = |bytes: &[u8]| -> io::Result<()> {
++                file.rewind()?;
++                file.write_all(bytes)?;
++                file.set_len(bytes.len() as u64)?;
++                file.sync_all()
++            };
++            if let Err(e) = save(value.as_bytes()) {
++                let _ = save(original.as_bytes());
++                return Err(e);
++            }
++        }
++    }
++    Ok(Reply::Done)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn protected_edits_and_file_operations() {
++        let base = tempfile::tempdir().unwrap();
++        let dir = base.path().join("folder");
++        let file = dir.join("file");
++        let copy = base.path().join("copy");
++        let moved = base.path().join("moved");
++        perform(Request::Create(dir.clone(), true)).unwrap();
++        perform(Request::Create(file.clone(), false)).unwrap();
++        perform(Request::Save(file.clone(), String::new(), "text".into())).unwrap();
++        assert!(perform(Request::Save(file.clone(), String::new(), "stale".into())).is_err());
++        assert!(perform(Request::Copy(file.clone(), file.clone())).is_err());
++        perform(Request::Copy(dir, copy.clone())).unwrap();
++        perform(Request::Move(copy, moved.clone())).unwrap();
++        assert_eq!(fs::read(moved.join("file")).unwrap(), b"text");
++        perform(Request::Delete(moved.clone())).unwrap();
++        assert!(!moved.exists());
++        let link = base.path().join("link");
++        std::os::unix::fs::symlink(&file, &link).unwrap();
++        assert!(perform(Request::Read(link)).is_err());
++        assert!(perform(Request::Read("/proc/self/environ".into())).is_err());
++        assert!(perform(Request::Delete("/".into())).is_err());
++    }
++}
+diff --git a/crates/uflinux-files/src/ui/window/admin.rs b/crates/uflinux-files/src/ui/window/admin.rs
+new file mode 100644
+index 0000000..25cbb91
+--- /dev/null
++++ b/crates/uflinux-files/src/ui/window/admin.rs
+@@ -0,0 +1,495 @@
++//! A tab owns its own authenticated pipe. Privileged locations never enter the
++//! regular model, history, thumbnails, clipboard, terminal or app launcher.
++use super::*;
++use crate::tr;
++use std::io::{self, BufReader};
++use std::process::{Child, ChildStdout, Command, Stdio};
++use std::sync::Mutex;
++use ufm_core::admin::{Reply, Request, Response, receive, send};
++
++struct Connection {
++    child: Child,
++    replies: BufReader<ChildStdout>,
++}
++
++impl Connection {
++    fn open() -> io::Result<Self> {
++        // Wait for the desktop's PAM listener even on an immediate launch.
++        crate::runner::ensure_authorization_agent().map_err(io::Error::other)?;
++        let mut child = Command::new("/usr/bin/pkexec")
++            .args([
++                "--disable-internal-agent",
++                ufm_mount::plan::HELPER,
++                "admin-session",
++            ])
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .spawn()?;
++        let replies = BufReader::new(child.stdout.take().unwrap());
++        let mut connection = Self { child, replies };
++        match receive::<Response>(&mut connection.replies)? {
++            Ok(Reply::Ready) => Ok(connection),
++            _ => Err(io::ErrorKind::PermissionDenied.into()),
++        }
++    }
++
++    fn call(&mut self, request: Request) -> io::Result<Response> {
++        send(self.child.stdin.as_mut().unwrap(), &request)?;
++        receive(&mut self.replies)
++    }
++}
++impl Drop for Connection {
++    fn drop(&mut self) {
++        self.child.stdin.take();
++        let _ = self.child.wait();
++    }
++}
++
++pub(super) fn header() -> adw::HeaderBar {
++    let bar = adw::HeaderBar::new();
++    let title = gtk::Box::new(gtk::Orientation::Horizontal, 6);
++    title.append(&gtk::Image::from_icon_name("security-high-symbolic"));
++    title.append(&gtk::Label::new(Some(&tr("Administrator Mode"))));
++    title.add_css_class("heading");
++    bar.set_title_widget(Some(&title));
++    let exit = gtk::Button::with_label(&tr("Exit"));
++    exit.set_tooltip_text(Some(&tr("Exit Administrator Mode")));
++    exit.set_action_name(Some("win.admin"));
++    bar.pack_start(&exit);
++    bar
++}
++
++pub(super) fn toggle(ctx: &Ctx) {
++    if let Some(session) = take(ctx) {
++        ctx.normal.set_visible(true);
++        drop(session);
++        if let Some(deck) = ctx.deck.upgrade() {
++            deck.layout();
++        }
++        let location = ctx.shared.state.borrow().current.clone();
++        if let Some(loc) = location {
++            navigate(ctx, loc, false)
++        }
++        return;
++    }
++    if ctx.authenticating.replace(true) {
++        return;
++    }
++    let slot = ctx.slot.downgrade();
++    glib::spawn_future_local(async move {
++        let result = gio::spawn_blocking(Connection::open).await;
++        let Some(ctx) = by_slot(&slot) else { return };
++        ctx.authenticating.set(false);
++        let Ok(Ok(connection)) = result else {
++            show_banner(
++                &ctx,
++                &tr("Administrator authentication was cancelled or failed."),
++            );
++            return;
++        };
++        let start = ctx
++            .shared
++            .state
++            .borrow()
++            .current
++            .as_ref()
++            .and_then(Location::as_path)
++            .unwrap_or(Path::new("/"))
++            .to_owned();
++        let session = Session::new(connection);
++        attach(&ctx, session.clone());
++        session.run(Request::List(start));
++    });
++}
++
++pub(super) fn take(ctx: &Ctx) -> Option<Rc<Session>> {
++    let session = ctx.admin.borrow_mut().take()?;
++    // A split pane remembers its focused descendant. Clear that reference
++    // while the editor and its parent chain are still attached.
++    if let Some(window) = ctx.window.upgrade()
++        && GtkWindowExt::focus(&window).is_some_and(|widget| widget.is_ancestor(&session.widget))
++    {
++        GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
++    }
++    ctx.body.remove(&session.widget);
++    Some(session)
++}
++
++pub(super) fn attach(ctx: &Ctx, session: Rc<Session>) {
++    ctx.normal.set_visible(false);
++    ctx.body.append(&session.widget);
++    *ctx.admin.borrow_mut() = Some(session);
++    if let Some(deck) = ctx.deck.upgrade() {
++        deck.layout();
++    }
++}
++
++pub(super) struct Session {
++    widget: gtk::Box,
++    connection: Option<Arc<Mutex<Connection>>>,
++    location: gtk::Entry,
++    folder: RefCell<PathBuf>,
++    names: gtk::StringList,
++    selection: gtk::SingleSelection,
++    status: gtk::Label,
++    pages: gtk::Stack,
++    editor: gtk::TextView,
++    editing: RefCell<Option<(PathBuf, String)>>,
++}
++
++impl Drop for Session {
++    fn drop(&mut self) {
++        // Closing the last sender delivers EOF. Never wait for the child on GTK.
++        if let Some(pipe) = self.connection.take() {
++            gio::spawn_blocking(move || drop(pipe));
++        }
++    }
++}
++
++#[derive(Clone, Copy)]
++enum Action {
++    Folder,
++    File,
++    Copy,
++    Move,
++    Rename,
++    Delete,
++}
++
++impl Session {
++    fn new(connection: Connection) -> Rc<Self> {
++        let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
++        widget.add_css_class("ufm-admin-pane");
++        widget.set_vexpand(true);
++        let location = gtk::Entry::new();
++        location.set_placeholder_text(Some(&tr("Absolute path")));
++        location.set_hexpand(true);
++        let names = gtk::StringList::new(&[]);
++        let selection = gtk::SingleSelection::new(Some(names.clone()));
++        selection.set_autoselect(false);
++        let factory = gtk::SignalListItemFactory::new();
++        factory.connect_setup(|_, item| {
++            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
++            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
++            row.set_margin_top(6);
++            row.set_margin_bottom(6);
++            row.set_margin_start(10);
++            row.append(&gtk::Image::new());
++            let label = gtk::Label::new(None);
++            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
++            row.append(&label);
++            item.set_child(Some(&row));
++        });
++        factory.connect_bind(|_, item| {
++            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
++            let name = item
++                .item()
++                .unwrap()
++                .downcast::<gtk::StringObject>()
++                .unwrap()
++                .string();
++            let row = item.child().unwrap();
++            row.first_child()
++                .unwrap()
++                .downcast::<gtk::Image>()
++                .unwrap()
++                .set_icon_name(Some(if name.starts_with('/') {
++                    "folder-symbolic"
++                } else {
++                    "text-x-generic-symbolic"
++                }));
++            row.last_child()
++                .unwrap()
++                .downcast::<gtk::Label>()
++                .unwrap()
++                .set_label(name.trim_start_matches('/'));
++        });
++        let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
++        let status = gtk::Label::new(None);
++        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
++        status.add_css_class("dim-label");
++        let pages = gtk::Stack::new();
++        pages.set_vexpand(true);
++        widget.append(&pages);
++        widget.append(&status);
++        let editor = gtk::TextView::builder()
++            .monospace(true)
++            .left_margin(12)
++            .right_margin(12)
++            .top_margin(8)
++            .build();
++        let s = Rc::new(Self {
++            widget,
++            connection: Some(Arc::new(Mutex::new(connection))),
++            folder: RefCell::new("/".into()),
++            location,
++            names,
++            selection,
++            status,
++            pages,
++            editor,
++            editing: RefCell::new(None),
++        });
++        let files = gtk::Box::new(gtk::Orientation::Vertical, 4);
++        let path = gtk::Box::new(gtk::Orientation::Horizontal, 4);
++        s.button(&path, "go-up-symbolic", mark("Parent Folder"), |s| {
++            let parent = s.folder.borrow().parent().map(Path::to_owned);
++            if let Some(p) = parent {
++                s.run(Request::List(p))
++            }
++        });
++        path.append(&s.location);
++        s.button(&path, "view-refresh-symbolic", mark("Reload"), |s| {
++            s.reload()
++        });
++        let weak = Rc::downgrade(&s);
++        s.location.connect_activate(move |entry| {
++            if let Some(s) = weak.upgrade() {
++                s.run(Request::List(PathBuf::from(entry.text().as_str())))
++            }
++        });
++        files.append(&path);
++        let weak = Rc::downgrade(&s);
++        list.connect_activate(move |_, i| {
++            if let Some(s) = weak.upgrade()
++                && let Some(name) = s.names.string(i)
++            {
++                let p = s.folder.borrow().join(name.trim_start_matches('/'));
++                s.run(if name.starts_with('/') {
++                    Request::List(p)
++                } else {
++                    Request::Read(p)
++                });
++            }
++        });
++        files.append(
++            &gtk::ScrolledWindow::builder()
++                .vexpand(true)
++                .child(&list)
++                .build(),
++        );
++        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 2);
++        tools.add_css_class("toolbar");
++        for (icon, label, action) in [
++            ("folder-new-symbolic", mark("New Folder"), Action::Folder),
++            ("document-new-symbolic", mark("New File"), Action::File),
++            ("edit-copy-symbolic", mark("Copy To…"), Action::Copy),
++            ("go-jump-symbolic", mark("Move To…"), Action::Move),
++            ("document-edit-symbolic", mark("Rename"), Action::Rename),
++            (
++                "user-trash-symbolic",
++                mark("Delete Permanently"),
++                Action::Delete,
++            ),
++        ] {
++            s.button(&tools, icon, label, move |s| s.prompt(action, label));
++        }
++        files.append(&tools);
++        s.pages.add_named(&files, Some("files"));
++        let edit = gtk::Box::new(gtk::Orientation::Vertical, 4);
++        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
++        s.button(&controls, "go-previous-symbolic", mark("Cancel"), |s| {
++            s.reload()
++        });
++        s.button(&controls, "document-save-symbolic", mark("Save"), |s| {
++            let Some((path, original)) = s.editing.borrow().clone() else {
++                return;
++            };
++            let buffer = s.editor.buffer();
++            let (start, end) = buffer.bounds();
++            s.run(Request::Save(
++                path,
++                original,
++                buffer.text(&start, &end, true).into(),
++            ));
++        });
++        edit.append(&controls);
++        edit.append(
++            &gtk::ScrolledWindow::builder()
++                .vexpand(true)
++                .child(&s.editor)
++                .build(),
++        );
++        s.pages.add_named(&edit, Some("edit"));
++        s
++    }
++
++    fn button(
++        self: &Rc<Self>,
++        row: &gtk::Box,
++        icon: &str,
++        label: &str,
++        action: impl Fn(&Rc<Self>) + 'static,
++    ) {
++        let button = gtk::Button::from_icon_name(icon);
++        button.set_tooltip_text(Some(&tr(label)));
++        button.add_css_class("flat");
++        let weak = Rc::downgrade(self);
++        button.connect_clicked(move |_| {
++            if let Some(s) = weak.upgrade() {
++                action(&s)
++            }
++        });
++        row.append(&button);
++    }
++
++    pub(super) fn focus(&self) {
++        if self.editing.borrow().is_none() {
++            self.location.grab_focus();
++            self.location.select_region(0, -1);
++        }
++    }
++
++    pub(super) fn visit(self: &Rc<Self>, loc: &Location) {
++        if self.editing.borrow().is_some() {
++            self.status
++                .set_label(&tr("Save or cancel the current edit first."));
++            return;
++        }
++        if let Some(path) = loc.as_path() {
++            self.run(Request::List(path.to_owned()))
++        } else {
++            self.status
++                .set_label(&tr("Administrator Mode only supports local folders."));
++        }
++    }
++
++    fn reload(self: &Rc<Self>) {
++        let folder = self.folder.borrow().clone();
++        self.run(Request::List(folder));
++    }
++
++    fn run(self: &Rc<Self>, request: Request) {
++        if !self.pages.is_sensitive() {
++            return;
++        }
++        self.pages.set_sensitive(false);
++        self.status.set_label(&tr("Working…"));
++        let pipe = self.connection.as_ref().unwrap().clone();
++        let weak = Rc::downgrade(self);
++        glib::spawn_future_local(async move {
++            let result = gio::spawn_blocking(move || pipe.lock().unwrap().call(request)).await;
++            let Some(s) = weak.upgrade() else { return };
++            s.pages.set_sensitive(true);
++            match result {
++                Ok(Ok(Ok(Reply::Listing(path, rows)))) => {
++                    s.editing.borrow_mut().take();
++                    s.editor.buffer().set_text("");
++                    s.location.set_text(&path.to_string_lossy());
++                    *s.folder.borrow_mut() = path;
++                    let names: Vec<_> = rows
++                        .into_iter()
++                        .map(|(name, dir)| if dir { format!("/{name}") } else { name })
++                        .collect();
++                    let refs: Vec<_> = names.iter().map(String::as_str).collect();
++                    s.names.splice(0, s.names.n_items(), &refs);
++                    s.pages.set_visible_child_name("files");
++                    s.status.set_label(&tr("Administrator Mode"));
++                }
++                Ok(Ok(Ok(Reply::Text(path, value)))) => {
++                    s.status.set_label(&path.to_string_lossy());
++                    s.editor.buffer().set_text(&value);
++                    *s.editing.borrow_mut() = Some((path, value));
++                    s.pages.set_visible_child_name("edit");
++                    s.editor.grab_focus();
++                }
++                Ok(Ok(Ok(Reply::Done))) => s.reload(),
++                Ok(Ok(Err(e))) => {
++                    s.location.set_text(&s.folder.borrow().to_string_lossy());
++                    s.status
++                        .set_label(&format!("{} · {e}", tr("Could not complete the operation")));
++                }
++                _ => s
++                    .status
++                    .set_label(&tr("Administrator connection closed. Exit and try again.")),
++            }
++        });
++    }
++
++    fn prompt(self: &Rc<Self>, action: Action, label: &str) {
++        let folder = self.folder.borrow().clone();
++        let name = (self.selection.selected() != gtk::INVALID_LIST_POSITION)
++            .then(|| self.names.string(self.selection.selected()))
++            .flatten()
++            .map(|s| s.trim_start_matches('/').to_owned());
++        let create = matches!(action, Action::Folder | Action::File);
++        if !create && name.is_none() {
++            self.status.set_label(&tr("Select a file or folder first."));
++            return;
++        }
++        let source = folder.join(name.unwrap_or_default());
++        let delete = matches!(action, Action::Delete);
++        let full = matches!(action, Action::Copy | Action::Move);
++        let dialog = adw::AlertDialog::new(Some(&tr(label)), None);
++        let entry = gtk::Entry::new();
++        if delete {
++            dialog.set_body(
++                &tr("Permanently delete {path} and all its contents?")
++                    .replace("{path}", &source.to_string_lossy()),
++            );
++        } else {
++            if full {
++                dialog.set_body(&tr(
++                    "Enter the full destination path, including the new name.",
++                ));
++            }
++            if !create {
++                entry.set_text(&if full {
++                    source.to_string_lossy()
++                } else {
++                    source.file_name().unwrap().to_string_lossy()
++                });
++            }
++            dialog.set_extra_child(Some(&entry));
++        }
++        dialog.add_response("cancel", &tr("Cancel"));
++        dialog.add_response("ok", &tr(label));
++        dialog.set_close_response("cancel");
++        dialog.set_response_appearance(
++            "ok",
++            if delete {
++                adw::ResponseAppearance::Destructive
++            } else {
++                adw::ResponseAppearance::Suggested
++            },
++        );
++        let weak = Rc::downgrade(self);
++        dialog.connect_response(Some("ok"), move |_, _| {
++            let Some(s) = weak.upgrade() else { return };
++            if delete {
++                s.run(Request::Delete(source.clone()));
++                return;
++            }
++            let name = entry.text();
++            let invalid = if full {
++                !Path::new(name.as_str()).is_absolute()
++            } else {
++                matches!(name.as_str(), "" | "." | "..") || name.contains('/')
++            };
++            if invalid {
++                s.status.set_label(&tr("Invalid name or path"));
++                return;
++            }
++            let target = folder.join(name.as_str());
++            s.run(match action {
++                Action::File | Action::Folder => {
++                    Request::Create(target, matches!(action, Action::Folder))
++                }
++                Action::Copy => Request::Copy(source.clone(), target),
++                _ => Request::Move(source.clone(), target),
++            });
++        });
++        dialog.present(Some(&self.widget));
++    }
++}
++
++#[cfg(test)]
++pub(super) fn fixture() -> Rc<Session> {
++    let mut child = Command::new("cat")
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .spawn()
++        .unwrap();
++    let replies = BufReader::new(child.stdout.take().unwrap());
++    Session::new(Connection { child, replies })
++}
+diff --git a/crates/ufm-core/src/admin.rs b/crates/ufm-core/src/admin.rs
+new file mode 100644
+index 0000000..cd9dddb
+--- /dev/null
++++ b/crates/ufm-core/src/admin.rs
+@@ -0,0 +1,48 @@
++//! Private, line-framed protocol between one tab and its polkit child.
++//! No application launcher, command strings or shared listening socket.
++use serde::{Deserialize, Serialize};
++use std::io::{self, BufRead, Write};
++use std::path::PathBuf;
++
++pub const MAX_TEXT: usize = 1024 * 1024;
++const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
++
++#[derive(Debug, Serialize, Deserialize)]
++pub enum Request {
++    List(PathBuf),
++    Create(PathBuf, bool),
++    Copy(PathBuf, PathBuf),
++    Move(PathBuf, PathBuf),
++    Delete(PathBuf),
++    Read(PathBuf),
++    Save(PathBuf, String, String),
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++pub enum Reply {
++    Ready,
++    Listing(PathBuf, Vec<(String, bool)>),
++    Text(PathBuf, String),
++    Done,
++}
++
++pub type Response = Result<Reply, String>;
++
++pub fn send(mut out: impl Write, value: &impl Serialize) -> io::Result<()> {
++    let bytes = serde_json::to_vec(value)?;
++    if bytes.len() as u64 >= MAX_MESSAGE {
++        return Err(io::ErrorKind::InvalidData.into());
++    }
++    out.write_all(&bytes)?;
++    out.write_all(b"\n")?;
++    out.flush()
++}
++
++pub fn receive<T: serde::de::DeserializeOwned>(input: impl BufRead) -> io::Result<T> {
++    let mut bytes = Vec::new();
++    input.take(MAX_MESSAGE).read_until(b'\n', &mut bytes)?;
++    if bytes.last() != Some(&b'\n') {
++        return Err(io::ErrorKind::UnexpectedEof.into());
++    }
++    Ok(serde_json::from_slice(&bytes)?)
++}
+--- a/po/cs.po
++++ b/po/cs.po
+@@ -712,3 +712,79 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr "Bezpečně odpojit místní svazek."
++
++msgid "{size} Volume"
++msgstr "Svazek {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Vstoupit do režimu správce"
++
++msgid "Administrator Mode"
++msgstr "Režim správce"
++
++msgid "Exit"
++msgstr "Ukončit"
++
++msgid "Exit Administrator Mode"
++msgstr "Ukončit režim správce"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr "Ověření správce bylo zrušeno nebo se nezdařilo."
++
++msgid "Absolute path"
++msgstr "Absolutní cesta"
++
++msgid "Parent Folder"
++msgstr "Nadřazená složka"
++
++msgid "Reload"
++msgstr "Načíst znovu"
++
++msgid "New File"
++msgstr "Nový soubor"
++
++msgid "Copy To…"
++msgstr "Kopírovat do…"
++
++msgid "Move To…"
++msgstr "Přesunout do…"
++
++msgid "Rename"
++msgstr "Přejmenovat"
++
++msgid "Save"
++msgstr "Uložit"
++
++msgid "Save or cancel the current edit first."
++msgstr "Nejdříve úpravy uložte nebo zrušte."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "Režim správce podporuje pouze místní složky."
++
++msgid "Working…"
++msgstr "Pracuji…"
++
++msgid "Could not complete the operation"
++msgstr "Operaci se nepodařilo dokončit"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Spojení se správcem bylo ukončeno. Ukončete režim správce a zkuste to znovu."
++
++msgid "Select a file or folder first."
++msgstr "Nejdříve vyberte soubor nebo složku."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "Trvale smazat {path} a veškerý obsah?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Zadejte úplnou cílovou cestu včetně nového názvu."
++
++msgid "Invalid name or path"
++msgstr "Neplatný název nebo cesta"
++
++msgid "Paired tab"
++msgstr "Spárovaná karta"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Pro správu chráněných souborů na této kartě se ověřte."
+--- a/po/de.po
++++ b/po/de.po
+@@ -703,3 +703,83 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "{size}-Datenträger"
++
++msgid "Enter Administrator Mode"
++msgstr "Administratormodus aktivieren"
++
++msgid "Administrator Mode"
++msgstr "Administratormodus"
++
++msgid "Exit"
++msgstr "Beenden"
++
++msgid "Exit Administrator Mode"
++msgstr "Administratormodus beenden"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr ""
++"Die Administratorlegitimierung wurde abgebrochen oder ist fehlgeschlagen."
++
++msgid "Absolute path"
++msgstr "Absoluter Pfad"
++
++msgid "Parent Folder"
++msgstr "Übergeordneter Ordner"
++
++msgid "Reload"
++msgstr "Neu laden"
++
++msgid "New File"
++msgstr "Neue Datei"
++
++msgid "Copy To…"
++msgstr "Kopieren nach…"
++
++msgid "Move To…"
++msgstr "Verschieben nach…"
++
++msgid "Rename"
++msgstr "Umbenennen"
++
++msgid "Save"
++msgstr "Speichern"
++
++msgid "Save or cancel the current edit first."
++msgstr "Speichern oder verwerfen Sie zuerst die Änderungen."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "Der Administratormodus unterstützt nur lokale Ordner."
++
++msgid "Working…"
++msgstr "Wird bearbeitet…"
++
++msgid "Could not complete the operation"
++msgstr "Vorgang konnte nicht abgeschlossen werden"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Administratorverbindung geschlossen. Beenden Sie den Modus und versuchen Sie"
++" es erneut."
++
++msgid "Select a file or folder first."
++msgstr "Wählen Sie zuerst eine Datei oder einen Ordner aus."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "{path} und den gesamten Inhalt dauerhaft löschen?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr ""
++"Geben Sie den vollständigen Zielpfad einschließlich des neuen Namens ein."
++
++msgid "Invalid name or path"
++msgstr "Ungültiger Name oder Pfad"
++
++msgid "Paired tab"
++msgstr "Gekoppelter Reiter"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr ""
++"Legitimieren Sie sich, um geschützte Dateien in diesem Reiter zu verwalten."
+--- a/po/es.po
++++ b/po/es.po
+@@ -708,3 +708,79 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "Volumen de {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Entrar en modo administrador"
++
++msgid "Administrator Mode"
++msgstr "Modo administrador"
++
++msgid "Exit"
++msgstr "Salir"
++
++msgid "Exit Administrator Mode"
++msgstr "Salir del modo administrador"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr "La autenticación del administrador se canceló o falló."
++
++msgid "Absolute path"
++msgstr "Ruta absoluta"
++
++msgid "Parent Folder"
++msgstr "Carpeta superior"
++
++msgid "Reload"
++msgstr "Recargar"
++
++msgid "New File"
++msgstr "Archivo nuevo"
++
++msgid "Copy To…"
++msgstr "Copiar a…"
++
++msgid "Move To…"
++msgstr "Mover a…"
++
++msgid "Rename"
++msgstr "Renombrar"
++
++msgid "Save"
++msgstr "Guardar"
++
++msgid "Save or cancel the current edit first."
++msgstr "Guarde o cancele primero la edición actual."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "El modo administrador solo admite carpetas locales."
++
++msgid "Working…"
++msgstr "Procesando…"
++
++msgid "Could not complete the operation"
++msgstr "No se pudo completar la operación"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Se cerró la conexión de administrador. Salga del modo y vuelva a intentarlo."
++
++msgid "Select a file or folder first."
++msgstr "Seleccione primero un archivo o una carpeta."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "¿Eliminar permanentemente {path} y todo su contenido?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Introduzca la ruta de destino completa, incluido el nombre nuevo."
++
++msgid "Invalid name or path"
++msgstr "Nombre o ruta no válidos"
++
++msgid "Paired tab"
++msgstr "Pestaña vinculada"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Autentíquese para gestionar los archivos protegidos de esta pestaña."
+--- a/po/fr.po
++++ b/po/fr.po
+@@ -672,3 +672,79 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "Volume de {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Activer le mode administrateur"
++
++msgid "Administrator Mode"
++msgstr "Mode administrateur"
++
++msgid "Exit"
++msgstr "Quitter"
++
++msgid "Exit Administrator Mode"
++msgstr "Quitter le mode administrateur"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr "L’authentification de l’administrateur a été annulée ou a échoué."
++
++msgid "Absolute path"
++msgstr "Chemin absolu"
++
++msgid "Parent Folder"
++msgstr "Dossier parent"
++
++msgid "Reload"
++msgstr "Recharger"
++
++msgid "New File"
++msgstr "Nouveau fichier"
++
++msgid "Copy To…"
++msgstr "Copier vers…"
++
++msgid "Move To…"
++msgstr "Déplacer vers…"
++
++msgid "Rename"
++msgstr "Renommer"
++
++msgid "Save"
++msgstr "Enregistrer"
++
++msgid "Save or cancel the current edit first."
++msgstr "Enregistrez ou annulez d’abord les modifications."
++
++msgid "Administrator Mode only supports local folders."
++msgstr ""
++"Le mode administrateur prend uniquement en charge les dossiers locaux."
++
++msgid "Working…"
++msgstr "Traitement en cours…"
++
++msgid "Could not complete the operation"
++msgstr "Impossible de terminer l’opération"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr "Connexion administrateur fermée. Quittez le mode et réessayez."
++
++msgid "Select a file or folder first."
++msgstr "Sélectionnez d’abord un fichier ou un dossier."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "Supprimer définitivement {path} et tout son contenu ?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Saisissez le chemin de destination complet, y compris le nouveau nom."
++
++msgid "Invalid name or path"
++msgstr "Nom ou chemin non valide"
++
++msgid "Paired tab"
++msgstr "Onglet associé"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Authentifiez-vous pour gérer les fichiers protégés dans cet onglet."
+--- a/po/it.po
++++ b/po/it.po
+@@ -713,3 +713,78 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "Volume da {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Attiva modalità amministratore"
++
++msgid "Administrator Mode"
++msgstr "Modalità amministratore"
++
++msgid "Exit"
++msgstr "Esci"
++
++msgid "Exit Administrator Mode"
++msgstr "Esci dalla modalità amministratore"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr "Autenticazione amministratore annullata o non riuscita."
++
++msgid "Absolute path"
++msgstr "Percorso assoluto"
++
++msgid "Parent Folder"
++msgstr "Cartella superiore"
++
++msgid "Reload"
++msgstr "Ricarica"
++
++msgid "New File"
++msgstr "Nuovo file"
++
++msgid "Copy To…"
++msgstr "Copia in…"
++
++msgid "Move To…"
++msgstr "Sposta in…"
++
++msgid "Rename"
++msgstr "Rinomina"
++
++msgid "Save"
++msgstr "Salva"
++
++msgid "Save or cancel the current edit first."
++msgstr "Prima salvare o annullare le modifiche."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "La modalità amministratore supporta solo le cartelle locali."
++
++msgid "Working…"
++msgstr "In corso…"
++
++msgid "Could not complete the operation"
++msgstr "Impossibile completare l’operazione"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr "Connessione amministratore chiusa. Uscire dalla modalità e riprovare."
++
++msgid "Select a file or folder first."
++msgstr "Selezionare prima un file o una cartella."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "Eliminare definitivamente {path} e tutto il suo contenuto?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Inserire il percorso di destinazione completo, incluso il nuovo nome."
++
++msgid "Invalid name or path"
++msgstr "Nome o percorso non valido"
++
++msgid "Paired tab"
++msgstr "Scheda associata"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Autenticarsi per gestire i file protetti in questa scheda."
+--- a/po/pl.po
++++ b/po/pl.po
+@@ -713,3 +713,80 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "Wolumin {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Włącz tryb administratora"
++
++msgid "Administrator Mode"
++msgstr "Tryb administratora"
++
++msgid "Exit"
++msgstr "Zakończ"
++
++msgid "Exit Administrator Mode"
++msgstr "Zakończ tryb administratora"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr ""
++"Uwierzytelnienie administratora zostało anulowane lub się nie powiodło."
++
++msgid "Absolute path"
++msgstr "Ścieżka bezwzględna"
++
++msgid "Parent Folder"
++msgstr "Katalog nadrzędny"
++
++msgid "Reload"
++msgstr "Wczytaj ponownie"
++
++msgid "New File"
++msgstr "Nowy plik"
++
++msgid "Copy To…"
++msgstr "Skopiuj do…"
++
++msgid "Move To…"
++msgstr "Przenieś do…"
++
++msgid "Rename"
++msgstr "Zmień nazwę"
++
++msgid "Save"
++msgstr "Zapisz"
++
++msgid "Save or cancel the current edit first."
++msgstr "Najpierw zapisz lub anuluj zmiany."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "Tryb administratora obsługuje tylko lokalne katalogi."
++
++msgid "Working…"
++msgstr "Przetwarzanie…"
++
++msgid "Could not complete the operation"
++msgstr "Nie udało się ukończyć działania"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Połączenie administratora zamknięte. Wyjdź z trybu i spróbuj ponownie."
++
++msgid "Select a file or folder first."
++msgstr "Najpierw wybierz plik lub katalog."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "Trwale usunąć {path} wraz z całą zawartością?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Podaj pełną ścieżkę docelową wraz z nową nazwą."
++
++msgid "Invalid name or path"
++msgstr "Nieprawidłowa nazwa lub ścieżka"
++
++msgid "Paired tab"
++msgstr "Sparowana karta"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Uwierzytelnij się, aby zarządzać chronionymi plikami w tej karcie."
+--- a/po/sk.po
++++ b/po/sk.po
+@@ -712,3 +712,79 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "Zväzok {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Vstúpiť do režimu správcu"
++
++msgid "Administrator Mode"
++msgstr "Režim správcu"
++
++msgid "Exit"
++msgstr "Ukončiť"
++
++msgid "Exit Administrator Mode"
++msgstr "Ukončiť režim správcu"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr "Overenie správcu bolo zrušené alebo zlyhalo."
++
++msgid "Absolute path"
++msgstr "Absolútna cesta"
++
++msgid "Parent Folder"
++msgstr "Nadradený priečinok"
++
++msgid "Reload"
++msgstr "Znova načítať"
++
++msgid "New File"
++msgstr "Nový súbor"
++
++msgid "Copy To…"
++msgstr "Kopírovať do…"
++
++msgid "Move To…"
++msgstr "Presunúť do…"
++
++msgid "Rename"
++msgstr "Premenovať"
++
++msgid "Save"
++msgstr "Uložiť"
++
++msgid "Save or cancel the current edit first."
++msgstr "Najskôr úpravy uložte alebo zrušte."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "Režim správcu podporuje iba miestne priečinky."
++
++msgid "Working…"
++msgstr "Pracujem…"
++
++msgid "Could not complete the operation"
++msgstr "Operáciu sa nepodarilo dokončiť"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Spojenie so správcom sa ukončilo. Ukončite režim správcu a skúste to znova."
++
++msgid "Select a file or folder first."
++msgstr "Najskôr vyberte súbor alebo priečinok."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "Natrvalo odstrániť {path} a celý obsah?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Zadajte celú cieľovú cestu vrátane nového názvu."
++
++msgid "Invalid name or path"
++msgstr "Neplatný názov alebo cesta"
++
++msgid "Paired tab"
++msgstr "Spárovaná karta"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Na správu chránených súborov na tejto karte overte svoju totožnosť."
+--- a/po/de_CH.po
++++ b/po/de_CH.po
+@@ -703,3 +703,83 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "{size}-Datenträger"
++
++msgid "Enter Administrator Mode"
++msgstr "Administratormodus aktivieren"
++
++msgid "Administrator Mode"
++msgstr "Administratormodus"
++
++msgid "Exit"
++msgstr "Beenden"
++
++msgid "Exit Administrator Mode"
++msgstr "Administratormodus beenden"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr ""
++"Die Administratorlegitimierung wurde abgebrochen oder ist fehlgeschlagen."
++
++msgid "Absolute path"
++msgstr "Absoluter Pfad"
++
++msgid "Parent Folder"
++msgstr "Übergeordneter Ordner"
++
++msgid "Reload"
++msgstr "Neu laden"
++
++msgid "New File"
++msgstr "Neue Datei"
++
++msgid "Copy To…"
++msgstr "Kopieren nach…"
++
++msgid "Move To…"
++msgstr "Verschieben nach…"
++
++msgid "Rename"
++msgstr "Umbenennen"
++
++msgid "Save"
++msgstr "Speichern"
++
++msgid "Save or cancel the current edit first."
++msgstr "Speichern oder verwerfen Sie zuerst die Änderungen."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "Der Administratormodus unterstützt nur lokale Ordner."
++
++msgid "Working…"
++msgstr "Wird bearbeitet…"
++
++msgid "Could not complete the operation"
++msgstr "Vorgang konnte nicht abgeschlossen werden"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Administratorverbindung geschlossen. Beenden Sie den Modus und versuchen Sie"
++" es erneut."
++
++msgid "Select a file or folder first."
++msgstr "Wählen Sie zuerst eine Datei oder einen Ordner aus."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "{path} und den gesamten Inhalt dauerhaft löschen?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr ""
++"Geben Sie den vollständigen Zielpfad einschließlich des neuen Namens ein."
++
++msgid "Invalid name or path"
++msgstr "Ungültiger Name oder Pfad"
++
++msgid "Paired tab"
++msgstr "Gekoppelter Reiter"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr ""
++"Legitimieren Sie sich, um geschützte Dateien in diesem Reiter zu verwalten."
+--- a/po/es_MX.po
++++ b/po/es_MX.po
+@@ -708,3 +708,79 @@
+ 
+ msgid "Safely unmount a local volume."
+ msgstr ""
++
++msgid "{size} Volume"
++msgstr "Volumen de {size}"
++
++msgid "Enter Administrator Mode"
++msgstr "Entrar en modo administrador"
++
++msgid "Administrator Mode"
++msgstr "Modo administrador"
++
++msgid "Exit"
++msgstr "Salir"
++
++msgid "Exit Administrator Mode"
++msgstr "Salir del modo administrador"
++
++msgid "Administrator authentication was cancelled or failed."
++msgstr "La autenticación del administrador se canceló o falló."
++
++msgid "Absolute path"
++msgstr "Ruta absoluta"
++
++msgid "Parent Folder"
++msgstr "Carpeta superior"
++
++msgid "Reload"
++msgstr "Recargar"
++
++msgid "New File"
++msgstr "Archivo nuevo"
++
++msgid "Copy To…"
++msgstr "Copiar a…"
++
++msgid "Move To…"
++msgstr "Mover a…"
++
++msgid "Rename"
++msgstr "Renombrar"
++
++msgid "Save"
++msgstr "Guardar"
++
++msgid "Save or cancel the current edit first."
++msgstr "Guarde o cancele primero la edición actual."
++
++msgid "Administrator Mode only supports local folders."
++msgstr "El modo administrador solo admite carpetas locales."
++
++msgid "Working…"
++msgstr "Procesando…"
++
++msgid "Could not complete the operation"
++msgstr "No se pudo completar la operación"
++
++msgid "Administrator connection closed. Exit and try again."
++msgstr ""
++"Se cerró la conexión de administrador. Salga del modo y vuelva a intentarlo."
++
++msgid "Select a file or folder first."
++msgstr "Seleccione primero un archivo o una carpeta."
++
++msgid "Permanently delete {path} and all its contents?"
++msgstr "¿Eliminar permanentemente {path} y todo su contenido?"
++
++msgid "Enter the full destination path, including the new name."
++msgstr "Introduzca la ruta de destino completa, incluido el nombre nuevo."
++
++msgid "Invalid name or path"
++msgstr "Nombre o ruta no válidos"
++
++msgid "Paired tab"
++msgstr "Pestaña vinculada"
++
++msgid "Authenticate to manage protected files in this tab."
++msgstr "Autentíquese para gestionar los archivos protegidos de esta pestaña."

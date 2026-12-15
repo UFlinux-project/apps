@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=19
+pkgrel=21
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -97,6 +97,7 @@ source="
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
+	live-session.patch
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -275,4 +276,5 @@ sha512sums="
 1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
 4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
 5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py
+01511ce0afb694c18a963465dce83a95c6e141a75a8ebfe8b4d882fdc398ccdc635beb348fe1c09d396990074ece711f38c39f696ac9b6f6bdd9d904bf42f084  live-session.patch
 "
