@@ -19,9 +19,9 @@
 # releases, and scripts/update-hardinfo2.py only moves it when the sha512 of the
 # matching archive has been recomputed.
 pkgname=uflinux-hardinfo2
-_commit="9afa0b02e530bec615696a9eaab3cc2f942e095e"
-pkgver=2.3.2
-pkgrel=5
+_commit="56368d1b19fff7ae7548fcd5999b85174c2df42e"
+pkgver=2.3.5
+pkgrel=0
 pkgdesc="UFlinux System Information and hardware benchmarks"
 url="https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -172,5 +172,5 @@ doc() {
 # off, since the script is a single file that only matters to someone who
 # already installed the program, and abuild warns (but does not fail) about it.
 sha512sums="
-504c11a6dd6d237811711872e3443794a8ece74ae6fad2797257475cd3dac0aaec8f6c22fc309954c0797eecf0ae6e33e7820a4fcd14d88b4c4899fbc3c274d8  uflinux-hardinfo2-9afa0b02e530bec615696a9eaab3cc2f942e095e.tar.gz
+16e5abed83eb512758b8496d40d7e9ab8f642aa5f79fa81f46b817886d45e4181311c7250e366665e2c8567f25d804feb20867cae73ff08e25531ee4b4f6d610  uflinux-hardinfo2-56368d1b19fff7ae7548fcd5999b85174c2df42e.tar.gz
 "
