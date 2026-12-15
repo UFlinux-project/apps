@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=10
+pkgrel=11
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -35,7 +35,7 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 	$pkgname-system:system $pkgname-vaapi:vaapi"
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
-_commit="92147c43a18c7a35ed69b0fadc867fcb4741b9d8"
+_commit="0abce8203e5fabcd2915101483ca53a9439a0e6c"
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
@@ -217,5 +217,5 @@ vaapi() {
 }
 
 sha512sums="
-5f451222d0f5e9d80007a3763317ce41d553d18b77f06b8ac9b6d00b1560183acff94cd2bb27b62dff85b943c869091c965e5ad3ea923c7016d4b9c017424fff  uflinux-rds-92147c43a18c7a35ed69b0fadc867fcb4741b9d8.tar.gz
+4e916f889a3d42aa358dd2bee58b18b70927926ae807f9f71964105bd1b5ee25efa4101aa563863493e6dd046cb95a1698a861feaed360b596919aeb9fd64532  uflinux-rds-0abce8203e5fabcd2915101483ca53a9439a0e6c.tar.gz
 "
