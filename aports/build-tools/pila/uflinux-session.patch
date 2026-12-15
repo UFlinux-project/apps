@@ -114,3 +114,28 @@
 +        crate::state::forget_mapped(surface.wl_surface());
      }
  }
+--- a/tests/outputs.rs
++++ b/tests/outputs.rs
+@@ -1039,12 +1039,20 @@
+     config.apply();
+     client.flush();
+     client.wait_logged("config2", "Failed");
+-    // A custom mode the output doesn't have.
++    // Headless custom sizes are allowed only without a specific refresh.
+     let config = manager.create_configuration(last_serial(&client), &client.qh, "config3".into());
++    let a = config.enable_head(&head(&client, "A"), &client.qh, "config_head".into());
++    a.set_custom_mode(333, 222, 60_000);
++    config.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
++    config.apply();
++    client.flush();
++    client.wait_logged("config3", "Failed");
++    // Remote clients negotiate arbitrary bounded virtual display sizes.
++    let config = manager.create_configuration(last_serial(&client), &client.qh, "config4".into());
+     let a = config.enable_head(&head(&client, "A"), &client.qh, "config_head".into());
+     a.set_custom_mode(333, 222, 0);
+     config.enable_head(&head(&client, "B"), &client.qh, "config_head".into());
+     config.apply();
+     client.flush();
+-    client.wait_logged("config3", "Failed");
++    client.wait_logged("config4", "Succeeded");
+ }

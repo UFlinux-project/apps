@@ -1,0 +1,63 @@
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -69,11 +69,18 @@
+         self.cursor_status = image;
+         // Where the pointer is (Pila may draw it there). Smithay calls this
+         // with the pointer locked, so its location is asked for after.
++        if let Some(counts) = &mut self.cpu_counts {
++            counts.cursor_changes += 1;
++        }
++        if std::mem::replace(&mut self.cursor_idle, true) {
++            return;
++        }
+         self.loop_handle.insert_idle(|state| {
++            state.cursor_idle = false;
+             let at = state.pointer_location();
+             state.queue_redraw_pointer(at, at, crate::redraw::Content::Sure);
+         });
+-        self.wake.ping();
++        self.wake_for_redraw();
+     }
+ 
+     fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -263,6 +263,18 @@
+     fn redraw_pointer_moved(&mut self, from: Point<f64, Logical>) {
+         let to = self.pointer_location();
+         if to == from {
++            return;
++        }
++        // A surface cursor rounds the pointer in logical space before
++        // applying its hotspot and scale (cursor::surface). Named cursors
++        // keep fractional coordinates. Input was already delivered above.
++        if matches!(self.cursor_status, CursorImageStatus::Surface(_))
++            && from.to_i32_round::<i32>() == to.to_i32_round()
++            && self.dnd_icon.is_none()
++            && !self.shake_cursor.magnified()
++            && self.space.outputs().nth(1).is_none()
++            && self.surface_under(from).is_some_and(|s| Some(s) == self.surface_under(to))
++        {
+             return;
+         }
+         let drawn = self.backend.as_ref().is_some_and(|backend| {
+--- a/src/grabs/move_grab.rs
++++ b/src/grabs/move_grab.rs
+@@ -202,8 +202,15 @@
+         // Subpixel motion and clamped edges can repeat the same location.
+         // Always process the pointer and snap targets below.
+         if remap || current != Some(new_location) {
+-            data.map_window(self.window.clone(), new_location, true);
+-            data.keep_transients_above(&self.window);
++            if !remap
++                && data.space.elements().next_back() == Some(&self.window)
++                && data.focused_window().as_ref() == Some(&self.window)
++            {
++                data.move_window(&self.window, new_location);
++            } else {
++                data.map_window(self.window.clone(), new_location, true);
++                data.keep_transients_above(&self.window);
++            }
+             data.x11_window_moved(&self.window);
+         }
+ 

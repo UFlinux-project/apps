@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=17
+pkgrel=18
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -54,7 +54,7 @@ depends="uflinux-software-system=$pkgver-r$pkgrel uflinux-software-data=$pkgver-
 # runtime dependency of the helper subpackage), and metainfo is parsed here
 # rather than through libappstream, so libappstream would be a library and a
 # versioned catalogue this project does not publish.
-makedepends="cargo rust pkgconf gtk4.0-dev libadwaita-dev glib-dev gdk-pixbuf-dev
+makedepends="gettext gettext-dev make cargo rust pkgconf gtk4.0-dev libadwaita-dev glib-dev gdk-pixbuf-dev
 	flatpak-dev openssl-dev musl-dev python3"
 subpackages="$pkgname-dbg $pkgname-doc $pkgname-system:system $pkgname-data:data"
 # cargo fetch has to reach crates.io: the workspace commits Cargo.lock but not a
@@ -245,6 +245,9 @@ package() {
 		"$pkgdir/usr/lib/systemd/user/uflinux-software-refresh.timer"
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+	if [ -f po/Makefile ]; then
+		make -C po DESTDIR="$pkgdir" install
+	fi
 }
 system() {
 	pkgdesc="Privileged helper for UFlinux Software"

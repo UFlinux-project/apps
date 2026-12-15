@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=29
+pkgrel=30
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -26,7 +26,7 @@ depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-
 # libadwaita-dev: the workspace links libadwaita-sys, whose build script
 # pkg-configs for libadwaita-1 >= 1.9; without it the build dies in the
 # sys crate before cargo ever reaches our crates.
-makedepends="cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev
+makedepends="gettext gettext-dev make cargo cargo-auditable gtk4.0-dev gtk4-layer-shell-dev libadwaita-dev
 	glib-dev gdk-pixbuf-dev shared-mime-info pkgconf dbus"
 case "$CARCH:${UFLINUX_FILES_PGO:-1}" in
 	x86_64:1|aarch64:1)
@@ -166,6 +166,9 @@ package() {
 		"$pkgdir/usr/share/uflinux-files/davfs2.conf"
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+	if [ -f po/Makefile ]; then
+		make -C po DESTDIR="$pkgdir" install
+	fi
 }
 searchd() {
 	pkgdesc="Headless UFlinux file and application indexer"

@@ -530,3 +530,28 @@
 +impl XdgSystemBellHandler for Pila {
 +    fn ring(&mut self, _surface: Option<WlSurface>) {}
 +}
+--- a/tests/render.rs
++++ b/tests/render.rs
+@@ -196,3 +196,3 @@
+ #[test]
+-fn the_bell_flash_lightens_the_window() {
++fn the_system_bell_leaves_the_window_unchanged() {
+     let mut pila = TestPila::with_config("[animations]\nenabled = true\nspeed = 4\n");
+@@ -211,13 +211,6 @@
+     bell.ring(Some(&client.surface(a)));
+-    client.flush();
+-    let mut lighter = false;
+-    let started = std::time::Instant::now();
+-    while started.elapsed() < std::time::Duration::from_millis(400) && !lighter {
+-        let px = pila.pixel((x + 200) as f64, (y + 150) as f64);
+-        lighter = px[0] > base[0] + 10;
+-    }
+-    assert!(lighter, "no flash over {base:?}");
+-    pila.wait("the flash ends", |s| {
+-        window_in(s, "a").unwrap()["flashing"] == false
+-    });
++    // UFlinux acknowledges the request without animating or redrawing the window.
++    client.roundtrip();
++    assert_eq!(window_in(&pila.state(), "a").unwrap()["flashing"], false);
++    assert_eq!(pila.pixel((x + 200) as f64, (y + 150) as f64), base);
+     pila.settle();

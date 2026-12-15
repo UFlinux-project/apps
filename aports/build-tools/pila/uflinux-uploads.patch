@@ -1,0 +1,53 @@
+--- a/src/handlers/compositor.rs
++++ b/src/handlers/compositor.rs
+@@ -82,8 +82,6 @@
+         self.finish_resize_commit(surface);
+         crate::cursor::handle_commit(&self.cursor_status, surface);
+         self.handle_dnd_icon_commit(surface);
+-        // Before the redraw it asks for, so its frame finds the texture.
+-        self.upload_committed(surface);
+         self.redraw_committed(surface, before);
+         if let Some(window) = self.window_for_surface(&crate::redraw::root_surface(surface)) {
+             self.switcher_view_committed(&window);
+--- a/src/redraw.rs
++++ b/src/redraw.rs
+@@ -454,7 +454,13 @@
+         } else {
+             Content::Maybe
+         };
+-        let mut outputs = match (before, self.surface_outputs(surface)) {
++        // Reuse post-commit visibility. Callback-only commits have no new
++        // pixels. Frame construction still imports on a context or scale change.
++        let after = self.surface_outputs(surface);
++        if content == Content::Client && after.as_ref().is_some_and(|o| !o.is_empty()) {
++            self.upload_committed(surface);
++        }
++        let mut outputs = match (before, after) {
+             (Some(mut before), Some(after)) => {
+                 for output in after {
+                     if !before.contains(&output) {
+--- a/src/upload.rs
++++ b/src/upload.rs
+@@ -50,12 +50,6 @@
+         if self.is_locked() && !self.is_lock_surface(surface) {
+             return;
+         }
+-        if self
+-            .surface_outputs(surface)
+-            .is_none_or(|outputs| outputs.is_empty())
+-        {
+-            return;
+-        }
+         let frame = self.frames_drawn;
+         let uploaded = with_states(surface, |states| {
+             states
+@@ -101,6 +95,9 @@
+                 .set(Some(frame));
+         });
+         self.early_uploads += 1;
++        if let Some(counts) = &mut self.cpu_counts {
++            counts.uploads += 1;
++        }
+         self.record_upload(cpu, size);
+     }
+ 
