@@ -1,7 +1,7 @@
 # Maintainer: UFLinux contributors <noreply@uflinux.org>
 pkgname=uflinux-rds-moonlight
 pkgver=2026.12
-pkgrel=1
+pkgrel=2
 pkgdesc="Native Wolf GameStream server for UFLinux Remote Desktop"
 url="https://github.com/games-on-whales/wolf"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -28,6 +28,10 @@ export LIBCLANG_PATH=/usr/lib/llvm23/lib
 
 prepare() {
 	default_prepare
+	# native.diff also tells CMake to fetch reflect-cpp without its submodules. The one it
+	# carries is vcpkg, a package manager this build does not use, and on the emulated
+	# architectures cloning it is where the build dies: git's index-pack faults under
+	# QEMU ("cannot pread pack file: Bad address") partway through that repository.
 	patch -p1 < "$srcdir/native.diff"
 	patch -d "$srcdir/gst-wayland-display-$_display" -p1 < "$srcdir/wayland-musl.diff"
 	patch -d "$srcdir/gst-interpipe-$_interpipe" -p1 < "$srcdir/interpipe-stream-sync.diff"
@@ -101,7 +105,7 @@ sha512sums="
 2abc2eae492cae4a7fd236baeb19ef2fe966443662de0c757f07f4b85c9b003c987b6a3218fa352eb53199e590b6241e8d970e59e013d4f4c20c9e4dc259aaa6  wolf-1794ab4444981d4e03f71ab729f3a1d2cafcdf4b.tar.gz
 367c5eed8f28b685418b8cf88030e0fcc3b8f9d04e64dc34084b9271afd2d7d3315f7002c0ca35b81053cfa9793dde59a347878d885c189583fe2938a13019ff  gst-wayland-display-a4148c13a450388e5185fdbd3cb63275c85c1282.tar.gz
 c4a068ae3e4df9878f0b2e7b239877de9ed6a1877d9aaaa33bac523ecdcda72e352765c7f5cde1a4728f6a480aceaa52d6628a9c4b62752776f7af6a9a7ba930  gst-interpipe-0c454917cb3cf4f2b2f2729f5f72a4dee072c7c9.tar.gz
-a50796ef35920d2748ce7e4e4dfc94bc5a8e1e76e9dc9c2312c802df46486d25e8257c9c35de69122f8c6348aa07429c1870c8c02bc364b02b09b69c6b641337  native.diff
+50ff374af297e6bc31db2fe80676f472e045044686f2111ff1e8b33cabb94867a6bca375921c41132a99a85d278a72cc9336b180ccd5275093f1dd0087c6e9b8  native.diff
 b482b9fb8b0a6ed4aaf510d61e3da9db9d541043f21db0ba666d03bf3228cb5ef71708ac4564715e7297788cf53048a7bb50a08aa7c8ab90d756b2a4ade47e89  wayland-musl.diff
 aa160f3000e8c7104eb2170b15968286e3d52f459bf1818d7e197ae0ba673899d49f8018284b28f0e94a29cd5885c16d382973438db211dc565c7f2e95db73ee  interpipe-stream-sync.diff
 6b8d31038ca940a66c7978028484d0c51682b780993c63aba2a8e1d0b0dea8c82a13ddaa87f0ea8c0acaebd44ac7af0817d0d972812d88e9699328a4cf196c04  85-uflinux-wolf.rules
