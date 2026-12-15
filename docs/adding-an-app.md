@@ -233,49 +233,10 @@ variable to its two `cargo` invocations rather than exporting it; its PGO helper
 script does export it, safely, because a script is a child process and the value
 dies with it.
 
-Every shard uploads its own artifact, and `collect-packages.py` keeps the
-architectures strictly apart, because the same package name is expected to appear
-in several of them: `mission-center-1.2.0-r0.apk` is built once per architecture, and
-abuild builds `-doc` and the completion subpackages as `subpkgarch=noarch`, which
-the build stage files into the *building* architecture's directory anyway. Each
-architecture's directory is therefore self-contained, and `apk index
---rewrite-arch` gives those subpackages the real architecture, so a client needs
-only the one index. That is deliberate: a separate `noarch/` directory would work
-too, but it would make the landing page and the "Indexed for" list depend on
-whether a given package happened to have a subpackage.
+Each shard uploads its APKs. The shared publisher replaces the corresponding
+origins per architecture and carries forward all others. Update the shared
+publisher's application origin list and the image builder when adding a recipe.
 
-`publish` runs with `!cancelled()`, so a red shard no longer stops the rest of a
-release: the job collects the artifacts that did arrive and `build.py --stage
-index` fetches the deployed `APKINDEX.tar.gz` for each architecture, downloads the
-APKs it lists - keeping only entries whose origin is a recipe in this repository -
-and indexes them again beside the fresh ones. A package whose build failed
-therefore keeps the version clients already have instead of disappearing. Two
-consequences: a partial release must not *lose* a package, which is what
-`--expect-packages` is for (a scoped run fails if a name is neither built nor
-published), and the carried over APKs have to verify against the current signing
-key, so after rotating `APK_SIGNING_*` do a full release before relying on a
-partial one.
-
-## Required repository configuration
-
-GitHub Pages has to be enabled for the repository, with the workflow as the
-source. The workflow needs two secrets, both copied from the UFLinux repository,
-so this repository signs with the key UFLinux already trusts:
-
-- `APK_SIGNING_PRIVATE_KEY` — the contents of `signing/uflinux3.ec384`
-- `APK_SIGNING_PUBLIC_KEY` — the contents of `signing/uflinux3.ec384.pub`
-
-An ECDSA keypair over P-384, not RSA: `openssl ecparam -name secp384r1 -genkey
--noout` for the private half, `openssl pkey -pubout` for the public one.
-`abuild-keygen` cannot make this key, since it only ever runs `openssl genrsa`.
-The signature member is still named `.SIGN.RSA256.` whatever the key type, because
-apk-tools derives the required digest from that name and accepts only SHA-256.
-
-Both jobs need them, not just the one that publishes. abuild signs every package
-it builds and `apk index` verifies each package's own signature before it will
-describe it, so a build shard that cannot see the key signs with a throwaway of
-its own and the index then rejects its output as `BAD signature`. Since the index
-replaces the whole repository, a run that cannot sign must not publish either:
-`checks` fails such a run up front rather than after every package has been
-built, and without the secrets the index stage would otherwise generate a
-throwaway key that no existing client can verify.
+Configure `APK_SIGNING_PRIVATE_KEY`, `APK_SIGNING_PUBLIC_KEY` and the separate
+SFTP deployment credentials described in the
+[publisher guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/github-setup.md).

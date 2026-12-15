@@ -1,44 +1,26 @@
 # UFLinux Apps
 
 Applications for [UFLinux](https://github.com/UFlinux-project/uflinux),
-packaged as Alpine APKs and published as an APK repository on GitHub Pages.
+packaged as Alpine APKs and published to the unified UFLinux repository.
 
-Everything is built the way Alpine's own builders build it: an Alpine minirootfs
-is unpacked into a directory, `abuild` runs inside that chroot, and the resulting
-`.apk` files are indexed with `apk index` and signed with `abuild-sign`. There is
-no container runtime, no cross-compiler and no distro toolchain to maintain - the
-build host only needs root, `tar`, and `qemu-user` for the foreign architectures.
+Builds use Alpine minirootfs chroots with abuild and QEMU for foreign architectures.
+The local index stage creates a test repository. GitHub Actions sends verified
+packages to the shared APK v3 publisher.
 
 ## Using the repository
 
-On a UFLinux system (the exact commands are also on the landing page of the
-published site):
+UFLinux publishes applications, system packages, GPU drivers and kernels together.
+Keep the Alpine 3.25 main and community entries. On an existing 3.25 system,
+replace all previous UFLinux entries in `/etc/apk/repositories` and
+`/etc/apk/repositories.d/*.list` with this single line.
 
-```sh
-REPO="https://apps-repo.uflinux.org/apk/v3.25/uflinux-apps"
-doas wget -qO /etc/apk/keys/uflinux3.ec384.pub "$REPO/uflinux3.ec384.pub"
-# the web browser is signed by its own project, and indexed here as published
-doas wget -qO /etc/apk/keys/uflinux-webbrowser.ec384.pub "$REPO/uflinux-webbrowser.ec384.pub"
-# apk reads top-level *.list files from this directory, but no package creates it.
-doas mkdir -p /etc/apk/repositories.d
-printf '%s\n' "$REPO" | doas tee /etc/apk/repositories.d/uflinux-apps.list >/dev/null
-doas apk update
-doas apk add uflinux-software uflinux-files mission-center uflinux-hardinfo2 uflinux-rds uflinux-webbrowser
+```text
+v3 https://repo.uflinux.org/apk/v3.25/uflinux
 ```
 
-Packages are signed with the apps repository's ECDSA key over P-384. The
-member carrying the signature is still named `.SIGN.RSA256.`: apk-tools takes the
-digest from that name and the only one it accepts there is SHA-256, which an EC key
-signs fine - see the `sigtype` comment in `scripts/build.py`. The key file is a
-bare armoured public key, not a certificate; apk has no certificate chain to
-validate. `config/repository.json` records the key id, the Alpine version the
-packages are built against, and the path the repository is published under.
-
-One package is signed by somebody else: `uflinux-webbrowser` is built and signed
-by [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)
-and indexed here as published, which is why the snippet above copies two keys.
-Re-signing it here would break the signature it arrives with - see
-[docs/webbrowser.md](docs/webbrowser.md).
+Check the signing keys in `/etc/apk/keys` against the distribution source before
+running `doas apk update` and `doas apk upgrade`. The signed index for each
+architecture is `Packages.adb`. Old repository addresses have no redirects.
 
 ## What is here
 
@@ -74,12 +56,11 @@ config/architectures.json        architecture -> runner, qemu-user, qemu machine
 config/repository.json           Alpine version, rootfs locks, publish path, signing key
 config/webbrowser.json           the pinned web browser release, per architecture and package
 keys/uflinux-webbrowser.ec384.pub the key the republished browser APKs are signed with
-scripts/build.py                 the build driver: chroot, abuild, index, Pages payload
+scripts/build.py                 the build driver: chroot, abuild, index, local index
 scripts/build.sh                 thin wrapper so `sh scripts/build.sh` works
 scripts/ci-matrix.py             the GitHub Actions matrix, from the config files
 scripts/check-distfiles.py       verify a recipe's shipped files against its sha512sums
 scripts/webbrowser-release.py    record / verify / download the republished browser APKs
-scripts/publish-gate.py          refuse to publish a repository older than the deployed one
 scripts/update-files.py          re-pins uflinux-files to upstream's default branch
 scripts/update-hardinfo2.py      re-pins uflinux-hardinfo2 to upstream's default branch
 scripts/update-rds.py            re-pins uflinux-rds to upstream's default branch
@@ -118,7 +99,7 @@ sudo scripts/build.sh --arch x86_64 --package mission-center --stage packages
 # Everything for one architecture, then index it
 sudo scripts/build.sh --arch x86_64
 
-# Index and sign whatever is already in out/packages/, and produce out/pages/
+# Index and sign whatever is already in out/packages/, for local testing
 sudo scripts/build.sh --stage index
 ```
 
@@ -193,91 +174,7 @@ include its matching server APK, which provides `uflinux-rds-moonlight-session`.
 
 ## Releasing
 
-Every day, `.github/workflows/update.yml` runs `scripts/update-files.py` for
-the file manager, `scripts/update-hardinfo2.py` for the system monitor fork,
-`scripts/update-rds.py` for the remote desktop broker,
-`scripts/update-software.py` for the software centre,
-`scripts/update-mission-center.py` for Mission Center and
-`scripts/update-hylki.py` for Hylki. The file manager's upstream
-has no releases to resolve, so that script pins the recipe to the head of the
-default branch in the [UFLinux Files source repository](https://github.com/UFlinux-project/uflinux-files).
-The hardinfo2 fork, [Remote Desktop Services](https://github.com/UFlinux-project/uflinux-rds) and
-the [store repository](https://github.com/UFlinux-project/store)
-have the same problem, and their scripts do the same thing there, reading the
-version out of each tarball's `CMakeLists.txt` or root `Cargo.toml` instead of a
-manifest. Mission Center does have releases, so its script resolves GitLab's
-newest stable tag, re-hashes the archive, and follows
-the two gitlinks the release archive omits - the gatherer and the app-detection
-crate - pinning each at the commit the tag names. It also refuses a bump whose
-vendored nvtop snapshot differs from the one hashed into this repository, since
-that distfile has to be replaced by hand. Hylki's script checks GitHub's latest
-stable release and verifies the version in the source archive's `Cargo.toml`.
-When a pin changes, the workflow commits the re-pinned recipes to `main`, tags
-the commit, and starts a release of it - so an upstream release becomes a package
-here without anyone noticing it first.
-
-The software centre's pin moves in that same run, which is what
-`scripts/update-software.py` is for. Until it existed the store's `_commit` and
-its hash moved by hand, so a daily run left the store at whatever commit the
-recipe named and the gap was only ever closed by someone remembering to look. A
-new upstream commit usually does not change the workspace's version, so a bump
-raises `pkgrel` rather than `pkgver`, and the script rewrites only the
-`sha512sums` line for the archive: the three files the recipe's PGO pipeline is
-made of are shipped by this repository rather than downloaded, so their hashes
-are this repository's to change.
-
-Tags encode the date as `v<year>.<month>.<number-in-month>`. This matches the
-build workflow's required `v<major>.<minor>.<patch>` format. Pushing such a tag
-by hand releases whatever it points at, so a hand-made tag is still the way to
-rebuild an existing set of versions. The weekly schedule and a manual run build
-and publish the current `main` without a tag. A push to `main` or a pull request
-builds `x86_64` only and does not publish: it is the cheap check that the recipes
-and the index still work, and a pull request from a fork could not read the
-signing key anyway - publishing with a different one would lock existing clients
-out. Publishing replaces the whole repository, so it only ever happens from a run
-that built every architecture.
-
-A release dispatched by the update job rebuilds only the packages it bumped; the
-names travel as the `packages` input of the dispatch. Everything else is taken
-from the repository already deployed: `build.py --stage index` reads the live
-`APKINDEX.tar.gz` per architecture, downloads the APKs it lists and indexes them
-again beside the fresh ones, so the published repository stays complete. If a
-staged change touches something shared rather than a bumped recipe - the
-architecture list, `config/repository.json` - the update job drops the list
-and rebuilds everything instead. A hand-made tag, the weekly schedule or a
-manual run with an empty package list builds every package. Use a full build
-for the first publication of a new architecture, since it has no APKs to carry
-over.
-
-The web browser takes no part in any of that, because nothing here builds it: the
-daily update job does not watch Firefox, and its version moves only when someone
-runs `python3 scripts/webbrowser-release.py update --release <tag>` and commits
-the record. Every publication re-downloads the pinned release, verifies every APK
-against the browser project's key, and indexes it beside whatever else that run
-published, so the browser's version is identical in every release of this
-repository until the record changes.
-[docs/webbrowser.md](docs/webbrowser.md) is the whole story, including why the
-APKs are indexed as published instead of being re-signed here.
-
-Publication no longer waits for every shard: `publish` runs even when a build
-failed, so the packages that did build are published and a package whose shard
-failed keeps the version already published. What is *not* tolerated is a package
-that is neither built nor published - a scoped run passes `--expect-packages` and
-`build.py` fails rather than publishing a repository that quietly lost a package.
-
-The automatic bump has no review step, so the trade is that a bad bump turns the
-matrix run red rather than a pull request yellow. Nothing retries on its own - the
-lockfile is already current, so the next day's check finds nothing to do - which
-means a red release run is the thing to watch, and fixing the recipe and
-re-tagging is a human job. If upstream is unreachable, or one app's release turns
-out to be mis-tagged, the update workflow fails without committing anything,
-naming the app.
-
-A run that would publish but cannot read the signing key fails in the first job,
-before any package is built, because packages are signed as they are built and the
-index will not describe one it cannot verify. That also applies to the carried
-over APKs: they were signed by an earlier run of this same workflow with the same
-key, so after rotating `APK_SIGNING_*` do a full release before relying on a
-partial one.
-
-See [docs/adding-an-app.md](docs/adding-an-app.md) to add or update a package.
+The weekly schedule, manual runs and release tags publish packages using the
+shared UFLinux SFTP workflow. Scoped rebuilds replace only the origins supplied
+for each architecture. The signed browser APKs retain their original signatures.
+See [the publisher guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/github-setup.md).

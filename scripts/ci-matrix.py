@@ -13,7 +13,7 @@ Writes GitHub Actions outputs:
   release   "true" when the event is a version tag
   epoch     SOURCE_DATE_EPOCH for reproducible APK and APKINDEX timestamps
   cache     digest of everything that changes dependency resolution
-  repository  the path under the Pages root that the repository is served from
+  repository  the path under the public origin that the repository is served from
 
 A tag, a manual run or the weekly schedule builds every architecture. Anything
 else - a pull request, or a push to the branch the workflow watches - builds
@@ -24,7 +24,7 @@ entire repository, so a run that built one architecture must not deploy one
 architecture and silently drop the rest.
 
 `PACKAGES` narrows the build to the named packages, which is how an auto-update
-release rebuilds only what it bumped. The publish job then fills the gaps from
+release rebuilds only what it bumped. The shared publisher fills the gaps from
 the repository already online, so `scoped` tells it to do that and `expect`
 tells it which names must be present either way.
 """
