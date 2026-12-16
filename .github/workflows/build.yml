@@ -133,6 +133,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/update-hylki.py --check ||
           echo "::warning::Hylki's release pin could not be verified, see update-hylki.py output"
+      - name: Check that Horizon Free tracks upstream
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/update-horizonmc.py --check ||
+          echo "::warning::Horizon Free's release pin could not be verified, see update-horizonmc.py output"
       - name: Check that uflinux-rds tracks upstream
         # Same rule as the steps above: Remote Desktop Services has no releases, so
         # being behind the broker's default branch is normal and only the daily

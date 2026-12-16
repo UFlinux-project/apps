@@ -67,6 +67,7 @@ scripts/update-rds.py            re-pins uflinux-rds to upstream's default branc
 scripts/update-software.py       re-pins uflinux-software to upstream's default branch
 scripts/update-mission-center.py re-pins mission-center to its newest upstream release
 scripts/update-hylki.py          re-pins hylki to its newest stable upstream release
+scripts/update-horizonmc.py      re-pins horizonmc to Horizon Free's newest stable launcher release
 scripts/collect-packages.py      turns workflow artifacts back into out/packages/<arch>/
 .github/workflows/build.yml      build every package, then publish the repository
 .github/workflows/update.yml     daily: bump pinned recipes, release if upstream moved
@@ -156,6 +157,7 @@ Before pushing, the checks CI runs are all local: `python3 scripts/update-files.
 `python3 scripts/update-software.py --check`,
 `python3 scripts/update-mission-center.py --check`,
 `python3 scripts/update-hylki.py --check`,
+`python3 scripts/update-horizonmc.py --check`,
 `python3 scripts/check-distfiles.py` (the files a recipe ships rather than
 downloads still match their sums),
 `python3 scripts/webbrowser-release.py check` (the pinned browser release is still

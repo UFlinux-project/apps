@@ -17,8 +17,8 @@ with the distribution's source, patches and headless helper.
 
 ## Bumping a version
 
-Usually nothing needs to happen: `.github/workflows/update.yml` runs the four
-scripts below once a day and releases the result. Bump by hand to pin a package
+The update workflow runs the package pinners once a day and releases the
+result. Bump by hand to pin a package
 below what upstream offers, or to get a fix out without waiting for the next
 scheduled run.
 
@@ -32,9 +32,15 @@ version out of the source (`[workspace.package] version` in the root `Cargo.toml
 or `set(HARDINFO2_VERSION ...)` in `CMakeLists.txt`) and refuses to record an
 archive whose version disagrees with the pin - that cross-check is what keeps a
 mis-tagged release from producing a package whose `pkgver` lies. A script writes
-nothing unless everything resolved: one unreachable repository leaves every recipe
-alone and exits nonzero, which is why the update workflow reports it instead of
-releasing a bump that quietly omits a package.
+nothing until its source has been verified. A failed check usually blocks the
+update run. A failed Horizon Free check leaves its pin in place and lets the
+workflow release updates for other apps.
+
+`scripts/update-horizonmc.py` follows Horizon Free's stable `launcher@X.Y.Z`
+releases. It resolves the release tag to a commit and checks
+`launcher/Cargo.toml` before updating the recipe and its SHA-512 checksum.
+When the release version matches the recipe, it verifies the current archive
+without changing the pinned commit.
 
 `--check` makes the comparison without writing. The build workflow runs it for
 every package on every run and turns a stale pin into a warning annotation rather
