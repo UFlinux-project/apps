@@ -42,8 +42,8 @@ def get(url, token=None, timeout=600, accept="application/vnd.github+json"):
     request = urllib.request.Request(url)
     request.add_header("Accept", accept)
     request.add_header("User-Agent", "uflinux-apps")
-    if token:
-        request.add_header("Authorization", "Bearer " + token)
+    if token and url.startswith(API + "/"):
+        request.add_unredirected_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()

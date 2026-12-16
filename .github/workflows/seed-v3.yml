@@ -25,6 +25,8 @@ jobs:
           pattern: apk-*
           path: .spool
       - name: Require every application and the verified browser release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           for arch in x86_64 aarch64 riscv64 ppc64le; do
             for package in hylki mission-center uflinux-files uflinux-hardinfo2 uflinux-rds uflinux-rds-moonlight uflinux-software; do
