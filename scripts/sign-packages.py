@@ -33,12 +33,12 @@ with tempfile.TemporaryDirectory() as work:
                 sp.run([apk, 'adbsign', '--allow-untrusted', '--reset-signatures', '--compression',
                         'zstd:9', '--sign-key', private, path], check=True)
                 signature.unlink()
-            sp.run([apk, '--keys-dir', 'keys', 'verify', path], check=True)
+            sp.run([apk, '--keys-dir', pub.parent.resolve(), 'verify', path], check=True)
         index = folder / 'Packages.adb'
-        sp.run([apk, '--keys-dir', 'keys', 'mkndx', '--compression', 'zstd:9', '--sign-key', private,
+        sp.run([apk, '--keys-dir', pub.parent.resolve(), 'mkndx', '--compression', 'zstd:9', '--sign-key', private,
                 '--pkgname-spec', folder.name + '/${hash}/${name}-${version}.apk',
                 '--output', index, *packages], check=True)
-        sp.run([apk, '--keys-dir', 'keys', 'verify', index], check=True)
+        sp.run([apk, '--keys-dir', pub.parent.resolve(), 'verify', index], check=True)
         items = json.loads(sp.check_output([apk, 'adbdump', '--format', 'json', index]))['packages']
         catalog[folder.name] = {f"{p['name']}-{p['version']}.apk": dict(p, project='apps') for p in items}
         if len(catalog[folder.name]) != len(packages):

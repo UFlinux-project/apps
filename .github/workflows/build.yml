@@ -400,9 +400,9 @@ jobs:
   publish:
     needs: [checks, collect]
     if: ${{ !cancelled() && needs.collect.result == 'success' && vars.APK_V3_ACTIVE == 'true' }}
-    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@f2eea495fb585d6ec024ec80ef7e5c68dd9f8ab1
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@b1810b7004d1874a600a1af8c31c6b9e9d773232
     with:
-      publisher_sha: "f2eea495fb585d6ec024ec80ef7e5c68dd9f8ab1"
+      publisher_sha: "b1810b7004d1874a600a1af8c31c6b9e9d773232"
       epoch: ${{ needs.checks.outputs.epoch }}
       revision: ${{ github.sha }}
     secrets:

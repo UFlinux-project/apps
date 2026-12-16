@@ -14,6 +14,7 @@ import zlib
 KEY = 'uflinux-2026.ec384.pub'
 FINGERPRINT = 'c0889f8c7cf1fcc23effb93bf58eba4673334ffa8bf238fb42f8f647d42718c5'
 VERSION = '3.0.12-r100'
+MANIFEST_SHA256 = 'b0813a9a5592b6f49391cc896bfded104b00a7f81b3168dbd3aa2963586de644'
 BASE = 'https://github.com/UFlinux-project/uflinux/releases/download/apk-tools-' + VERSION
 MAGIC = b'ADBc\x02\x09\x28\xb5\x2f\xfd'
 
@@ -39,7 +40,10 @@ def fetch(name):
             sp.run(['openssl', 'dgst', '-sha384', '-verify', pub, '-signature',
                     get('SHA256SUMS.sig'), manifest], check=True, stdout=sp.DEVNULL)
             manifest.replace(sums)
-        hashes = {line.split()[1]: line.split()[0] for line in sums.read_text().splitlines()}
+        contents = sums.read_bytes()
+        if hashlib.sha256(contents).hexdigest() != MANIFEST_SHA256:
+            raise ValueError('unexpected bootstrap manifest')
+        hashes = {line.split()[1]: line.split()[0] for line in contents.decode().splitlines()}
         source = target if target.exists() else get(name)
         if hashlib.sha256(source.read_bytes()).hexdigest() != hashes[name]:
             raise ValueError('damaged bootstrap asset ' + name)

@@ -9,6 +9,8 @@ packages to the shared APK v3 publisher.
 
 ## Using the repository
 
+Existing installations need the new P-384 key and Zstandard-enabled apk-tools. Follow the [verified installation and upgrade guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/apkv3.md) before using this feed, or install a fresh image.
+
 UFLinux publishes applications, system packages, GPU drivers and kernels together.
 Keep the Alpine 3.25 main and community entries. On an existing 3.25 system,
 replace all previous UFLinux entries in `/etc/apk/repositories` and
@@ -33,7 +35,7 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 | `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
 | `uflinux-rds`, `-server`, `-web`, `-system`, `-vaapi` | [uflinux-rds](https://github.com/UFlinux-project/uflinux-rds) | Rust, IronRDP-based Remote Desktop Services: the broker, the per-user session process, the web gateway and the polkit helper, split into one subpackage per privilege boundary; the browser client is a `wasm32-unknown-unknown` build embedded in the gateway. Pinned to the head of upstream's default branch, since upstream has no releases. The distribution's images install it and leave the service stopped |
 | `uflinux-rds-moonlight` | [Wolf](https://github.com/games-on-whales/wolf) | Native GameStream server and GStreamer plugins for Moonlight desktop sessions |
-| `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox ESR](https://www.mozilla.org/firefox/enterprise/) | Republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with that project's key. Covers all four architectures. |
+| `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox ESR](https://www.mozilla.org/firefox/enterprise/) | Republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with the shared UFLinux P-384 key. Covers all four architectures. |
 
 The Craft apps were built and indexed here up to and including `v2026.12.05`.
 Their generated recipes, their lockfile and the scripts that maintained both are
@@ -55,7 +57,7 @@ aports/.shellcheckrc             shellcheck knobs for sourced recipes (no sheban
 config/architectures.json        architecture -> runner, qemu-user, qemu machine
 config/repository.json           Alpine version, rootfs locks, publish path, signing key
 config/webbrowser.json           the pinned web browser release, per architecture and package
-keys/uflinux-webbrowser.ec384.pub the key the republished browser APKs are signed with
+keys/uflinux-2026.ec384.pub the key the republished browser APKs are signed with
 scripts/build.py                 the build driver: chroot, abuild, index, local index
 scripts/build.sh                 thin wrapper so `sh scripts/build.sh` works
 scripts/ci-matrix.py             the GitHub Actions matrix, from the config files
@@ -143,13 +145,9 @@ Useful details:
   `tmpfs` is fast and self-cleaning, at the cost of the ~5 GiB a trained Rust
   build and its target directory need. `build.py` refuses to build if the target
   has less than 10 GiB free; `--stage index` needs almost nothing and does not ask.
-- Set `APK_SIGNING_PRIVATE_KEY` and `APK_SIGNING_PUBLIC_KEY` whenever packages are
-  built, not only when they are published: every package is signed as it is built
-  and the index verifies those signatures, so a build without the key produces
-  packages the index rejects. Without them a throwaway key is generated, which is
-  fine for testing one recipe on one machine and useless to a client.
-- `SOURCE_DATE_EPOCH` is honoured, so CI can produce bit-for-bit reproducible
-  indexes.
+- Build with disposable development keys. The protected `apk-signing` job
+  verifies each build signature, signs native APKv3 packages and produces
+  `Packages.adb` using Zstandard level 9. Browser release signatures are preserved.
 
 Before pushing, the checks CI runs are all local: `python3 scripts/update-files.py --check`,
 `python3 scripts/update-hardinfo2.py --check`,
