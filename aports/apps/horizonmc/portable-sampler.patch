@@ -1,0 +1,98 @@
+--- a/crates/horizon-threads/src/sampler/eh.rs
++++ b/crates/horizon-threads/src/sampler/eh.rs
+@@ -1,17 +1,24 @@
+ //! Unwinds a copied stack with the loaded objects' `.eh_frame` tables (framehop); runs on the draining thread only.
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ use std::collections::HashSet;
+ use std::ffi::{CStr, c_int, c_void};
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ use std::fs::File;
+ use std::ops::Range;
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ use std::sync::Arc;
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ use framehop::{CacheNative, MayAllocateDuringUnwind, Module, ModuleSectionInfo};
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ use framehop::{Unwinder, UnwinderNative};
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ use object::{Object, ObjectSection, ReadCache};
+ 
+ use super::Regs;
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ type Data = Arc<[u8]>;
+ 
+ /// A loaded ELF object: its file, load bias and address range.
+@@ -22,8 +29,10 @@
+ }
+ 
+ /// An ELF file's sections as framehop wants them; only the unwind tables are read, not the code.
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ struct Sections<'a>(object::File<'a, &'a ReadCache<File>>);
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ impl ModuleSectionInfo<Data> for Sections<'_> {
+     fn base_svma(&self) -> u64 {
+         0
+@@ -87,6 +96,7 @@
+     modules
+ }
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ fn load(m: &Loaded) -> Option<Module<Data>> {
+     let cache = ReadCache::new(File::open(&m.path).ok()?);
+     let file = object::File::parse(&cache).ok()?;
+@@ -108,12 +118,14 @@
+     framehop::UnwindRegsNative::new(r.lr as u64, r.sp as u64, r.fp as u64)
+ }
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ pub struct StackUnwinder {
+     unwinder: UnwinderNative<Data, MayAllocateDuringUnwind>,
+     cache: CacheNative<MayAllocateDuringUnwind>,
+     seen: HashSet<u64>,
+ }
+ 
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ impl StackUnwinder {
+     pub fn new() -> Self {
+         Self {
+@@ -165,3 +177,36 @@
+         n
+     }
+ }
++
++
++// Linux's sampler rejects unsupported architectures before arming timers.
++// Heap sampling can still report an available program counter without DWARF unwinding.
++#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++pub struct StackUnwinder;
++
++#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++impl StackUnwinder {
++    pub fn new() -> Self {
++        Self
++    }
++
++    pub fn refresh(&mut self) {}
++
++    pub fn unwind(&mut self, regs: &Regs, _stack: &[u8], out: &mut [usize]) -> usize {
++        self.unwind_with(regs, |_| Err(()), out)
++    }
++
++    pub fn unwind_with(
++        &mut self,
++        regs: &Regs,
++        _read: impl FnMut(u64) -> Result<u64, ()>,
++        out: &mut [usize],
++    ) -> usize {
++        if let Some(first) = out.first_mut().filter(|_| regs.pc != 0) {
++            *first = regs.pc;
++            1
++        } else {
++            0
++        }
++    }
++}

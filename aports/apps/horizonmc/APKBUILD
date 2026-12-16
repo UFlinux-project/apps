@@ -1,7 +1,7 @@
 # Maintainer: UFLinux Apps <noreply@uflinux.org>
 pkgname=horizonmc
 pkgver=0.2.40
-pkgrel=0
+pkgrel=1
 _commit=bdbaef42bd87b90f554e38d32567404f990e7d6f
 pkgdesc="Horizon launcher for offline profiles and Minecraft worlds"
 url="https://github.com/0CYBER/horizon-free"
@@ -14,6 +14,7 @@ options="net"
 subpackages="horizonmc-client:_client"
 source="horizon-free-$_commit.tar.gz::https://codeload.github.com/0CYBER/horizon-free/tar.gz/$_commit
 	uflinux-apk-runtime.patch
+	portable-sampler.patch
 	horizon-pgo.sh
 	horizonmc.sh
 	org.uflinux.HorizonMC.desktop
@@ -116,6 +117,7 @@ _client() {
 sha512sums="
 60beb551b3a5d588050916112e3fa98d8d05561f9ce5ac84b9d2a4717b67afd9b5191aaf336b3c4823846ae19ac5ebde8f8d878278e5908efa4c9fc6f952700c  horizon-free-bdbaef42bd87b90f554e38d32567404f990e7d6f.tar.gz
 d4f983b95afbfa28ded7f6f202bd5c6845d000a01db30dd3aa288b6dde76eeb700ffd135e631a5004e097851e93f72d4614745958f4ea218667555c4600e5a51  uflinux-apk-runtime.patch
+4881aa4ce1e49994e4d8f4e176fb94e701c9b34df2f467b6a4fb209ec27e0074e81913a984b97e4faf13e5e83b4afd5b075789c38cd6e6640a4098711831c642  portable-sampler.patch
 1b7d23338d6c8bcef452c8e57075fea14c699c80a4701d89edef9265854098e48dcabb97ff13e28e61341ddc85b3ac1d74659689ea89cc5b07b39642851a4aa1  horizon-pgo.sh
 7b8579823242395f0f31b519f670bb1c635ac4f01061eb38ac0fe85de9368b72bf2251920838f7561798c2372ebbac2c79c33d688bcf77aae637130543e17356  horizonmc.sh
 66b7a852edd141bddcf729bc7e10b5ca42bc38cf32d1697c8b96e7f7d97775f2c4a04cb97c7d807c845cf3def820c9d6fb32b7896120d6708fcc9a122d510090  org.uflinux.HorizonMC.desktop
