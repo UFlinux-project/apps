@@ -12,14 +12,14 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=37
+pkgrel=38
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
 # in config/architectures.json, so the recipe must not narrow it.
 arch="x86_64 aarch64 ppc64le riscv64"
 license="GPL-3.0-only"
-depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils hicolor-icon-theme rclone sshfs fuse3 gnome-disk-utility udisks2 ptyxis lsblk $pkgname-mount-helper=$pkgver-r$pkgrel p7zip libarchive-tools xdg-utils"
+depends="uflinux-files-searchd=$pkgver-r$pkgrel desktop-file-utils ffmpeg poppler-utils unzip hicolor-icon-theme rclone sshfs fuse3 gnome-disk-utility udisks2 ptyxis lsblk $pkgname-mount-helper=$pkgver-r$pkgrel p7zip libarchive-tools xdg-utils"
 # UDisks handles local mounts and eject. SMB and NFS use the dedicated polkit helper.
 # libadwaita-dev: the workspace links libadwaita-sys, whose build script
 # pkg-configs for libadwaita-1 >= 1.9; without it the build dies in the
@@ -54,9 +54,10 @@ _commit="9192e6f1e50238df0b9ace016fabe538411ad29f"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-# Remove the backport once the upstream pin contains shortcut support.
+# Drop each backport when the upstream pin includes the corresponding change.
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	desktop-links.patch
+	files-previews.patch
 "
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
@@ -199,4 +200,5 @@ mount_helper() {
 sha512sums="
 4ff683dcd634ded1ce419c9c27f1a6b44f0525d71a2f015f80cf52ad8873729a94f4e3a97fa949d72cfd12cfdf1ac185f034e0840f1b9b3010961b664a24ac9c  uflinux-files-9192e6f1e50238df0b9ace016fabe538411ad29f.tar.gz
 fa32828830b42ea3df029f989dfc60dc668bc7e2d32349f8ac70dc39c9bc05c2cae39682f8c08deb20baae7c382a223ea07ff09ed71072b6cad231b78428c586  desktop-links.patch
+5b3a6c3800e06f72e11e02d1e6695cab80fd8414f038bfe9112b46b1f83ee5f4f78603c0ac3b2515534579b4b81b6b4d1742aecebdba4668e1f0e066b5ec9069  files-previews.patch
 "
