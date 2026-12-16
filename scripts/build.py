@@ -41,7 +41,7 @@ BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # Every package built here, one directory and one hand-written recipe each. There
 # is no lockfile: each recipe carries its own pin and has a pinner script that
 # keeps it current, so the list is short enough to write out.
-PACKAGES = sorted(["hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
+PACKAGES = sorted(["horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
                    "uflinux-rds-moonlight", "uflinux-software"])
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
@@ -617,14 +617,36 @@ class Build:
                 # The chroot has no login session to create the builder's runtime directory.
                 self.chroot("install", "-d", "-m", "0700", "-o", "builder", "-g", "builder",
                             "/run/user/1000")
+            horizon_pgo = False
+            horizon_env = {}
+            if "horizonmc" in self.args.selected():
+                if self.args.horizon_wasm is None or not self.args.horizon_wasm.is_file():
+                    raise RuntimeError("Horizon needs --horizon-wasm from the pinned source")
+                self.bind(self.args.horizon_wasm, "horizon-input/wasm-std.wasm")
+                run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
+                horizon_env["HORIZON_WASM_STD"] = "/horizon-input/wasm-std.wasm"
+                if self.args.horizon_pgo_resources:
+                    if not pgo:
+                        raise RuntimeError("Horizon profiling requires a native x86_64 or aarch64 worker")
+                    if not self.args.horizon_pgo_resources.is_dir():
+                        raise RuntimeError("Horizon profiling resources must be a directory")
+                    self.bind(self.args.horizon_pgo_resources, "horizon-input/resources")
+                    run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
+                    horizon_env["HORIZON_PGO_RESOURCES"] = "/horizon-input/resources"
+                    horizon_pgo = True
+                horizon_env["HORIZON_PGO"] = "1" if horizon_pgo else "0"
+                self.chroot("sh", "-ec", """
+                    output=/home/builder/packages/apps/$(apk --print-arch)
+                    rm -f "$output"/horizonmc-[0-9]*.apk "$output"/horizonmc-client-[0-9]*.apk
+                """)
             pgo_env = {
                 "UFLINUX_FILES_PGO": "1" if pgo else "0",
                 "MISSION_CENTER_PGO": "1" if pgo else "0",
                 "UFLINUX_RDS_PGO": "1" if pgo else "0",
                 "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
             }
-            if pgo and {"uflinux-files", "mission-center", "uflinux-rds",
-                        "uflinux-software"} & set(self.args.selected()):
+            if horizon_pgo or (pgo and {"uflinux-files", "mission-center", "uflinux-rds",
+                                       "uflinux-software"} & set(self.args.selected())):
                 directory = "cd /project/aports/build-tools/llvm23-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
@@ -634,7 +656,8 @@ class Build:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             # This private compositor package supplies the same headless
             # backend and launcher as the desktop before its index is available.
-            if pgo and {"uflinux-files", "mission-center", "uflinux-software"} & set(self.args.selected()):
+            if horizon_pgo or (pgo and {"uflinux-files", "mission-center", "uflinux-software"}
+                               & set(self.args.selected())):
                 directory = "cd /project/aports/build-tools/pila && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
@@ -645,16 +668,30 @@ class Build:
             try:
                 for package in self.args.selected():
                     directory = f"cd /project/aports/apps/{package} && "
+                    package_env = {**pgo_env, **horizon_env} if package == "horizonmc" else pgo_env
                     # qemu-user cannot elevate through a setuid binary, so resolve
                     # dependencies as root and compile unprivileged. Plain abuild
                     # still verifies that every makedepend is installed.
                     self.chroot("sh", "-ec", directory + "abuild -F deps",
-                                extra_env={**pgo_env, "SUDO_APK": "apk"})
+                                extra_env={**package_env, "SUDO_APK": "apk"})
                     try:
                         self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild",
-                                    extra_env=pgo_env)
+                                    extra_env=package_env)
                     finally:
-                        self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
+                        self.chroot("sh", "-ec", directory + "abuild -F undeps",
+                                    extra_env={**package_env, "SUDO_APK": "apk"})
+                if "horizonmc" in self.args.selected():
+                    self.chroot("sh", "-ec", """
+                        output=/home/builder/packages/apps/$(apk --print-arch)
+                        apk add --virtual .horizon-smoke \
+                            "$output"/horizonmc-[0-9]*.apk "$output"/horizonmc-client-[0-9]*.apk
+                        smoke=$(mktemp -d)
+                        trap 'rm -rf "$smoke"; apk del .horizon-smoke' EXIT
+                        chown builder:builder "$smoke"
+                        HORIZON_LAUNCHER_HOME="$smoke" su -s /bin/sh builder -c \
+                            'horizonmc versions --installed | grep -F "* uflinux-apk"'
+                        /usr/lib/horizon/horizon-client --launch-api
+                    """)
             finally:
                 # The cache is uploaded by the Actions agent, which is neither root
                 # nor builder, and the files above are the ones the build itself
@@ -792,6 +829,10 @@ def main(argv=None):
     parser.add_argument("--workdir", default=str(PROJECT / ".state" / "{arch}"))
     parser.add_argument("--cache", default=str(PROJECT / ".cache/build"))
     parser.add_argument("--outdir", default=str(PROJECT / "out"))
+    parser.add_argument("--horizon-wasm", type=lambda p: Path(p).resolve(),
+                        help="Matching WASM standard library generated from the Horizon source pin")
+    parser.add_argument("--horizon-pgo-resources", type=lambda p: Path(p).resolve(),
+                        help="Prepared Horizon resources, mounted read-only for a native PGO+BOLT build")
     args = parser.parse_args(argv)
     args.workdir = str(Path(args.workdir.format(arch=args.arch)).resolve())
     # preflight() measures free space on the workdir's filesystem, so it has to

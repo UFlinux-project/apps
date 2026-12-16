@@ -1,0 +1,305 @@
+--- a/launcher/src/backend.rs
++++ b/launcher/src/backend.rs
+@@ -756,6 +756,9 @@
+ 
+ /// The game's builds as the bases list them now, never only the record.
+ pub fn releases_from_network() -> Result<Vec<Release>, String> {
++    if APK_VERSION.is_some() {
++        return Ok(Vec::new());
++    }
+     Ok(game_releases(release_list_with(true)?.releases()?))
+ }
+ 
+@@ -801,12 +804,18 @@
+ /// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
+ /// are left out.
+ pub fn releases() -> Result<Vec<Release>, String> {
++    if APK_VERSION.is_some() {
++        return Ok(Vec::new());
++    }
+     Ok(game_releases(release_list()?.releases()?))
+ }
+ 
+ /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
+ /// ([`crate::nightly::version_of`]). Only the newest Nightly with a build here is an update.
+ pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
++    if APK_VERSION.is_some() {
++        return Vec::new();
++    }
+     let settings = Settings::load();
+     let assets = game_assets_for(
+         std::env::consts::OS,
+@@ -1300,8 +1309,47 @@
+     data_dir().join("versions")
+ }
+ 
++pub const APK_VERSION: Option<&str> = option_env!("HORIZON_APK_VERSION");
++pub const APK_TAG: &str = "uflinux-apk";
++
+ pub fn version_dir(tag: &str) -> PathBuf {
++    if let Some(version) = APK_VERSION.filter(|_| tag == APK_TAG) {
++        return data_dir().join("apk-runtime").join(version);
++    }
+     versions_dir().join(tag)
++}
++
++#[cfg(target_os = "linux")]
++pub fn register_apk_runtime() -> std::io::Result<()> {
++    use std::os::unix::fs::symlink;
++    use std::os::unix::fs::PermissionsExt;
++    use std::io::{Error, ErrorKind};
++
++    if APK_VERSION.is_none() {
++        return Ok(());
++    }
++    let system = Path::new("/usr/lib/horizon");
++    if !system.join(CLIENT).metadata()?.is_file()
++        || system.join(CLIENT).metadata()?.permissions().mode() & 0o111 == 0
++    {
++        return Err(Error::new(ErrorKind::NotFound, "Install the matching horizonmc-client APK"));
++    }
++    let dir = version_dir(APK_TAG);
++    fs::create_dir_all(&dir)?;
++    for item in ["horizon-client", "horizon-prepare", "horizon-ctl", "horizon-server",
++                 "horizon-wasm-std.wasm", "research-lock.json", "mods", "crates"] {
++        let target = system.join(item);
++        let link = dir.join(item);
++        target.metadata()?;
++        match symlink(&target, &link) {
++            Ok(()) => {}
++            Err(e) if e.kind() == ErrorKind::AlreadyExists && fs::read_link(&link)? == target => {}
++            Err(e) => return Err(e),
++        }
++    }
++    fs::OpenOptions::new().create(true).write(true).truncate(false)
++        .open(dir.join(COMPLETE))?;
++    Ok(())
+ }
+ 
+ pub(crate) const COMPLETE: &str = ".installed";
+@@ -1315,6 +1363,10 @@
+ /// The first of `tags` no longer installed, with the installed versions read again, for a window
+ /// whose list is older than the disk ([`is_installed`]).
+ pub fn gone(tags: &[&str]) -> Option<(String, Vec<String>)> {
++    if APK_VERSION.is_some() {
++        return tags.iter().find(|tag| !is_installed(tag))
++            .map(|tag| (tag.to_string(), installed()));
++    }
+     gone_from(&versions_dir(), tags)
+ }
+ 
+@@ -1322,6 +1374,9 @@
+ /// command line may take a version's mark away for a moment while it replaces it, so Reinstall
+ /// looks once more before downloading it.
+ pub fn installed_again(tag: &str) -> Option<Vec<String>> {
++    if APK_VERSION.is_some() && tag == APK_TAG {
++        return is_installed(tag).then(installed);
++    }
+     installed_again_in(&versions_dir(), tag)
+ }
+ 
+@@ -1349,7 +1404,7 @@
+ 
+ /// Installed versions, newest tag first.
+ pub fn installed() -> Vec<String> {
+-    installed_in(&versions_dir())
++    installed_checked().unwrap_or_default()
+ }
+ 
+ fn installed_in(versions: &Path) -> Vec<String> {
+@@ -1357,7 +1412,12 @@
+ }
+ 
+ pub(crate) fn installed_checked() -> Result<Vec<String>, String> {
+-    installed_checked_in(&versions_dir())
++    let mut installed = installed_checked_in(&versions_dir())?;
++    if APK_VERSION.is_some() && is_installed(APK_TAG) {
++        installed.retain(|tag| tag != APK_TAG);
++        installed.insert(0, APK_TAG.to_owned());
++    }
++    Ok(installed)
+ }
+ 
+ fn installed_checked_in(versions: &Path) -> Result<Vec<String>, String> {
+@@ -1547,6 +1607,9 @@
+ /// Downloads one build the operation's list offers (or a snapshot named by its tag, signed for
+ /// it by the current release keys), checks it and unpacks it; `progress` gets the fraction done.
+ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
++    if APK_VERSION.is_some() {
++        return Err("Update the packaged Horizon client through apk.".into());
++    }
+     let tag = release.tag.as_str();
+     let settings = Settings::load();
+     let assets = game_assets_for(
+@@ -1619,6 +1682,9 @@
+ /// one runs inside the removal's exclusive publication lock, so an install that finishes in
+ /// between cannot lose the base it started from.
+ pub(crate) fn remove(tag: &str) -> Result<(), String> {
++    if APK_VERSION.is_some() && tag == APK_TAG {
++        return Err("Remove the packaged Horizon client through apk.".into());
++    }
+     // Hold the instance store lock through the deletion so a pin cannot land after the check.
+     let _store_lock = crate::instances::lock_store(&data_dir())?;
+     let installed = installed_checked()?;
+@@ -3706,6 +3772,9 @@
+ /// The game's program: on macOS the one inside the version's Horizon.app, so the Dock and Cmd+Tab
+ /// show Horizon's name and icon (game_app.rs); the bare binary elsewhere, or if that fails.
+ pub(crate) fn client_program(tag: &str) -> PathBuf {
++    if APK_VERSION.is_some() && tag == APK_TAG {
++        return Path::new("/usr/lib/horizon").join(CLIENT);
++    }
+     let dir = version_dir(tag);
+     #[cfg(target_os = "macos")]
+     match crate::game_app::ensure(&dir) {
+@@ -4199,6 +4268,10 @@
+ pub fn releases_and_updates(
+     on_releases: impl FnOnce(Result<Vec<Release>, String>),
+ ) -> Result<Updates, String> {
++    if APK_VERSION.is_some() {
++        on_releases(Ok(Vec::new()));
++        return Ok(Updates::default());
++    }
+     releases_and_updates_with(
+         release_list,
+         installed,
+@@ -4268,6 +4341,9 @@
+ /// Installs `tag` (or with "latest" the newest release, pre-releases left out). A manual install
+ /// uses it for the instance Play starts. Updates maintain the old launcher's compatibility fields.
+ pub fn install_tag(tag: &str, as_update: bool, progress: impl Fn(f32)) -> Result<String, String> {
++    if APK_VERSION.is_some() {
++        return Err("Update the packaged Horizon client through apk.".into());
++    }
+     install_tag_with(
+         tag,
+         as_update,
+@@ -4414,7 +4490,9 @@
+ 
+ /// Development builds and `HORIZON_LAUNCHER_NO_SELF_UPDATE` never replace themselves.
+ pub fn self_update_allowed() -> bool {
+-    !cfg!(debug_assertions) && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
++    APK_VERSION.is_none()
++        && !cfg!(debug_assertions)
++        && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
+ }
+ 
+ /// The version in `horizon-launcher --version`'s output (`horizon-launcher 0.1.5`).
+--- a/launcher/src/desktop.rs
++++ b/launcher/src/desktop.rs
+@@ -282,6 +282,9 @@
+ /// Registers the launcher whatever entry is there: for the player turning it on (the Settings
+ /// switch, `horizon-launcher desktop-entry`).
+ pub fn install(exe: &Path) -> Result<bool, String> {
++    if crate::backend::APK_VERSION.is_some() {
++        return Ok(false);
++    }
+     let data = data_home().ok_or("No home folder to put the menu entry in.")?;
+     install_in(&data, &target(exe)).map_err(|e| format!("{}: {e}", data.display()))
+ }
+@@ -289,6 +292,9 @@
+ /// At start: registers the launcher only when [`needs_repair_in`] says so. Returns whether it
+ /// wrote anything.
+ pub fn repair(exe: &Path) -> Result<bool, String> {
++    if crate::backend::APK_VERSION.is_some() {
++        return Ok(false);
++    }
+     let data = data_home().ok_or("No home folder to put the menu entry in.")?;
+     if !needs_repair_in(&data, std::env::var_os("PATH").as_deref()) {
+         return Ok(false);
+@@ -303,6 +309,9 @@
+ 
+ /// Whether the launcher's entry is there.
+ pub fn installed() -> bool {
++    if crate::backend::APK_VERSION.is_some() {
++        return Path::new("/usr/share/applications/org.uflinux.HorizonMC.desktop").is_file();
++    }
+     data_home().is_some_and(|d| d.join("applications").join(LAUNCHER_ENTRY).exists())
+ }
+ 
+--- a/launcher/src/nightly.rs
++++ b/launcher/src/nightly.rs
+@@ -148,6 +148,9 @@
+ /// A Nightly's version as a player reads it: `Nightly · 4baa571` for `nightly-2026-10-29-4baa571`,
+ /// or None for anything that is not one. The date is already on the row beside it.
+ pub fn label(version: &str) -> Option<String> {
++    if let Some(apk_version) = backend::APK_VERSION.filter(|_| version == backend::APK_TAG) {
++        return Some(format!("UFLinux APK {apk_version}"));
++    }
+     if let Some(label) = crate::developer_install::label(version) {
+         return Some(label);
+     }
+@@ -358,6 +361,9 @@
+     installed: &[String],
+     selected: Option<&str>,
+ ) -> Option<String> {
++    if backend::APK_VERSION.is_some() && installed.iter().any(|tag| tag == backend::APK_TAG) {
++        return Some(backend::APK_TAG.to_owned());
++    }
+     match channel {
+         Channel::Nightly => newest(installed, |tag| date_of(tag).is_some()).or_else(|| {
+             installed
+--- a/launcher/src/startup.rs
++++ b/launcher/src/startup.rs
+@@ -87,6 +87,11 @@
+     // folders and records the error, which Settings shows with Retry and Use the default folder.
+     // It keeps the migration lease for the life of the process.
+     let _location_error = horizon_launcher::data_location::startup();
++    #[cfg(target_os = "linux")]
++    if let Err(error) = backend::register_apk_runtime() {
++        eprintln!("Horizon: could not open the packaged client: {error}");
++        std::process::exit(1);
++    }
+     perf::process_started();
+     backend::exe_path();
+     if let Some(code) = horizon_launcher::update_handoff::run() {
+@@ -145,7 +150,11 @@
+                     titlebar: Some(titlebar::options()),
+                     #[cfg(target_os = "linux")]
+                     window_decorations: Some(gpui::WindowDecorations::Client),
+-                    app_id: Some("horizon-launcher".into()),
++                    app_id: Some(if backend::APK_VERSION.is_some() {
++                        "org.uflinux.HorizonMC"
++                    } else {
++                        "horizon-launcher"
++                    }.into()),
+                     // GPUI draws a window without focus at most every 33 ms to save energy. A
+                     // benchmark's window often starts without it (KDE keeps focus from windows
+                     // a background process opens), and it measures drawing, not that limit.
+--- a/launcher/src/titlebar.rs
++++ b/launcher/src/titlebar.rs
+@@ -21,9 +21,17 @@
+     }
+ }
+ 
++fn launcher_name() -> &'static str {
++    if horizon_launcher::backend::APK_VERSION.is_some() {
++        "horizonmc"
++    } else {
++        "Horizon Launcher"
++    }
++}
++
+ pub fn options() -> TitlebarOptions {
+     TitlebarOptions {
+-        title: Some("Horizon Launcher".into()),
++        title: Some(launcher_name().into()),
+         // macOS and Windows place the GPUI content under the native title bar. Linux uses
+         // client-side decorations below, so its title bar is transparent by construction.
+         appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
+@@ -85,7 +93,7 @@
+         .child(mark(16., theme))
+         .child(
+             blocks::pixel(13., FontWeight::MEDIUM)
+-                .child(horizon_launcher::i18n::tr("Horizon Launcher")),
++                .child(horizon_launcher::i18n::tr(launcher_name())),
+         );
+ 
+     let mut bar = div()
+@@ -464,7 +472,7 @@
+             .child(mark(16., theme))
+             .child(
+                 blocks::pixel(13., FontWeight::MEDIUM)
+-                    .child(horizon_launcher::i18n::tr("Horizon Launcher")),
++                    .child(horizon_launcher::i18n::tr(super::launcher_name())),
+             );
+         Some(
+             div()

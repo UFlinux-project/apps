@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every package this repository builds. Each recipe carries its own pin, and
 # dependency_digest() already hashes the recipes, so nothing is version-locked in
 # a separate file the matrix would have to read.
-PACKAGES = ["hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
+PACKAGES = ["horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
             "uflinux-rds-moonlight", "uflinux-software"]
 
 
@@ -68,7 +68,7 @@ def selected_packages(wanted):
     return sorted(set(requested))
 
 
-def configuration(arches, event, ref, wanted=""):
+def configuration(arches, event, ref, wanted="", horizon_dedicated=False):
     release = event == "push" and ref.startswith("refs/tags/v")
     if release and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", ref[len("refs/tags/"):]):
         raise ValueError("Tag must be v followed by a numeric version, e.g. v3.25.1")
@@ -82,13 +82,18 @@ def configuration(arches, event, ref, wanted=""):
     if unknown:
         raise ValueError("architectures.json is missing " + " ".join(unknown))
     built = selected_packages(wanted)
+    def dedicated(arch, package):
+        return horizon_dedicated and full and package == "horizonmc" and arch in {"ppc64le", "riscv64"}
+
     return {
+        "horizon": str("horizonmc" in built).lower(),
         # The index job needs no matrix of its own: it indexes whatever
         # architectures collect-packages.py found in the artifact spool.
         "packages": {"include": [
             {
                 "arch": a,
-                "runner": arches[a]["runner"],
+                "runner": "uflinux-horizon" if dedicated(a, p) else arches[a]["runner"],
+                "timeout": 1440 if dedicated(a, p) else 360,
                 "package": p,
                 # Decides one thing: whether the shard installs qemu-user. This
                 "emulated": "true" if a not in {"x86_64", "aarch64"} else "false",
@@ -122,7 +127,8 @@ def main():
         **configuration(arches,
                         os.environ.get("EVENT", ""),
                         os.environ.get("REF", ""),
-                        os.environ.get("PACKAGES", "")),
+                        os.environ.get("PACKAGES", ""),
+                        os.environ.get("HORIZON_DEDICATED_RUNNER") == "true"),
         "epoch": epoch,
         "cache": dependency_digest(arches, repository),
         # The publish job's summary quotes the path the repository is served

@@ -14,6 +14,10 @@ on:
           listed is carried over from the deployed site.
         required: false
         default: ''
+      publish:
+        description: Publish the signed APKs after successful builds
+        type: boolean
+        default: true
   schedule:
     # Weekly rebuild, so a new Alpine point release or a new upstream release
     # shows up without anyone having to remember.
@@ -32,6 +36,8 @@ jobs:
     outputs:
       packages: ${{ steps.matrix.outputs.packages }}
       full: ${{ steps.matrix.outputs.full }}
+      horizon: ${{ steps.matrix.outputs.horizon }}
+      publish: ${{ steps.matrix.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
       scoped: ${{ steps.matrix.outputs.scoped }}
       expect: ${{ steps.matrix.outputs.expect }}
       release: ${{ steps.matrix.outputs.release }}
@@ -149,6 +155,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PACKAGES: ${{ github.event.inputs.packages }}
+          HORIZON_DEDICATED_RUNNER: ${{ vars.HORIZON_DEDICATED_RUNNER }}
         run: python3 scripts/ci-matrix.py
       - name: Check that a run which publishes can sign
         # Fail here rather than after every compile shard: without the key each
@@ -156,7 +163,7 @@ jobs:
         # "BAD signature", and the run that discovers this is the expensive one.
         # A tag pushed to a fork is the case this catches. The secrets are read
         # through env, because the secrets context is not available in `if`.
-        if: steps.matrix.outputs.full == 'true'
+        if: steps.matrix.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish)
         env:
           PRIVATE: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           PUBLIC: ${{ secrets.APK_SIGNING_PUBLIC_KEY }}
@@ -168,12 +175,33 @@ jobs:
             exit 1
           fi
 
-  compile:
+  horizon-wasm:
     needs: checks
+    if: needs.checks.outputs.horizon == 'true'
+    continue-on-error: ${{ needs.checks.outputs.publish == 'true' && needs.checks.outputs.expect != 'horizonmc' }}
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sh scripts/horizon-wasm.sh "$RUNNER_TEMP/horizon-wasm-std.wasm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: horizon-wasm
+          path: ${{ runner.temp }}/horizon-wasm-std.wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  compile:
+    needs: [checks, horizon-wasm]
+    if: ${{ !cancelled() && needs.checks.result == 'success' }}
     strategy:
       fail-fast: false
       max-parallel: 12
       matrix: ${{ fromJSON(needs.checks.outputs.packages) }}
+    continue-on-error: >-
+      ${{ matrix.package == 'horizonmc' && needs.checks.outputs.publish == 'true' &&
+          needs.checks.outputs.expect != 'horizonmc' }}
     runs-on: ${{ matrix.runner }}
     # Six hours, which is not a choice: GitHub stops a job on a hosted runner at
     # 360 minutes whatever a workflow asks for, and the last full run proved it by
@@ -181,7 +209,7 @@ jobs:
     # widened to 480. The ceiling is therefore a fact the build has to fit under
     # rather than a number to raise, which is what scripts/build.py's emulated
     # profile is for.
-    timeout-minutes: 360
+    timeout-minutes: ${{ matrix.timeout }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.checks.outputs.epoch }}
       # abuild signs every APK it produces, and `apk index` refuses to describe a
@@ -190,7 +218,7 @@ jobs:
       # shard generates its own throwaway key and the index job fails with
       # "BAD signature" on every APK. A pull request from a fork cannot read them,
       # and gets throwaway keys; that run does not publish either.
-      APK_SIGNING_PRIVATE_KEY: ${{ needs.checks.outputs.full == 'true' && secrets.APK_SIGNING_PRIVATE_KEY || '' }}
+      APK_SIGNING_PRIVATE_KEY: ${{ needs.checks.outputs.publish == 'true' && secrets.APK_SIGNING_PRIVATE_KEY || '' }}
       APK_SIGNING_PUBLIC_KEY: ${{ secrets.APK_SIGNING_PUBLIC_KEY }}
       # No CARGO_BUILD_JOBS here: build.py compares the target architecture
       # against the runner's own `uname -m`, which is the same fact
@@ -204,6 +232,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.package == 'horizonmc'
+        with:
+          name: horizon-wasm
+          path: ${{ runner.temp }}/horizon-input
       - name: Prepare architecture emulation
         if: matrix.emulated == 'true'
         run: |
@@ -286,14 +319,38 @@ jobs:
           key: apps-v1-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             apps-v1-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
+      - name: Stage private Horizon profiling resources
+        if: >-
+          matrix.package == 'horizonmc' && matrix.emulated == 'false' &&
+          needs.checks.outputs.full == 'true' &&
+          github.repository == 'UFlinux-project/apps' && github.ref_protected
+        env:
+          FIXTURE_URL: ${{ secrets.HORIZON_PGO_FIXTURE_URL }}
+          FIXTURE_SHA256: ${{ vars.HORIZON_PGO_FIXTURE_SHA256 }}
+        run: python3 scripts/horizon-fixture.py "$RUNNER_TEMP/horizon-input/resources"
       - name: Build
         run: |
+          args=()
+          if [ '${{ matrix.package }}' = horizonmc ]; then
+            args+=(--horizon-wasm "$RUNNER_TEMP/horizon-input/horizon-wasm-std.wasm")
+            if [ '${{ needs.checks.outputs.full }}' = true ] && [ '${{ matrix.emulated }}' = false ]; then
+              fixture="$RUNNER_TEMP/horizon-input/resources"
+              if [ ! -d "$fixture" ]; then
+                echo '::error::A native Horizon release needs a profiling fixture and a protected ref.'
+                exit 1
+              fi
+              args+=(--horizon-pgo-resources "$fixture")
+            fi
+          fi
           # Keep chroot mounts and compiler processes scoped to the build.
           # If the runner stops unshare, the PID namespace stops its children.
           sudo --preserve-env=SOURCE_DATE_EPOCH,CARGO_BUILD_JOBS,APK_SIGNING_PRIVATE_KEY,APK_SIGNING_PUBLIC_KEY \
             unshare --mount --pid --fork --kill-child \
             python3 scripts/build.py --arch '${{ matrix.arch }}' \
-              --package '${{ matrix.package }}' --stage packages
+              --package '${{ matrix.package }}' --stage packages "${args[@]}"
+      - name: Remove private Horizon inputs
+        if: always() && matrix.package == 'horizonmc'
+        run: rm -rf "$RUNNER_TEMP/horizon-input"
       - name: Make the cache readable
         # build.py widens the cache permissions on the way out so the upload
         # below can read what root wrote. An interrupted shard may never get
@@ -320,7 +377,7 @@ jobs:
           overwrite: true
 
   collect:
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.full == 'true' }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.publish == 'true' }}
     needs: [checks, compile]
     runs-on: ubuntu-26.04
     steps:
@@ -334,7 +391,16 @@ jobs:
           pattern: apk-*
           path: .spool
       - name: Sort packages into their architecture
-        run: python3 scripts/collect-packages.py
+        env:
+          EXPECTED_PACKAGES: ${{ needs.checks.outputs.expect }}
+        run: |
+          args=()
+          if [ "$EXPECTED_PACKAGES" = horizonmc ]; then
+            args+=(--require-horizon)
+          elif [ '${{ needs.checks.outputs.horizon }}' = true ]; then
+            args+=(--optional-horizon)
+          fi
+          python3 scripts/collect-packages.py "${args[@]}"
       - name: Add the web browser
         # Not built here: see scripts/webbrowser-release.py. The APKs are verified
         # against the browser project's own key and the hashes recorded in

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.uflinux.HorizonMC</id>
+  <name>horizonmc</name>
+  <summary>Play Horizon worlds with an offline profile</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-3.0-or-later AND MIT</project_license>
+  <description>
+    <p>Launch Horizon and prepare resources from Minecraft Java Edition 26.3. Manage worlds, local profiles, and game settings.</p>
+  </description>
+  <launchable type="desktop-id">org.uflinux.HorizonMC.desktop</launchable>
+  <url type="homepage">https://github.com/0CYBER/horizon-free</url>
+  <categories><category>Game</category></categories>
+</component>

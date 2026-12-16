@@ -1,0 +1,123 @@
+# Maintainer: UFLinux Apps <noreply@uflinux.org>
+pkgname=horizonmc
+pkgver=0.2.40
+pkgrel=0
+_commit=bdbaef42bd87b90f554e38d32567404f990e7d6f
+pkgdesc="Horizon launcher for offline profiles and Minecraft worlds"
+url="https://github.com/0CYBER/horizon-free"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="LGPL-3.0-or-later AND MIT"
+depends="horizonmc-client=$pkgver-r$pkgrel ca-certificates font-dejavu vulkan-loader xdg-utils"
+makedepends="cargo rust pkgconf alsa-lib-dev eudev-dev fontconfig-dev
+	libxkbcommon-dev libx11-dev libxcb-dev wayland-dev mesa-dev"
+options="net"
+subpackages="horizonmc-client:_client"
+source="horizon-free-$_commit.tar.gz::https://codeload.github.com/0CYBER/horizon-free/tar.gz/$_commit
+	uflinux-apk-runtime.patch
+	horizon-pgo.sh
+	horizonmc.sh
+	org.uflinux.HorizonMC.desktop
+	org.uflinux.HorizonMC.metainfo.xml"
+builddir="$srcdir/horizon-free-$_commit"
+
+_pgo=false
+case "$CARCH:${HORIZON_PGO:-0}" in
+	x86_64:1|aarch64:1)
+		_pgo=true
+		makedepends="$makedepends llvm23 llvm23-bolt pila mesa-vulkan-swrast coreutils"
+		;;
+esac
+
+prepare() {
+	default_prepare
+	cargo fetch --locked --target "$CTARGET"
+	cargo fetch --locked --target "$CTARGET" --manifest-path launcher/Cargo.toml
+	if $_pgo; then
+		cargo install cargo-pgo --version 0.3.0 --locked --root "$srcdir/pgo-tools"
+	fi
+}
+
+build() {
+	local targets="${CARGO_TARGET_DIR:-$builddir/target}/horizon"
+	export CARGO_INCREMENTAL=0
+	export CARGO_PROFILE_RELEASE_LTO=thin
+	export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static --remap-path-prefix=$builddir=/usr/src/horizon-free"
+	export HORIZON_VERSION="$pkgver" HORIZON_GAME_BUILD_ID="$_commit"
+	unset HORIZON_MSA_CLIENT_ID
+
+	CARGO_PROFILE_RELEASE_OPT_LEVEL=s HORIZON_APK_VERSION="$pkgver-r$pkgrel" \
+		HORIZON_LAUNCHER_VERSION="$pkgver" \
+		cargo build --release --frozen --target "$CTARGET" --target-dir "$targets/launcher" \
+		--manifest-path launcher/Cargo.toml --bin horizon-launcher || return 1
+
+	export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
+	cargo build --release --frozen --target "$CTARGET" --target-dir "$targets/client" \
+		-p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
+		-p horizon-server --bin horizon-server || return 1
+	local release="$targets/client/$CTARGET/release"
+	if $_pgo; then
+		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
+			sh "$srcdir/horizon-pgo.sh" "$CTARGET" "$targets/pgo" "$release"
+	else
+		cargo build --release --frozen --target "$CTARGET" --target-dir "$targets/client" \
+			-p horizon-official --bin horizon-official || return 1
+		install -m755 "$release/horizon-official" "$release/horizon-client"
+	fi
+}
+
+check() {
+	local targets="${CARGO_TARGET_DIR:-$builddir/target}/horizon"
+	local release="$targets/client/$CTARGET/release"
+	readelf -l "$targets/launcher/$CTARGET/release/horizon-launcher" | grep -q '/lib/ld-musl-'
+	readelf -l "$release/horizon-client" | grep -q '/lib/ld-musl-'
+	"$release/horizon-client" --launch-api
+	"$release/horizon-prepare" --root "$builddir" --launch-api
+	test -s "${HORIZON_WASM_STD:?provide the matching Horizon WASM standard library}"
+}
+
+package() {
+	local targets="${CARGO_TARGET_DIR:-$builddir/target}/horizon"
+	local release="$targets/client/$CTARGET/release"
+	local runtime="$pkgdir/usr/lib/horizon"
+	install -Dm755 "$targets/launcher/$CTARGET/release/horizon-launcher" "$runtime/launcher"
+	install -Dm755 "$srcdir/horizonmc.sh" "$pkgdir/usr/bin/horizonmc"
+	ln -s horizonmc "$pkgdir/usr/bin/horizon-launcher"
+	install -Dm644 "$srcdir/org.uflinux.HorizonMC.desktop" \
+		"$pkgdir/usr/share/applications/org.uflinux.HorizonMC.desktop"
+	install -Dm644 "$srcdir/org.uflinux.HorizonMC.metainfo.xml" \
+		"$pkgdir/usr/share/metainfo/org.uflinux.HorizonMC.metainfo.xml"
+	install -Dm644 packaging/icons/hicolor/scalable/apps/horizon.svg \
+		"$pkgdir/usr/share/icons/hicolor/scalable/apps/org.uflinux.HorizonMC.svg"
+	for name in horizon-client horizon-prepare horizon-ctl horizon-server; do
+		install -Dm755 "$release/$name" "$runtime/$name"
+	done
+	install -Dm644 "${HORIZON_WASM_STD:?provide the matching Horizon WASM standard library}" \
+		"$runtime/horizon-wasm-std.wasm"
+	install -Dm644 research-lock.json "$runtime/research-lock.json"
+	mkdir -p "$runtime/mods/horizon/src/test" "$runtime/crates/horizon-prepare" \
+		"$pkgdir/usr/share/licenses/$pkgname"
+	cp -R mods/horizon/src/test/java "$runtime/mods/horizon/src/test/"
+	cp -R crates/horizon-prepare/src "$runtime/crates/horizon-prepare/"
+	cp LICENSE LICENSES/* THIRD_PARTY_NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/"
+	sed -e 's|^Exec=.*|Exec=/usr/lib/horizon/horizon-client|' \
+		-e 's/^Icon=.*/Icon=org.uflinux.HorizonMC/' packaging/linux/horizon.desktop \
+		>"$pkgdir/usr/share/applications/horizon.desktop"
+}
+
+_client() {
+	pkgdesc="Native Horizon game and resource preparation tools"
+	depends="openjdk25-jdk ca-certificates vulkan-loader"
+	amove usr/lib/horizon/horizon-* usr/lib/horizon/research-lock.json \
+		usr/lib/horizon/mods usr/lib/horizon/crates usr/share/applications/horizon.desktop
+	mkdir -p "$subpkgdir/usr/share/licenses/$subpkgname"
+	cp "$pkgdir/usr/share/licenses/$pkgname/"* "$subpkgdir/usr/share/licenses/$subpkgname/"
+}
+
+sha512sums="
+60beb551b3a5d588050916112e3fa98d8d05561f9ce5ac84b9d2a4717b67afd9b5191aaf336b3c4823846ae19ac5ebde8f8d878278e5908efa4c9fc6f952700c  horizon-free-bdbaef42bd87b90f554e38d32567404f990e7d6f.tar.gz
+d4f983b95afbfa28ded7f6f202bd5c6845d000a01db30dd3aa288b6dde76eeb700ffd135e631a5004e097851e93f72d4614745958f4ea218667555c4600e5a51  uflinux-apk-runtime.patch
+1b7d23338d6c8bcef452c8e57075fea14c699c80a4701d89edef9265854098e48dcabb97ff13e28e61341ddc85b3ac1d74659689ea89cc5b07b39642851a4aa1  horizon-pgo.sh
+7b8579823242395f0f31b519f670bb1c635ac4f01061eb38ac0fe85de9368b72bf2251920838f7561798c2372ebbac2c79c33d688bcf77aae637130543e17356  horizonmc.sh
+66b7a852edd141bddcf729bc7e10b5ca42bc38cf32d1697c8b96e7f7d97775f2c4a04cb97c7d807c845cf3def820c9d6fb32b7896120d6708fcc9a122d510090  org.uflinux.HorizonMC.desktop
+e86559edc3e8e1ffcc8d6c8bc9595f65b94b56938b5bd64a9eca03ca538c3e0a33238f4468fde8bab9632554cabbba4107f12691d3adcd469df21950f6d09d87  org.uflinux.HorizonMC.metainfo.xml
+"

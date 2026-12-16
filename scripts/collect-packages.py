@@ -28,6 +28,8 @@ PROJECT = Path(__file__).resolve().parents[1]
 ARCHES = sorted(json.loads((PROJECT / "config/architectures.json").read_text()),
                 key=len, reverse=True)
 PREFIX = "apk-"
+HORIZON_PACKAGES = ("horizonmc", "horizonmc-client")
+HORIZON_SHARDS = {f"{PREFIX}{arch}-horizonmc" for arch in ARCHES}
 
 
 def architecture(name):
@@ -42,11 +44,13 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
 
 
-def collect(spool, spooled):
+def collect(spool, spooled, include_horizon=True):
     """Copy every artifact's APKs into <spooled>/<arch>, and report what was found."""
     found = 0
     architectures = set()
     for artifact in sorted(p for p in spool.iterdir() if p.is_dir()):
+        if not include_horizon and artifact.name in HORIZON_SHARDS:
+            continue
         arch = architecture(artifact.name)
         if arch is None:
             raise SystemExit("unexpected artifact name: " + artifact.name)
@@ -66,20 +70,48 @@ def collect(spool, spooled):
     return found, architectures
 
 
+def horizon_error(spool):
+    versions = set()
+    for arch in ARCHES:
+        shard = spool / f"apk-{arch}-horizonmc"
+        apks = list(shard.rglob("*.apk"))
+        if len(apks) != len(HORIZON_PACKAGES):
+            return f"{arch}: expected a Horizon launcher and client APK from this run"
+        for package in HORIZON_PACKAGES:
+            files = list(shard.glob(f"{package}-[0-9]*.apk"))
+            if len(files) != 1:
+                return f"{arch}: expected one {package} APK from this run"
+            versions.add(files[0].stem.removeprefix(package + "-"))
+    if len(versions) != 1:
+        return "Horizon launcher and client versions differ across build shards"
+    return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--from", dest="spool", default=str(PROJECT / ".spool"))
     parser.add_argument("--to", dest="spooled", default=str(PROJECT / "out" / "packages"))
+    horizon = parser.add_mutually_exclusive_group()
+    horizon.add_argument("--require-horizon", action="store_true")
+    horizon.add_argument("--optional-horizon", action="store_true")
     args = parser.parse_args(argv)
 
     spool, spooled = Path(args.spool), Path(args.spooled)
     if not spool.is_dir():
         raise SystemExit("no spool directory: " + str(spool))
+    horizon_requested = (args.require_horizon or args.optional_horizon or
+                         any((spool / name).is_dir() for name in HORIZON_SHARDS))
+    error = horizon_error(spool) if horizon_requested else None
+    if error:
+        if args.require_horizon:
+            raise SystemExit(error)
+        print(f"::warning::Horizon update omitted. {error}", file=sys.stderr)
     stray = [str(p.relative_to(spool)) for p in spool.rglob("*.apk")
-             if architecture(p.parent.name) is None]
+             if architecture(p.parent.name) is None and
+             not (error and p.relative_to(spool).parts[0] in HORIZON_SHARDS)]
     if stray:
         raise SystemExit("APKs outside a build artifact directory: " + ", ".join(stray))
-    found, architectures = collect(spool, spooled)
+    found, architectures = collect(spool, spooled, include_horizon=error is None)
     if not found:
         raise SystemExit("no packages in " + str(spool))
     print(f"collected {found} packages for {len(architectures)} architectures: "

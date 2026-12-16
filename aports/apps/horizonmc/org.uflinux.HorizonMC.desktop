@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=horizonmc
+Comment=Play Horizon worlds with an offline profile
+Exec=/usr/bin/horizonmc
+Icon=org.uflinux.HorizonMC
+Terminal=false
+Categories=Game;
