@@ -180,25 +180,8 @@ jobs:
             exit 1
           fi
 
-  horizon-wasm:
-    needs: checks
-    if: needs.checks.outputs.horizon == 'true'
-    continue-on-error: ${{ needs.checks.outputs.publish == 'true' && needs.checks.outputs.expect != 'horizonmc' }}
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: sh scripts/horizon-wasm.sh "$RUNNER_TEMP/horizon-wasm-std.wasm"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: horizon-wasm
-          path: ${{ runner.temp }}/horizon-wasm-std.wasm
-          if-no-files-found: error
-          retention-days: 7
-
   compile:
-    needs: [checks, horizon-wasm]
+    needs: checks
     if: ${{ !cancelled() && needs.checks.result == 'success' }}
     strategy:
       fail-fast: false
@@ -237,11 +220,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.package == 'horizonmc'
-        with:
-          name: horizon-wasm
-          path: ${{ runner.temp }}/horizon-input
       - name: Prepare architecture emulation
         if: matrix.emulated == 'true'
         run: |
@@ -317,6 +295,11 @@ jobs:
           fi
           free -m
           df -h "$disk"
+      - name: Build the Horizon WASM standard library
+        if: matrix.package == 'horizonmc'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: sh scripts/horizon-wasm.sh "$RUNNER_TEMP/horizon-input/horizon-wasm-std.wasm"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
@@ -325,14 +308,23 @@ jobs:
           restore-keys: |
             apps-v1-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
       - name: Stage private Horizon profiling resources
+        # Use the release refs accepted by the shared publisher, including the
+        # version tags created by the Apps update workflow.
         if: >-
           matrix.package == 'horizonmc' && matrix.emulated == 'false' &&
           needs.checks.outputs.full == 'true' &&
-          github.repository == 'UFlinux-project/apps' && github.ref_protected
+          github.repository == 'UFlinux-project/apps' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           FIXTURE_URL: ${{ secrets.HORIZON_PGO_FIXTURE_URL }}
           FIXTURE_SHA256: ${{ vars.HORIZON_PGO_FIXTURE_SHA256 }}
-        run: python3 scripts/horizon-fixture.py "$RUNNER_TEMP/horizon-input/resources"
+          PUBLISH: ${{ needs.checks.outputs.publish }}
+        run: |
+          if [ "$PUBLISH" != true ] && [ -z "$FIXTURE_URL" ] && [ -z "$FIXTURE_SHA256" ]; then
+            echo '::notice::No Horizon profiling fixture configured. Building without PGO and BOLT for validation.'
+            exit 0
+          fi
+          python3 scripts/horizon-fixture.py "$RUNNER_TEMP/horizon-input/resources"
       - name: Build
         run: |
           args=()
@@ -340,11 +332,12 @@ jobs:
             args+=(--horizon-wasm "$RUNNER_TEMP/horizon-input/horizon-wasm-std.wasm")
             if [ '${{ needs.checks.outputs.full }}' = true ] && [ '${{ matrix.emulated }}' = false ]; then
               fixture="$RUNNER_TEMP/horizon-input/resources"
-              if [ ! -d "$fixture" ]; then
-                echo '::error::A native Horizon release needs a profiling fixture and a protected ref.'
+              if [ -d "$fixture" ]; then
+                args+=(--horizon-pgo-resources "$fixture")
+              elif [ '${{ needs.checks.outputs.publish }}' = true ]; then
+                echo '::error::Native Horizon publication requires staged PGO resources on UFlinux-project/apps main or a release tag.'
                 exit 1
               fi
-              args+=(--horizon-pgo-resources "$fixture")
             fi
           fi
           # Keep chroot mounts and compiler processes scoped to the build.

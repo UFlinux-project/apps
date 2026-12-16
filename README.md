@@ -180,3 +180,13 @@ The weekly schedule, manual runs and release tags publish packages using the
 shared UFLinux SFTP workflow. Scoped rebuilds replace only the origins supplied
 for each architecture. The signed browser APKs retain their original signatures.
 See [the publisher guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/github-setup.md).
+
+Native `horizonmc` releases use PGO and BOLT. On the Apps repository, set
+`HORIZON_PGO_FIXTURE_URL` as an Actions secret and `HORIZON_PGO_FIXTURE_SHA256`
+as an Actions variable. The HTTPS URL must serve a tar archive with the
+contents of a compatible prepared-resource directory at its root. Use the
+preparer at the pinned Horizon revision to check those resources.
+
+The workflow can fetch this fixture on `main` and version tags. A manual run
+with **Publish** disabled can validate the build without the fixture. A mixed
+release carries any existing Horizon version forward if the new pair fails.
