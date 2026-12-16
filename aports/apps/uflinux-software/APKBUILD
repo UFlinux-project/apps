@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=22
+pkgrel=24
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -91,7 +91,7 @@ esac
 # and the archive's hash in the sha512sums at the foot of this file, when the
 # store's default branch moves. The other hashes cover files shipped by this
 # repository.
-_commit="c15298a29a1ce4254698fb20e3357baced3842b4"
+_commit="09f6da18eebd895fba6e3062fa023476419c3ce2"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
@@ -255,7 +255,7 @@ system() {
 	# four actions answerable on a seat. libflatpak comes from the soname scan.
 	# Split from the window so a session that only browses has no root-capable
 	# binary in its file list.
-	depends="apk-tools polkit-elogind gpg"
+	depends="apk-tools uflinux-apk-zstd polkit-elogind gpg"
 	amove usr/libexec/uflinux-software-system usr/share/polkit-1 \
 		usr/share/dbus-1/system-services usr/share/dbus-1/system.d
 }
@@ -271,7 +271,7 @@ data() {
 # an older pin, and scripts/update-software.py rewrites the first line and only
 # the first line when that pin moves.
 sha512sums="
-8824db78d73e92615dad77e6d767a461c6717f766e2556466fecba67b1a02fe93068938491247a645eae5d13854238c74ebc33de584ca1e842f58dd87ffb9566  uflinux-software-c15298a29a1ce4254698fb20e3357baced3842b4.tar.gz
+4173a560c6c5b6a6cb0831361cccb4bdcd7296fd2c6da9a0ae062bb3388fad3b342b1ae5891ec4ea741ba611458983cf33b362faac4d1a5cc6d7d6556101ea2f  uflinux-software-09f6da18eebd895fba6e3062fa023476419c3ce2.tar.gz
 1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
 4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
 5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py

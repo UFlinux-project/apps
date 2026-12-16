@@ -7,7 +7,7 @@
   "download_base": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/download/v153.9.0-r2",
   "firefox": "153.9.0",
   "origin": "uflinux-webbrowser",
-  "signing_key": "keys/uflinux-webbrowser.ec384.pub",
+  "signing_key": "keys/uflinux-2026.ec384.pub",
   "packages": {
     "uflinux-webbrowser": {
       "version": "153.9.0-r2",

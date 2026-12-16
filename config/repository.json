@@ -11,7 +11,7 @@
   },
   "origin": "uflinux-apps",
   "repository_path": "apk/v3.25/uflinux",
-  "signing_key_id": "uflinux3.ec384.pub",
+  "signing_key_id": "uflinux-2026.ec384.pub",
   "packager": "uflinux3-apps contributors <noreply@uflinux.org>",
   "rootfs": {
     "x86_64": {

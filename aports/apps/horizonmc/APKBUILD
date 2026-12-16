@@ -1,7 +1,7 @@
 # Maintainer: UFLinux Apps <noreply@uflinux.org>
 pkgname=horizonmc
 pkgver=0.2.40
-pkgrel=1
+pkgrel=3
 _commit=bdbaef42bd87b90f554e38d32567404f990e7d6f
 pkgdesc="Horizon launcher for offline profiles and Minecraft worlds"
 url="https://github.com/0CYBER/horizon-free"
@@ -92,6 +92,8 @@ package() {
 	for name in horizon-client horizon-prepare horizon-ctl horizon-server; do
 		install -Dm755 "$release/$name" "$runtime/$name"
 	done
+	# The launcher checks the marker beside the resolved client executable.
+	install -Dm644 /dev/null "$runtime/.installed"
 	install -Dm644 "${HORIZON_WASM_STD:?provide the matching Horizon WASM standard library}" \
 		"$runtime/horizon-wasm-std.wasm"
 	install -Dm644 research-lock.json "$runtime/research-lock.json"
@@ -108,7 +110,7 @@ package() {
 _client() {
 	pkgdesc="Native Horizon game and resource preparation tools"
 	depends="openjdk25-jdk ca-certificates vulkan-loader"
-	amove usr/lib/horizon/horizon-* usr/lib/horizon/research-lock.json \
+	amove usr/lib/horizon/.installed usr/lib/horizon/horizon-* usr/lib/horizon/research-lock.json \
 		usr/lib/horizon/mods usr/lib/horizon/crates usr/share/applications/horizon.desktop
 	mkdir -p "$subpkgdir/usr/share/licenses/$subpkgname"
 	cp "$pkgdir/usr/share/licenses/$pkgname/"* "$subpkgdir/usr/share/licenses/$subpkgname/"

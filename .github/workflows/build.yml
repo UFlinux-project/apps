@@ -145,6 +145,7 @@ jobs:
         run: python3 scripts/update-rds.py --check ||
           echo "::warning::uflinux-rds is behind upstream's default branch, run scripts/update-rds.py"
       - name: Check that the web browser release can be downloaded
+        if: vars.APK_V3_ACTIVE == 'true'
         # The browser is not built here; it is republished from its own
         # repository's release (scripts/webbrowser-release.py), so this is the
         # only cheap place to notice that the pinned release was unpublished,
@@ -162,23 +163,6 @@ jobs:
           PACKAGES: ${{ github.event.inputs.packages }}
           HORIZON_DEDICATED_RUNNER: ${{ vars.HORIZON_DEDICATED_RUNNER }}
         run: python3 scripts/ci-matrix.py
-      - name: Check that a run which publishes can sign
-        # Fail here rather than after every compile shard: without the key each
-        # shard generates its own throwaway, the index then rejects every APK as
-        # "BAD signature", and the run that discovers this is the expensive one.
-        # A tag pushed to a fork is the case this catches. The secrets are read
-        # through env, because the secrets context is not available in `if`.
-        if: steps.matrix.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          PRIVATE: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
-          PUBLIC: ${{ secrets.APK_SIGNING_PUBLIC_KEY }}
-        run: |
-          if [ -z "$PRIVATE" ] || [ -z "$PUBLIC" ]; then
-            echo "::error::This run would publish, but APK_SIGNING_PRIVATE_KEY" \
-              "and APK_SIGNING_PUBLIC_KEY are not set, so the repository could" \
-              "not be signed with the key UFLinux trusts."
-            exit 1
-          fi
 
   compile:
     needs: checks
@@ -200,14 +184,6 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.checks.outputs.epoch }}
-      # abuild signs every APK it produces, and `apk index` refuses to describe a
-      # package whose signature it cannot verify. The index happens in a different
-      # job, so the key has to be the same one here - without these secrets each
-      # shard generates its own throwaway key and the index job fails with
-      # "BAD signature" on every APK. A pull request from a fork cannot read them,
-      # and gets throwaway keys; that run does not publish either.
-      APK_SIGNING_PRIVATE_KEY: ${{ needs.checks.outputs.publish == 'true' && secrets.APK_SIGNING_PRIVATE_KEY || '' }}
-      APK_SIGNING_PUBLIC_KEY: ${{ secrets.APK_SIGNING_PUBLIC_KEY }}
       # No CARGO_BUILD_JOBS here: build.py compares the target architecture
       # against the runner's own `uname -m`, which is the same fact
       # `matrix.emulated` is derived from, and it also knows what to do about the
@@ -304,9 +280,9 @@ jobs:
         id: cache
         with:
           path: .cache/build/${{ matrix.arch }}
-          key: apps-v1-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            apps-v1-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
+            apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
       - name: Stage private Horizon profiling resources
         # Use the release refs accepted by the shared publisher, including the
         # version tags created by the Apps update workflow.
@@ -342,7 +318,7 @@ jobs:
           fi
           # Keep chroot mounts and compiler processes scoped to the build.
           # If the runner stops unshare, the PID namespace stops its children.
-          sudo --preserve-env=SOURCE_DATE_EPOCH,CARGO_BUILD_JOBS,APK_SIGNING_PRIVATE_KEY,APK_SIGNING_PUBLIC_KEY \
+          sudo --preserve-env=SOURCE_DATE_EPOCH,CARGO_BUILD_JOBS \
             unshare --mount --pid --fork --kill-child \
             python3 scripts/build.py --arch '${{ matrix.arch }}' \
               --package '${{ matrix.package }}' --stage packages "${args[@]}"
@@ -375,6 +351,7 @@ jobs:
           overwrite: true
 
   collect:
+    environment: apk-signing
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.publish == 'true' }}
     needs: [checks, compile]
     runs-on: ubuntu-26.04
@@ -399,25 +376,18 @@ jobs:
             args+=(--optional-horizon)
           fi
           python3 scripts/collect-packages.py "${args[@]}"
-      - name: Add the web browser
-        # Not built here: see scripts/webbrowser-release.py. The APKs are verified
-        # against the browser project's own key and the hashes recorded in
-        # config/webbrowser.json, then join the spool, so the step below indexes
-        # them like any other package - except that they keep the signature they
-        # arrive with, which is why the index also installs that key. An
-        # architecture whose shard failed simply keeps the browser version already
-        # published, like any other package whose shard failed.
-        #
-        # A failure here fails the publication rather than publishing a
-        # repository that quietly lost its web browser. A record on hold is not
-        # that: it says the release publishes no browser, and the step agrees and
-        # leaves the index without one.
+      - name: Verify the browser release
+        env:
+          BOOTSTRAP: ${{ vars.APK_V3_ACTIVE != 'true' }}
         run: |
-          command -v zstd >/dev/null || {
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y zstd
-          }
+          if [ "$BOOTSTRAP" = true ]; then
+            python3 scripts/webbrowser-release.py update --release v153.9.0-r3
+          fi
           python3 scripts/webbrowser-release.py fetch
+      - name: Sign verified application packages and staging indexes
+        env:
+          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+        run: python3 scripts/sign-packages.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: repository-input
@@ -429,12 +399,11 @@ jobs:
 
   publish:
     needs: [checks, collect]
-    if: ${{ !cancelled() && needs.collect.result == 'success' }}
-    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@1356d1d0c47700635cf799ebf3ed3df600517780
+    if: ${{ !cancelled() && needs.collect.result == 'success' && vars.APK_V3_ACTIVE == 'true' }}
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@f2eea495fb585d6ec024ec80ef7e5c68dd9f8ab1
     with:
-      publisher_sha: "1356d1d0c47700635cf799ebf3ed3df600517780"
+      publisher_sha: "f2eea495fb585d6ec024ec80ef7e5c68dd9f8ab1"
       epoch: ${{ needs.checks.outputs.epoch }}
       revision: ${{ github.sha }}
     secrets:
-      APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
       REPO_SFTP_PRIVATE_KEY: ${{ secrets.REPO_SFTP_PRIVATE_KEY }}

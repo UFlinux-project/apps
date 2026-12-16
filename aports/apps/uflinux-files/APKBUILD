@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=35
+pkgrel=37
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -54,7 +54,9 @@ _commit="9192e6f1e50238df0b9ace016fabe538411ad29f"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
+# Remove the backport once the upstream pin contains shortcut support.
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	desktop-links.patch
 "
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
@@ -84,10 +86,10 @@ prepare() {
 	fi
 	# Source bundles normalize timestamps. Never reuse stale workspace binaries.
 	cargo clean -p ufm-core -p ufm-vfs -p ufm-archive -p ufm-mount -p ufm-index \
-		-p ufm-search -p ufm-desktop-ipc -p ufm-thumb -p uflinux-files-mount \
+		-p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-thumb -p uflinux-files-mount \
 		-p uflinux-files -p uflinux-files-provider -p uflinux-searchd
 	cargo clean --release -p ufm-core -p ufm-vfs -p ufm-archive -p ufm-mount \
-		-p ufm-index -p ufm-search -p ufm-desktop-ipc -p ufm-thumb \
+		-p ufm-index -p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-thumb \
 		-p uflinux-files-mount -p uflinux-files -p uflinux-files-provider \
 		-p uflinux-searchd
 	if $_pgo; then
@@ -95,7 +97,7 @@ prepare() {
 			cargo clean --release --target="$CTARGET" \
 				--target-dir "${CARGO_TARGET_DIR:-target}/pgo-bolt/$CTARGET/$binary" \
 				-p ufm-core -p ufm-vfs -p ufm-archive -p ufm-mount -p ufm-index \
-				-p ufm-search -p ufm-desktop-ipc -p ufm-thumb -p uflinux-files-mount \
+				-p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-thumb -p uflinux-files-mount \
 				-p uflinux-files -p uflinux-files-provider -p uflinux-searchd
 		done
 	fi
@@ -196,4 +198,5 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 4ff683dcd634ded1ce419c9c27f1a6b44f0525d71a2f015f80cf52ad8873729a94f4e3a97fa949d72cfd12cfdf1ac185f034e0840f1b9b3010961b664a24ac9c  uflinux-files-9192e6f1e50238df0b9ace016fabe538411ad29f.tar.gz
+fa32828830b42ea3df029f989dfc60dc668bc7e2d32349f8ac70dc39c9bc05c2cae39682f8c08deb20baae7c382a223ea07ff09ed71072b6cad231b78428c586  desktop-links.patch
 "

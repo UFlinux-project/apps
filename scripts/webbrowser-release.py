@@ -1,41 +1,13 @@
 #!/usr/bin/env python3
-"""Re-publish the UFLinux Web Browser APKs, which this repository does not build.
-
-Firefox is not a package this repository can build: one release costs hours of
-compiler time per architecture, needs its own signing key, and would be rebuilt
-by every unrelated push that touches a recipe. It therefore has its own
-repository, UFlinux-project/uflinux-webbrowser, which builds it, signs it and
-publishes it as a GitHub release. What happens here is republishing: those APKs
-join this repository's index, so one repository URL and one `apk add` install the
-whole desktop.
-
-`update` reads a release, verifies every asset against the browser project's
-public key and records what it found in config/webbrowser.json. `check` asks the
-release, without downloading anything, whether that record is still what it
-publishes - the cheap pre-flight a build runs before spending an hour per
-architecture. `fetch` re-verifies every byte against the record and writes the
-APKs into the spool that `build.py --stage index` turns into a repository, so
-bytes that were never signed by the browser project cannot be published from
-here.
-
-The APKs go in exactly as published. An APK's signature covers the archive that
-follows it, so re-signing one with this repository's key - or adding a second
-signature beside it - invalidates the first: measured with apk-tools 3.0.9,
-`apk index` then reports "BAD signature" for the package. The browser's key is
-therefore installed next to this repository's own, both in the indexing chroot
-and in what the site publishes, and a client needs both. `build.py` does that
-part; this script only verifies and copies.
-"""
-
+"""Verify browser release signatures, native APKs and asset pins before publishing."""
+import apk3
 import argparse
 import hashlib
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import urllib.error
 import urllib.request
@@ -44,7 +16,7 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT / "config" / "webbrowser.json"
 API = "https://api.github.com"
-SUFFIX = ".apk.zst"
+SUFFIX = ".apk"
 # What has to be there before an APK is worth indexing. .PKGINFO's `pkgver`
 # already carries the -rN release.
 IDENTITY = ("pkgname", "pkgver", "arch", "origin")
@@ -103,26 +75,9 @@ def architecture(name):
     return name[:-len(SUFFIX)].rsplit(".", 1)[1]
 
 
-def package_info(raw):
-    """Return the identity .PKGINFO records about an APK.
-
-    tarfile walks an APK's concatenated gzip streams the way apk does, so the
-    description stream needs no unpacking by hand; this is the same reading that
-    build.py's apk_metadata relies on.
-    """
-    archive = tarfile.open(fileobj=io.BytesIO(raw), mode="r:*")
-    member = archive.extractfile(".PKGINFO")
-    if member is None:
-        raise SystemExit("no .PKGINFO: not an APK")
-    fields = {}
-    for line in member.read().decode("utf-8", "replace").splitlines():
-        key, separator, value = line.partition("=")
-        if separator:
-            fields.setdefault(key.strip(), value.strip())
-    missing = [field for field in IDENTITY if not fields.get(field)]
-    if missing:
-        raise SystemExit(".PKGINFO has no " + " nor ".join(missing))
-    return fields
+def package_info(path):
+    subprocess.run([apk3.binary(), "--keys-dir", PROJECT / "keys", "verify", path], check=True)
+    return apk3.metadata(path)
 
 
 def checked(name, fields, arch, config):
@@ -135,14 +90,6 @@ def checked(name, fields, arch, config):
         raise SystemExit(f"{name}: origin is {fields['origin']}, "
                          f"not {config['origin']}")
     return fields["pkgname"], fields["pkgver"]
-
-
-def decompressed(source, destination):
-    """Uncompress a .zst asset with the system zstd."""
-    if not shutil.which("zstd"):
-        raise SystemExit("zstd is not installed; on a runner: apt-get install zstd")
-    subprocess.run(["zstd", "-q", "-d", str(source), "-o", str(destination)], check=True)
-    return destination
 
 
 def verified(name, key, directory, urls, token=None):
@@ -208,9 +155,9 @@ def cmd_update(args):
             if not name.endswith(SUFFIX) or args.skip in name:
                 continue
             asset = verified(name, key, directory, urls, token)
-            apk = decompressed(asset, directory / (name[:-len(".zst")]))
+            apk = asset
             arch = architecture(name)
-            package, version = checked(name, package_info(apk.read_bytes()), arch, config)
+            package, version = checked(name, package_info(apk), arch, config)
             entry = packages.setdefault(package, {"version": version, "arches": {}})
             if entry["version"] != version:
                 raise SystemExit(f"{package}: {arch} is at {version}, another "
@@ -330,11 +277,11 @@ def cmd_fetch(args):
                                      f"match the {config['release']} record in "
                                      f"{CONFIG.name}; if the release is right, run "
                                      "webbrowser-release.py update")
-                apk = decompressed(asset, directory / "package.apk")
+                apk = asset
                 if digest(apk) != record["apk_sha512"]:
-                    raise SystemExit(f"{record['asset']}: the uncompressed APK does "
+                    raise SystemExit(f"{record['asset']}: the native APK does "
                                      "not match the record")
-                found, version = checked(record["asset"], package_info(apk.read_bytes()),
+                found, version = checked(record["asset"], package_info(apk),
                                          arch, config)
                 if (found, version) != (package, entry["version"]):
                     raise SystemExit(f"{record['asset']}: .PKGINFO says {found}-{version}, "

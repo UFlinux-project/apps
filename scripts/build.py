@@ -8,12 +8,12 @@ resulting APKs match what Alpine's own builders produce.
 
 Stages
   packages  unpack the rootfs, install makedepends, run abuild, collect APKs
-  index     generate and sign APKINDEX.tar.gz for every architecture found
+  index     generate and sign Packages.adb for every architecture found
   all       packages followed by index
 
 Layout produced under --outdir:
   packages/<arch>/*.apk   freshly built packages, one directory per architecture
-  repository/<arch>/      signed repository (APKs plus APKINDEX.tar.gz)
+  repository/<arch>/      signed repository (APKs plus Packages.adb)
   repository/<key id>     the public signing key to drop in /etc/apk/keys
 """
 
@@ -270,25 +270,9 @@ def version_compare(left, right):
 
 
 def apk_metadata(path):
-    """(name, version, origin) from an APK's own .PKGINFO.
-
-    The tar container is uncompressed and .PKGINFO is stored plain, so this
-    needs no apk tooling. `origin` is the recipe that produced the file, which
-    is what identifies all of a package's subpackages as one unit.
-    """
-    with tarfile.open(path, mode="r:*") as archive:
-        member = archive.extractfile(".PKGINFO")
-        if member is None:
-            raise RuntimeError(str(path) + " contains no .PKGINFO")
-        fields = {}
-        for line in member.read().decode("utf-8", "replace").splitlines():
-            key, sep, value = line.partition("=")
-            if sep:
-                fields[key.strip()] = value.strip()
-    missing = [f for f in ("pkgname", "pkgver", "origin") if not fields.get(f)]
-    if missing:
-        raise RuntimeError(f"{path}: .PKGINFO has no {' nor '.join(missing)}")
-    return fields["pkgname"], fields["pkgver"], fields["origin"]
+    import apk3
+    info = apk3.metadata(path)
+    return info["name"], info["version"], info["origin"]
 
 
 class Build:
@@ -451,6 +435,8 @@ class Build:
         apk_cache.symlink_to("/cache/apk")
         mirror, version = CONFIG["alpine"]["mirror"], CONFIG["alpine"]["version"]
         self.write("etc/apk/repositories", "".join(f"{mirror}/v{version}/{branch}\n" for branch in CONFIG["alpine"]["branches"]))
+        import apk3
+        shutil.copy2(apk3.binary(self.arch), self.root / "sbin/apk")
         # apk is the first target binary the build executes. Use it to verify
         # that the chroot runs and reports the expected architecture.
         try:
@@ -688,6 +674,11 @@ class Build:
                         smoke=$(mktemp -d)
                         trap 'rm -rf "$smoke"; apk del .horizon-smoke' EXIT
                         chown builder:builder "$smoke"
+                        su -s /bin/sh builder -c '
+                            marker=/usr/lib/horizon/.installed
+                            test -f "$marker" && test -r "$marker" &&
+                                test ! -L "$marker" && test ! -s "$marker"
+                        '
                         HORIZON_LAUNCHER_HOME="$smoke" su -s /bin/sh builder -c \
                             'horizonmc versions --installed | grep -F "* uflinux-apk"'
                         /usr/lib/horizon/horizon-client --launch-api
@@ -717,7 +708,10 @@ class Build:
             found = 0
             for apk in sorted(built.rglob("*.apk")):
                 if apk.parent.name in (self.arch, "noarch"):
-                    shutil.copy2(apk, self.packages / apk.name)
+                    import apk3
+                    self.chroot("apk", "verify", "/" + str(apk.relative_to(self.root)))
+                    apk3.pack(apk, self.packages / apk.name, self.root / self.env["PACKAGER_PRIVKEY"].lstrip("/"))
+                    shutil.copy2(self.root / "etc/apk/keys" / self.key, self.packages / (apk.stem + ".pub"))
                     found += 1
             if not found:
                 raise RuntimeError("abuild produced no packages for " + self.arch)
@@ -789,24 +783,10 @@ class Build:
                 for apk in apks:
                     shutil.copy2(apk, target / apk.name)
                 relative = "/" + str(target.relative_to(self.root))
-                try:
-                    self.chroot("apk", "index", "--description", f"{CONFIG['origin']} {directory.name}",
-                                "--rewrite-arch", directory.name, "--no-warnings",
-                                "--output", relative + "/APKINDEX.tar.gz",
-                                *[relative + "/" + apk.name for apk in apks])
-                except subprocess.CalledProcessError:
-                    # The usual cause is that the APKs were signed by a different
-                    # key than the one being indexed with: every build shard has
-                    # to see the same APK_SIGNING_PRIVATE_KEY, because apk index
-                    # verifies each APK's own signature before it will describe it.
-                    raise RuntimeError(
-                        f"apk index failed for {directory.name}. If it reported "
-                        "BAD signature, the APKs were built with a different "
-                        "signing key than the one in APK_SIGNING_PRIVATE_KEY - "
-                        "the build job needs the same secrets as the index job.")
-                # See the `sigtype` comment: RSA256 is the SHA-256 digest, and
-                # the only one apk will accept from an EC key.
-                self.chroot("abuild-sign", "-t", "RSA256", relative + "/APKINDEX.tar.gz")
+                self.chroot("apk", "mkndx", "--compression", "zstd:9", "--sign-key",
+                            self.env["PACKAGER_PRIVKEY"], "--output", relative + "/Packages.adb",
+                            *[relative + "/" + apk.name for apk in apks])
+                self.chroot("apk", "verify", relative + "/Packages.adb")
                 final = self.repository / directory.name
                 if final.exists():
                     shutil.rmtree(final)

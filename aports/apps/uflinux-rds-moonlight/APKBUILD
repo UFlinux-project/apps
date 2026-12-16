@@ -1,7 +1,7 @@
 # Maintainer: UFLinux contributors <noreply@uflinux.org>
 pkgname=uflinux-rds-moonlight
 pkgver=2026.12
-pkgrel=2
+pkgrel=3
 pkgdesc="Native Wolf GameStream server for UFLinux Remote Desktop"
 url="https://github.com/games-on-whales/wolf"
 arch="x86_64 aarch64 ppc64le riscv64"

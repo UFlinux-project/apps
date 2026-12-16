@@ -1,0 +1,2277 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7ce90e8..2f4e40b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1976,6 +1976,7 @@ dependencies = [
+  "ufm-core",
+  "ufm-desktop-ipc",
+  "ufm-index",
++ "ufm-links",
+  "ufm-mount",
+  "ufm-search",
+  "ufm-thumb",
+@@ -2005,6 +2006,7 @@ dependencies = [
+  "tempfile",
+  "ufm-core",
+  "ufm-desktop-ipc",
++ "ufm-links",
+  "ufm-thumb",
+  "ufm-vfs",
+ ]
+@@ -2070,6 +2072,16 @@ dependencies = [
+  "walkdir",
+ ]
+ 
++[[package]]
++name = "ufm-links"
++version = "0.1.0"
++dependencies = [
++ "gio",
++ "glib",
++ "libc",
++ "tempfile",
++]
++
+ [[package]]
+ name = "ufm-mount"
+ version = "0.1.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 4020dd0..1ba0392 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,7 @@
+ [workspace]
+ resolver = "3"
+ members = [
++	"crates/ufm-links",
+ 	"crates/ufm-core",
+ 	"crates/ufm-vfs",
+ 	"crates/ufm-archive",
+@@ -45,6 +46,7 @@ repository = "https://github.com/UFlinux-project/uflinux-files"
+ authors = ["UFlinux contributors <noreply@example.invalid>"]
+ 
+ [workspace.dependencies]
++ufm-links = { path = "crates/ufm-links" }
+ ufm-core = { path = "crates/ufm-core" }
+ ufm-vfs = { path = "crates/ufm-vfs" }
+ ufm-archive = { path = "crates/ufm-archive" }
+diff --git a/crates/uflinux-files-provider/Cargo.toml b/crates/uflinux-files-provider/Cargo.toml
+index 8d89bb4..cd4646c 100644
+--- a/crates/uflinux-files-provider/Cargo.toml
++++ b/crates/uflinux-files-provider/Cargo.toml
+@@ -15,6 +15,7 @@ name = "uflinux-files-provider"
+ path = "src/main.rs"
+ 
+ [dependencies]
++ufm-links.workspace = true
+ ufm-core.workspace = true
+ ufm-vfs.workspace = true
+ ufm-desktop-ipc.workspace = true
+diff --git a/crates/uflinux-files-provider/src/main.rs b/crates/uflinux-files-provider/src/main.rs
+index cfaee6d..2e3ae83 100644
+--- a/crates/uflinux-files-provider/src/main.rs
++++ b/crates/uflinux-files-provider/src/main.rs
+@@ -153,6 +153,31 @@ struct Live {
+ }
+ 
+ impl Live {
++    // Reuse the desktop watcher, including when the first trash operation
++    // creates the files directory after login.
++    fn watch_trash(&self) {
++        let mut wanted = Vec::new();
++        if self.service.upgrade().is_some_and(|s| s.shows_trash()) {
++            for (root, _) in ufm_core::paths::trash_roots() {
++                let files = root.join("files");
++                if let Some(dir) = files.ancestors().take(3).find(|p| p.is_dir()) {
++                    wanted.push(dir.to_owned());
++                }
++            }
++        }
++        for dir in self.watcher.watched() {
++            if dir != self.desktop
++                && Some(dir.as_path()) != self.desktop.parent()
++                && !wanted.contains(&dir)
++            {
++                self.watcher.unwatch(&dir);
++            }
++        }
++        for dir in wanted {
++            self.watcher.watch(&dir);
++        }
++    }
++
+     /// Start watching. `None` when inotify or a wake descriptor cannot be created, which
+     /// leaves the provider serving from a model that only the rescan timer updates.
+     fn start(service: Weak<Service>, desktop: &Path) -> Option<Arc<Self>> {
+@@ -200,6 +225,7 @@ impl Live {
+             self.watcher.watch(&self.desktop);
+         }
+ 
++        self.watch_trash();
+         let interval = if self.watcher.watched().contains(&self.desktop) {
+             RESCAN
+         } else {
+@@ -240,8 +266,12 @@ impl Live {
+         {
+             self.rearm();
+             self.read();
+-        } else if ready.contains(&self.desktop) {
++        } else if ready
++            .iter()
++            .any(|dir| Some(dir.as_path()) != self.desktop.parent())
++        {
+             self.read();
++            self.watch_trash();
+         }
+     }
+ 
+diff --git a/crates/uflinux-files-provider/src/scan.rs b/crates/uflinux-files-provider/src/scan.rs
+index 974d7b3..7bec0aa 100644
+--- a/crates/uflinux-files-provider/src/scan.rs
++++ b/crates/uflinux-files-provider/src/scan.rs
+@@ -200,9 +200,40 @@ fn writable(dir: &gio::File) -> bool {
+         .is_ok_and(|info| !info.boolean("filesystem::readonly"))
+ }
+ 
++fn trash_full() -> bool {
++    ufm_core::paths::trash_roots().iter().any(|(root, _)| {
++        std::fs::read_dir(root.join("files")).is_ok_and(|mut dir| dir.next().is_some())
++    })
++}
++
+ /// One entry, as the model describes it.
+ fn describe(child: &gio::File, info: &gio::FileInfo, name: &str) -> Item {
+-    let launcher = is_launcher(name);
++    let launcher = is_launcher(name) && info.file_type() == gio::FileType::Regular;
++    if launcher
++        && !info.is_symlink()
++        && let Some(path) = child.path()
++    {
++        match ufm_links::read(&path) {
++            Ok(Some(link)) => {
++                let mut item = Item::new(name, link.name, Kind::File);
++                item.link = true;
++                item.tooltip = Some(link.target.uri());
++                item.icon = match &link.target {
++                    ufm_links::Target::Trash if trash_full() => "user-trash-full",
++                    ufm_links::Target::Local(path) if !path.exists() => "image-missing",
++                    _ => link.target.icon(),
++                }
++                .into();
++                return item;
++            }
++            Err(_) => {
++                let mut item = Item::new(name, name, Kind::File);
++                item.icon = "image-missing".into();
++                return item;
++            }
++            Ok(None) => (),
++        }
++    }
+     let parsed = launcher
+         .then(|| gio::DesktopAppInfo::from_filename(child.path().unwrap_or_default()))
+         .flatten();
+@@ -223,6 +254,10 @@ fn describe(child: &gio::File, info: &gio::FileInfo, name: &str) -> Item {
+             .and_then(icon_names)
+             .unwrap_or_default(),
+     };
++    item.link = info.is_symlink();
++    if item.link && info.file_type() == gio::FileType::SymbolicLink {
++        item.icon = "image-missing".into();
++    }
+     item.tooltip = tooltip(info, parsed.as_ref());
+     item
+ }
+diff --git a/crates/uflinux-files-provider/src/service.rs b/crates/uflinux-files-provider/src/service.rs
+index d93add7..7dda46d 100644
+--- a/crates/uflinux-files-provider/src/service.rs
++++ b/crates/uflinux-files-provider/src/service.rs
+@@ -322,24 +322,20 @@ impl State {
+ 
+ /// Everything about a model that a renderer would notice.
+ ///
+-/// Labels, icons and tooltips are left out on purpose: they come from the directory,
+-/// and a rescan that found a changed label is not a reason to repaint a whole
+-/// desktop. The generation is left out for the same reason — it is the thing being
+-/// announced, not a thing to compare. A struct rather than a tuple because the three
+-/// fields are not obvious from their types.
++/// Include icon and label changes even when layout stays fixed (e.g. empty Trash).
+ #[derive(Debug, PartialEq, Eq)]
+-struct Drawn {
+-    monitors: Vec<Geometry>,
++struct Drawn<'a> {
++    monitors: &'a [Geometry],
+     writable: bool,
+-    cells: Vec<(String, Option<Cell>)>,
++    cells: &'a [ufm_desktop_ipc::Item],
+ }
+ 
+-impl Drawn {
+-    fn of(model: &Model) -> Self {
++impl<'a> Drawn<'a> {
++    fn of(model: &'a Model) -> Self {
+         Self {
+-            monitors: model.monitors.clone(),
++            monitors: &model.monitors,
+             writable: model.writable,
+-            cells: model.items.iter().map(|i| (i.id.clone(), i.at)).collect(),
++            cells: &model.items,
+         }
+     }
+ }
+@@ -588,6 +584,11 @@ fn launch(path: &Path, kind: ufm_desktop_ipc::Kind) -> Result<(), String> {
+             .launch(&[], gio::AppLaunchContext::NONE)
+             .map_err(|e| format!("cannot start {}: {}", path.display(), e.message()));
+     }
++    if path.is_symlink() || path.extension().is_some_and(|ext| ext == "desktop") {
++        return ufm_links::resolve(path)
++            .map_err(|e| e.to_string())?
++            .launch();
++    }
+     open(path)
+ }
+ 
+@@ -810,6 +811,15 @@ impl Service {
+         self.core.refresh();
+     }
+ 
++    pub fn shows_trash(&self) -> bool {
++        self.core
++            .state()
++            .model
++            .items
++            .iter()
++            .any(|item| item.link && item.tooltip.as_deref() == Some("trash://"))
++    }
++
+     /// The directory being served, for a log line.
+     #[must_use]
+     pub fn desktop(&self) -> String {
+@@ -1444,7 +1454,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn what_a_renderer_notices_excludes_what_a_rescan_cannot_see() {
++    fn renderer_notices_shortcut_label_and_icon_changes() {
+         let mut left = Model::new(Path::new("/home/u/Desktop"));
+         let mut right = Model::new(Path::new("/home/u/Desktop"));
+         for (index, model) in [&mut left, &mut right].iter_mut().enumerate() {
+@@ -1454,11 +1464,12 @@ mod tests {
+         }
+         left.generation = 4;
+         right.generation = 9;
+-        assert_eq!(
+-            Drawn::of(&left),
+-            Drawn::of(&right),
+-            "a renamed label is not a reason to repaint a desktop"
+-        );
++        assert_ne!(Drawn::of(&left), Drawn::of(&right));
++        right.items[0].name.clone_from(&left.items[0].name);
++        assert_eq!(Drawn::of(&left), Drawn::of(&right));
++        right.items[0].icon = "user-trash-full".into();
++        assert_ne!(Drawn::of(&left), Drawn::of(&right));
++        right.items[0].icon.clear();
+         right.items[0].at = None;
+         assert_ne!(Drawn::of(&left), Drawn::of(&right), "a moved icon is");
+     }
+diff --git a/crates/uflinux-files/Cargo.toml b/crates/uflinux-files/Cargo.toml
+index 4fa8cd7..261877a 100644
+--- a/crates/uflinux-files/Cargo.toml
++++ b/crates/uflinux-files/Cargo.toml
+@@ -24,6 +24,7 @@ default = []
+ desktop-icons = ["dep:gtk4-layer-shell"]
+ 
+ [dependencies]
++ufm-links.workspace = true
+ gettext-rs = { version = "0.7", features = ["gettext-system"] }
+ ufm-core.workspace = true
+ ufm-vfs.workspace = true
+diff --git a/crates/uflinux-files/src/ui/desktop.rs b/crates/uflinux-files/src/ui/desktop.rs
+index e6b68c9..26c52d1 100644
+--- a/crates/uflinux-files/src/ui/desktop.rs
++++ b/crates/uflinux-files/src/ui/desktop.rs
+@@ -159,6 +159,8 @@ impl Screen {
+ #[derive(Clone)]
+ struct Painted {
+     writable: bool,
++    link: bool,
++    icon_name: String,
+     button: gtk::Button,
+     image: gtk::Image,
+     label: gtk::Label,
+@@ -726,7 +728,13 @@ fn redraw(inner: &Rc<Inner>) {
+                 continue;
+             };
+             let painted = match old.get(&item.id) {
+-                Some(painted) if painted.writable == model.writable => painted.clone(),
++                Some(painted)
++                    if painted.writable == model.writable
++                        && painted.link == item.link
++                        && painted.icon_name == item.icon_name() =>
++                {
++                    painted.clone()
++                }
+                 _ => cell_widget(
+                     model.writable,
+                     item,
+@@ -740,6 +748,7 @@ fn redraw(inner: &Rc<Inner>) {
+             painted.button.set_tooltip_text(item.tooltip.as_deref());
+             view.place(&painted, index, x, y);
+             if view.thumbnails
++                && !item.link
+                 && !view.asked.contains(&item.id)
+                 && let Some(path) = model.path_in(&item.id)
+             {
+@@ -749,7 +758,10 @@ fn redraw(inner: &Rc<Inner>) {
+             next.insert(item.id.clone(), painted);
+         }
+         for (id, painted) in &old {
+-            if !next.contains_key(id) {
++            if next
++                .get(id)
++                .is_none_or(|current| current.button != painted.button)
++            {
+                 view.unplace(painted);
+             }
+         }
+@@ -789,7 +801,18 @@ fn cell_widget(
+     label.add_css_class("ufm-name");
+     let tile = gtk::Box::new(gtk::Orientation::Vertical, LABEL_GAP);
+     tile.set_halign(gtk::Align::Center);
+-    tile.append(&image);
++    if item.link {
++        let overlay = gtk::Overlay::new();
++        overlay.set_child(Some(&image));
++        let emblem = gtk::Image::from_icon_name("emblem-symbolic-link");
++        emblem.set_halign(gtk::Align::Start);
++        emblem.set_valign(gtk::Align::End);
++        emblem.set_pixel_size(16);
++        overlay.add_overlay(&emblem);
++        tile.append(&overlay);
++    } else {
++        tile.append(&image);
++    }
+     tile.append(&label);
+     let button = gtk::Button::new();
+     button.set_child(Some(&tile));
+@@ -888,6 +911,8 @@ fn cell_widget(
+     }
+     Painted {
+         writable,
++        link: item.link,
++        icon_name: item.icon_name().to_owned(),
+         button,
+         image,
+         label,
+diff --git a/crates/uflinux-files/src/ui/ops.rs b/crates/uflinux-files/src/ui/ops.rs
+index fb0f625..e2fcf43 100644
+--- a/crates/uflinux-files/src/ui/ops.rs
++++ b/crates/uflinux-files/src/ui/ops.rs
+@@ -46,7 +46,7 @@ const COPY_FLAGS: gio::FileCopyFlags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS;
+ /// Metadata flags for [`gio::FileExt::copy_attributes`]. `ALL_METADATA` asks
+ /// for everything the filesystem can carry, including the timestamps that a
+ /// plain copy would leave at now.
+-const META_FLAGS: gio::FileCopyFlags = gio::FileCopyFlags::ALL_METADATA;
++const META_FLAGS: gio::FileCopyFlags = gio::FileCopyFlags::ALL_METADATA.union(COPY_FLAGS);
+ 
+ /// The attributes an enumeration has to return for the recursion to work: the
+ /// name to recurse on, and the type to decide whether to.
+@@ -769,7 +769,7 @@ pub(super) fn split_name(name: &str) -> (&str, &str) {
+ pub(crate) fn exists(location: &Location) -> bool {
+     location
+         .as_path()
+-        .is_some_and(|path| gio::File::for_path(path).query_exists(NO_CANCEL))
++        .is_some_and(|path| path.symlink_metadata().is_ok())
+ }
+ 
+ /// The `GIO` handle for a location, when it is a path the kernel can see.
+@@ -2354,6 +2354,34 @@ mod tests {
+         assert!(clipboard.is_empty());
+     }
+ 
++    #[test]
++    fn copy_move_and_delete_a_directory_link_leave_its_target_alone() {
++        let dir = tempfile::tempdir().unwrap();
++        let target = dir.path().join("original");
++        fs::create_dir(&target).unwrap();
++        fs::write(target.join("important"), "kept").unwrap();
++        let source = dir.path().join("source");
++        std::os::unix::fs::symlink("original", &source).unwrap();
++        let copy = dir.path().join("copy");
++        let brake = Brake::new();
++        copy_file(
++            &gio::File::for_path(&source),
++            &gio::File::for_path(&copy),
++            COPY_FLAGS,
++            &brake,
++            None,
++        )
++        .unwrap();
++        assert_eq!(copy.read_link().unwrap(), PathBuf::from("original"));
++        let moved = gio::File::for_path(dir.path().join("renamed"));
++        gio::File::for_path(&copy)
++            .move_(&moved, COPY_FLAGS, NO_CANCEL, None)
++            .unwrap();
++        remove_all(&moved, &brake).unwrap();
++        assert!(source.is_symlink());
++        assert_eq!(fs::read(target.join("important")).unwrap(), b"kept");
++    }
++
+     #[test]
+     fn copying_a_folder_takes_the_nested_files_with_it() {
+         let from = tempfile::tempdir().expect("a source folder");
+diff --git a/crates/uflinux-files/src/ui/props.rs b/crates/uflinux-files/src/ui/props.rs
+index d321546..3296eb1 100644
+--- a/crates/uflinux-files/src/ui/props.rs
++++ b/crates/uflinux-files/src/ui/props.rs
+@@ -240,6 +240,19 @@ fn properties(
+     hero.add(&summary);
+     main.add(&hero);
+     let mut form = group(&main);
++    if let Some(path) = entry.location.as_path() {
++        let target = if entry.flags.contains(ufm_core::entry::EntryFlags::SYMLINK) {
++            path.read_link().ok().map(|path| path.display().to_string())
++        } else {
++            ufm_links::read(path)
++                .ok()
++                .flatten()
++                .map(|link| link.target.uri())
++        };
++        if let Some(target) = target {
++            form.add("target", &crate::tr("Link Target"), &target);
++        }
++    }
+     if let Some(folder) = container_of(entry) {
+         let row = adw::ActionRow::builder()
+             .title(if entry.location.is_real() {
+diff --git a/crates/uflinux-files/src/ui/row.rs b/crates/uflinux-files/src/ui/row.rs
+index d18df05..8222bfc 100644
+--- a/crates/uflinux-files/src/ui/row.rs
++++ b/crates/uflinux-files/src/ui/row.rs
+@@ -104,6 +104,9 @@ impl Row {
+         if entry.flags.contains(EntryFlags::BROKEN) {
+             return "image-missing".to_string();
+         }
++        if entry.flags.contains(EntryFlags::SHORTCUT) {
++            return entry.icon_key.clone();
++        }
+         if entry.kind.is_dir()
+             && let Some(path) = entry.location.as_path()
+             && let Some(name) = super::folders::name(path)
+diff --git a/crates/uflinux-files/src/ui/trash.rs b/crates/uflinux-files/src/ui/trash.rs
+index f3cdd1a..baf3bc1 100644
+--- a/crates/uflinux-files/src/ui/trash.rs
++++ b/crates/uflinux-files/src/ui/trash.rs
+@@ -24,31 +24,7 @@ fn owned_directory(path: &Path) -> bool {
+     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == paths::uid())
+ }
+ 
+-pub fn roots() -> Vec<(PathBuf, Option<PathBuf>)> {
+-    let mut roots = vec![(paths::trash_dir(), None)];
+-    if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
+-        for line in mounts.lines() {
+-            let Some(raw) = line.split_whitespace().nth(4) else {
+-                continue;
+-            };
+-            let mount = PathBuf::from(
+-                raw.replace("\\040", " ")
+-                    .replace("\\011", "\t")
+-                    .replace("\\134", "\\"),
+-            );
+-            let uid = paths::uid();
+-            for root in [
+-                mount.join(format!(".Trash-{uid}")),
+-                mount.join(".Trash").join(uid.to_string()),
+-            ] {
+-                if owned_directory(&root) && !roots.iter().any(|(held, _)| *held == root) {
+-                    roots.push((root, Some(mount.clone())));
+-                }
+-            }
+-        }
+-    }
+-    roots
+-}
++pub use paths::trash_roots as roots;
+ 
+ fn parse(root: &Path, mount: Option<&Path>, info: PathBuf) -> Option<Item> {
+     let name = info.file_name()?.to_str()?.strip_suffix(".trashinfo")?;
+diff --git a/crates/uflinux-files/src/ui/view.rs b/crates/uflinux-files/src/ui/view.rs
+index 7c322f6..d11e164 100644
+--- a/crates/uflinux-files/src/ui/view.rs
++++ b/crates/uflinux-files/src/ui/view.rs
+@@ -922,6 +922,27 @@ fn badge_size(icon_size: i32) -> i32 {
+ fn paint_badge(badge: Option<&gtk::Image>, row: &Row, icon_size: i32) {
+     let Some(badge) = badge else { return };
+     let starred = row.with(|entry| entry.flags.contains(EntryFlags::STARRED));
++    if let Some(overlay) = badge.parent().and_downcast::<gtk::Overlay>() {
++        let linked = row.with(|entry| {
++            entry
++                .flags
++                .intersects(EntryFlags::SYMLINK | EntryFlags::SHORTCUT)
++        });
++        let emblem = badge.next_sibling().and_downcast::<gtk::Image>();
++        if linked || emblem.is_some() {
++            let emblem = emblem.unwrap_or_else(|| {
++                let image = gtk::Image::from_icon_name("emblem-symbolic-link");
++                image.add_css_class("ufm-link");
++                image.set_halign(gtk::Align::Start);
++                image.set_valign(gtk::Align::End);
++                image.set_accessible_role(gtk::AccessibleRole::Presentation);
++                overlay.add_overlay(&image);
++                image
++            });
++            emblem.set_pixel_size(badge_size(icon_size));
++            emblem.set_visible(linked);
++        }
++    }
+     badge.set_pixel_size(badge_size(icon_size));
+     badge.set_visible(starred);
+     // The state travels with the visibility. A widget that is drawn and calls
+@@ -1057,7 +1078,7 @@ fn parts(child: Option<&gtk::Widget>) -> Parts {
+     let mut candidates: Vec<gtk::Widget> = child.into_iter().cloned().collect();
+     while let Some(widget) = candidates.pop() {
+         if let Some(picture) = widget.downcast_ref::<gtk::Image>() {
+-            if widget.has_css_class("ufm-chevron") {
++            if widget.has_css_class("ufm-chevron") || widget.has_css_class("ufm-link") {
+                 continue;
+             } else if widget.has_css_class("ufm-starred") {
+                 found.star = Some(picture.clone());
+diff --git a/crates/uflinux-files/src/ui/window.rs b/crates/uflinux-files/src/ui/window.rs
+index f6609bd..ecac37f 100644
+--- a/crates/uflinux-files/src/ui/window.rs
++++ b/crates/uflinux-files/src/ui/window.rs
+@@ -65,6 +65,7 @@ use super::watch::Live;
+ use super::{trash, undo};
+ use crate::runner::{Layout, Report, Runner};
+ mod admin;
++mod links;
+ mod tabs;
+ use tabs::Deck;
+ 
+@@ -1847,6 +1848,12 @@ impl ufm_vfs::ListingSink for Sink {
+     fn sorted(&mut self, entries: &[Entry]) {
+         self.final_entries.clear();
+         self.final_entries.extend_from_slice(entries);
++        for entry in &mut self.final_entries {
++            if self.cancel.is_cancelled() {
++                break;
++            }
++            links::describe(entry);
++        }
+     }
+ }
+ 
+@@ -2492,6 +2499,13 @@ fn activate_entry(ctx: &Ctx, entry: &Entry) {
+         );
+         return;
+     }
++    if let Some(path) = entry.location.as_path()
++        && (entry.flags.contains(EntryFlags::SYMLINK)
++            || (entry.name.ends_with(".desktop") && !entry.kind.is_dir()))
++    {
++        links::open(ctx, path, false);
++        return;
++    }
+     if entry.navigable()
+         && !(entry.kind == ufm_core::EntryKind::Archive
+             && entry.location.as_path().is_some_and(create::is_rar))
+@@ -3395,6 +3409,7 @@ fn wire_actions(app: &gtk::Application, window: &gtk::ApplicationWindow, ctx: &C
+     let mut actions = nav_actions(ctx);
+     actions.extend(view_actions(app, ctx));
+     actions.extend(op_actions(ctx));
++    actions.extend(links::actions(ctx));
+     actions.extend(bookmark_actions(ctx));
+     actions.extend(mount_actions(ctx));
+     for name in [
+@@ -5174,6 +5189,14 @@ fn open_context(
+         in_trash(ctx),
+         create::source_folder(picked).is_some(),
+     );
++    if !in_trash(ctx) {
++        links::menu(
++            &model,
++            picked,
++            in_current && ctx.writable.get() && target_folder(ctx).is_some(),
++            in_current && can_paste(ctx),
++        );
++    }
+     if !in_trash(ctx)
+         && bluetooth_paths(picked).is_some()
+         && Path::new("/etc/uflinux/bluetooth-enabled").exists()
+diff --git a/crates/ufm-core/src/entry.rs b/crates/ufm-core/src/entry.rs
+index e5e81ce..ed45361 100644
+--- a/crates/ufm-core/src/entry.rs
++++ b/crates/ufm-core/src/entry.rs
+@@ -24,6 +24,8 @@ bitflags! {
+         const STARRED = 1 << 5;
+         /// On a filesystem that has no trash can, so Delete is permanent here.
+         const NO_TRASH = 1 << 6;
++        /// A non-executable desktop entry pointing to another location.
++        const SHORTCUT = 1 << 7;
+     }
+ }
+ 
+diff --git a/crates/ufm-core/src/paths.rs b/crates/ufm-core/src/paths.rs
+index 44b3133..350d1e1 100644
+--- a/crates/ufm-core/src/paths.rs
++++ b/crates/ufm-core/src/paths.rs
+@@ -116,6 +116,37 @@ pub fn network_dir() -> PathBuf {
+         .join("Network")
+ }
+ 
++/// Home and user-owned per-volume trash locations shared by both desktop clients.
++#[must_use]
++pub fn trash_roots() -> Vec<(PathBuf, Option<PathBuf>)> {
++    use std::{fs, os::unix::fs::MetadataExt};
++    let mut roots = vec![(trash_dir(), None)];
++    if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
++        for line in mounts.lines() {
++            let Some(raw) = line.split_whitespace().nth(4) else {
++                continue;
++            };
++            let mount = PathBuf::from(
++                raw.replace("\\040", " ")
++                    .replace("\\011", "\t")
++                    .replace("\\134", "\\"),
++            );
++            let uid = uid();
++            for root in [
++                mount.join(format!(".Trash-{uid}")),
++                mount.join(".Trash").join(uid.to_string()),
++            ] {
++                if fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && m.uid() == uid)
++                    && !roots.iter().any(|(held, _)| *held == root)
++                {
++                    roots.push((root, Some(mount.clone())));
++                }
++            }
++        }
++    }
++    roots
++}
++
+ /// The user's Desktop directory, honouring `XDG_DESKTOP_DIR` from
+ /// `user-dirs.dirs` because the desktop icons have to appear exactly where the
+ /// user's file manager writes them.
+diff --git a/crates/ufm-desktop-ipc/src/layout.rs b/crates/ufm-desktop-ipc/src/layout.rs
+index 624eb46..c389269 100644
+--- a/crates/ufm-desktop-ipc/src/layout.rs
++++ b/crates/ufm-desktop-ipc/src/layout.rs
+@@ -221,12 +221,36 @@ impl Layout {
+                 _ => fresh.push(index),
+             }
+         }
++        // Restore the user's placements first. Only the seeded shortcuts
++        // prefer a vertical stack on their first appearance.
++        let defaults = [
++            "uflinux-computer.desktop",
++            "uflinux-trash.desktop",
++            "uflinux-installer.desktop",
++        ];
++        let priority = |index: usize| {
++            defaults
++                .iter()
++                .position(|name| *name == model.items[index].id)
++                .unwrap_or(defaults.len())
++        };
++        fresh.sort_by_key(|index| priority(*index));
+         for index in fresh {
+             let id = model.items[index].id.clone();
+             // The shell's first grid is the primary screen, which is where an
+             // icon belongs when nothing says otherwise.
+             let preferred = model.monitors.first().map_or(0, |g| g.monitor);
+-            match model.first_free_anywhere(preferred) {
++            let initial = model.geometry(preferred).and_then(|grid| {
++                if !defaults.contains(&id.as_str()) {
++                    return None;
++                }
++                let occupied = model.occupied(preferred);
++                (0..grid.rows)
++                    .map(|row| DesktopSlot { col: 0, row })
++                    .find(|slot| !occupied.contains(slot))
++                    .map(|slot| Cell::new(preferred, slot))
++            });
++            match initial.or_else(|| model.first_free_anywhere(preferred)) {
+                 Some(cell) => {
+                     model.items[index].at = Some(cell);
+                     out.placed += 1;
+@@ -317,6 +341,27 @@ mod tests {
+         Cell::new(0, DesktopSlot { col, row })
+     }
+ 
++    #[test]
++    fn seeded_shortcuts_stack_below_existing_icons_and_remain_movable() {
++        let ids = [
++            "uflinux-trash.desktop",
++            "uflinux-installer.desktop",
++            "uflinux-computer.desktop",
++            "notes",
++        ];
++        let mut m = model(&ids);
++        let mut layout = Layout::new();
++        layout.set("notes", cell(0, 0));
++        layout.apply(&mut m);
++        assert_eq!(m.items[2].at, Some(cell(0, 1)));
++        assert_eq!(m.items[0].at, Some(cell(0, 2)));
++        assert_eq!(m.items[1].at, Some(cell(0, 3)));
++        layout.set(ids[2], cell(2, 1));
++        let mut next = model(&ids);
++        layout.apply(&mut next);
++        assert_eq!(next.items[2].at, Some(cell(2, 1)));
++    }
++
+     #[test]
+     fn a_missing_file_is_the_empty_layout_not_an_error() {
+         let temp = Temp::new("missing");
+diff --git a/crates/ufm-desktop-ipc/src/model.rs b/crates/ufm-desktop-ipc/src/model.rs
+index 9431b52..61898a6 100644
+--- a/crates/ufm-desktop-ipc/src/model.rs
++++ b/crates/ufm-desktop-ipc/src/model.rs
+@@ -159,6 +159,9 @@ pub struct Item {
+     /// An icon name or an absolute path. Empty means use [`Kind::fallback_icon`].
+     #[serde(default, skip_serializing_if = "String::is_empty")]
+     pub icon: String,
++    /// Render a small link emblem on top of the normal icon.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub link: bool,
+     /// Secondary text for a tooltip: a launcher's `Comment`, or where a symlink
+     /// points. Absent for the common case of a plain file.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -179,6 +182,7 @@ impl Item {
+             name: name.into(),
+             kind,
+             icon: String::new(),
++            link: false,
+             tooltip: None,
+             at: None,
+         }
+diff --git a/po/ar.po b/po/ar.po
+index 8a84945..8384033 100644
+--- a/po/ar.po
++++ b/po/ar.po
+@@ -818,3 +818,39 @@ msgstr "نسخ إلى…"
+ 
+ msgid "Move To…"
+ msgstr "نقل إلى…"
++
++msgid "Link Target"
++msgstr "هدف الرابط"
++
++msgid "The link target is unavailable or invalid."
++msgstr "هدف الرابط غير متاح أو غير صالح."
++
++msgid "Could not create link."
++msgstr "تعذّر إنشاء الرابط."
++
++msgid "New Shortcut"
++msgstr "اختصار جديد"
++
++msgid "File, folder or web address"
++msgstr "ملف أو مجلد أو عنوان ويب"
++
++msgid "Destination folder"
++msgstr "مجلد الوجهة"
++
++msgid "The Desktop folder is unavailable."
++msgstr "مجلد سطح المكتب غير متاح."
++
++msgid "Paste as Link"
++msgstr "ألصق كرابط"
++
++msgid "Open Target Location"
++msgstr "افتح موقع الهدف"
++
++msgid "Create Symbolic Link"
++msgstr "أنشئ رابطًا رمزيًا"
++
++msgid "Create Desktop Shortcut"
++msgstr "أنشئ اختصارًا على سطح المكتب"
++
++msgid "New Shortcut…"
++msgstr "اختصار جديد…"
+diff --git a/po/cs.po b/po/cs.po
+index 282d450..7c7d6de 100644
+--- a/po/cs.po
++++ b/po/cs.po
+@@ -788,3 +788,39 @@ msgstr "Spárovaná karta"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Pro správu chráněných souborů na této kartě se ověřte."
++
++msgid "Link Target"
++msgstr "Cíl odkazu"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Cíl odkazu není dostupný nebo je neplatný."
++
++msgid "Could not create link."
++msgstr "Odkaz se nepodařilo vytvořit."
++
++msgid "New Shortcut"
++msgstr "Nový zástupce"
++
++msgid "File, folder or web address"
++msgstr "Soubor, složka nebo webová adresa"
++
++msgid "Destination folder"
++msgstr "Cílová složka"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Složka plochy není dostupná."
++
++msgid "Paste as Link"
++msgstr "Vložit jako odkaz"
++
++msgid "Open Target Location"
++msgstr "Otevřít umístění cíle"
++
++msgid "Create Symbolic Link"
++msgstr "Vytvořit symbolický odkaz"
++
++msgid "Create Desktop Shortcut"
++msgstr "Vytvořit zástupce na ploše"
++
++msgid "New Shortcut…"
++msgstr "Nový zástupce…"
+diff --git a/po/de.po b/po/de.po
+index 142adc0..409a21d 100644
+--- a/po/de.po
++++ b/po/de.po
+@@ -834,3 +834,39 @@ msgstr "Gekoppelter Reiter"
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr ""
+ "Legitimieren Sie sich, um geschützte Dateien in diesem Reiter zu verwalten."
++
++msgid "Link Target"
++msgstr "Verknüpfungsziel"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Das Verknüpfungsziel ist nicht verfügbar oder ungültig."
++
++msgid "Could not create link."
++msgstr "Verknüpfung konnte nicht erstellt werden."
++
++msgid "New Shortcut"
++msgstr "Neue Verknüpfung"
++
++msgid "File, folder or web address"
++msgstr "Datei, Ordner oder Webadresse"
++
++msgid "Destination folder"
++msgstr "Zielordner"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Der Schreibtischordner ist nicht verfügbar."
++
++msgid "Paste as Link"
++msgstr "Als Verknüpfung einfügen"
++
++msgid "Open Target Location"
++msgstr "Zielordner öffnen"
++
++msgid "Create Symbolic Link"
++msgstr "Symbolischen Link erstellen"
++
++msgid "Create Desktop Shortcut"
++msgstr "Verknüpfung auf dem Schreibtisch erstellen"
++
++msgid "New Shortcut…"
++msgstr "Neue Verknüpfung…"
+diff --git a/po/es.po b/po/es.po
+index 56bf7bb..f492d44 100644
+--- a/po/es.po
++++ b/po/es.po
+@@ -827,3 +827,39 @@ msgstr "Pestaña vinculada"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Autentíquese para gestionar los archivos protegidos de esta pestaña."
++
++msgid "Link Target"
++msgstr "Destino del enlace"
++
++msgid "The link target is unavailable or invalid."
++msgstr "El destino del enlace no está disponible o no es válido."
++
++msgid "Could not create link."
++msgstr "No se pudo crear el enlace."
++
++msgid "New Shortcut"
++msgstr "Nuevo acceso directo"
++
++msgid "File, folder or web address"
++msgstr "Archivo, carpeta o dirección web"
++
++msgid "Destination folder"
++msgstr "Carpeta de destino"
++
++msgid "The Desktop folder is unavailable."
++msgstr "La carpeta del escritorio no está disponible."
++
++msgid "Paste as Link"
++msgstr "Pegar como enlace"
++
++msgid "Open Target Location"
++msgstr "Abrir ubicación de destino"
++
++msgid "Create Symbolic Link"
++msgstr "Crear enlace simbólico"
++
++msgid "Create Desktop Shortcut"
++msgstr "Crear acceso directo en el escritorio"
++
++msgid "New Shortcut…"
++msgstr "Nuevo acceso directo…"
+diff --git a/po/fr.po b/po/fr.po
+index 0f20037..6c074df 100644
+--- a/po/fr.po
++++ b/po/fr.po
+@@ -787,3 +787,39 @@ msgstr "Onglet associé"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Authentifiez-vous pour gérer les fichiers protégés dans cet onglet."
++
++msgid "Link Target"
++msgstr "Cible du lien"
++
++msgid "The link target is unavailable or invalid."
++msgstr "La cible du lien est indisponible ou invalide."
++
++msgid "Could not create link."
++msgstr "Impossible de créer le lien."
++
++msgid "New Shortcut"
++msgstr "Nouveau raccourci"
++
++msgid "File, folder or web address"
++msgstr "Fichier, dossier ou adresse web"
++
++msgid "Destination folder"
++msgstr "Dossier de destination"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Le dossier du bureau est indisponible."
++
++msgid "Paste as Link"
++msgstr "Coller comme lien"
++
++msgid "Open Target Location"
++msgstr "Ouvrir l’emplacement de la cible"
++
++msgid "Create Symbolic Link"
++msgstr "Créer un lien symbolique"
++
++msgid "Create Desktop Shortcut"
++msgstr "Créer un raccourci sur le bureau"
++
++msgid "New Shortcut…"
++msgstr "Nouveau raccourci…"
+diff --git a/po/it.po b/po/it.po
+index 723aad5..956e245 100644
+--- a/po/it.po
++++ b/po/it.po
+@@ -825,3 +825,39 @@ msgstr "Scheda associata"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Autenticarsi per gestire i file protetti in questa scheda."
++
++msgid "Link Target"
++msgstr "Destinazione del collegamento"
++
++msgid "The link target is unavailable or invalid."
++msgstr "La destinazione non è disponibile o non è valida."
++
++msgid "Could not create link."
++msgstr "Impossibile creare il collegamento."
++
++msgid "New Shortcut"
++msgstr "Nuovo collegamento"
++
++msgid "File, folder or web address"
++msgstr "File, cartella o indirizzo web"
++
++msgid "Destination folder"
++msgstr "Cartella di destinazione"
++
++msgid "The Desktop folder is unavailable."
++msgstr "La cartella della scrivania non è disponibile."
++
++msgid "Paste as Link"
++msgstr "Incolla come collegamento"
++
++msgid "Open Target Location"
++msgstr "Apri posizione di destinazione"
++
++msgid "Create Symbolic Link"
++msgstr "Crea collegamento simbolico"
++
++msgid "Create Desktop Shortcut"
++msgstr "Crea collegamento sulla scrivania"
++
++msgid "New Shortcut…"
++msgstr "Nuovo collegamento…"
+diff --git a/po/ja.po b/po/ja.po
+index 15d59d7..cbe1a0e 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -806,3 +806,39 @@ msgstr "ペアになっているタブ"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "このタブ内の保護されたファイルを管理するには認証してください。"
++
++msgid "Link Target"
++msgstr "リンク先"
++
++msgid "The link target is unavailable or invalid."
++msgstr "リンク先が利用できないか無効です。"
++
++msgid "Could not create link."
++msgstr "リンクを作成できませんでした。"
++
++msgid "New Shortcut"
++msgstr "新しいショートカット"
++
++msgid "File, folder or web address"
++msgstr "ファイル、フォルダー、またはウェブアドレス"
++
++msgid "Destination folder"
++msgstr "保存先フォルダー"
++
++msgid "The Desktop folder is unavailable."
++msgstr "デスクトップフォルダーを利用できません。"
++
++msgid "Paste as Link"
++msgstr "リンクとして貼り付け"
++
++msgid "Open Target Location"
++msgstr "リンク先の場所を開く"
++
++msgid "Create Symbolic Link"
++msgstr "シンボリックリンクを作成"
++
++msgid "Create Desktop Shortcut"
++msgstr "デスクトップにショートカットを作成"
++
++msgid "New Shortcut…"
++msgstr "新しいショートカット…"
+diff --git a/po/ko.po b/po/ko.po
+index d49e7ed..5af707a 100644
+--- a/po/ko.po
++++ b/po/ko.po
+@@ -779,3 +779,39 @@ msgstr "잘못된 이름 또는 경로"
+ 
+ msgid "Paired tab"
+ msgstr "짝지어진 탭"
++
++msgid "Link Target"
++msgstr "링크 대상"
++
++msgid "The link target is unavailable or invalid."
++msgstr "링크 대상을 사용할 수 없거나 올바르지 않습니다."
++
++msgid "Could not create link."
++msgstr "링크를 만들 수 없습니다."
++
++msgid "New Shortcut"
++msgstr "새 바로 가기"
++
++msgid "File, folder or web address"
++msgstr "파일, 폴더 또는 웹 주소"
++
++msgid "Destination folder"
++msgstr "대상 폴더"
++
++msgid "The Desktop folder is unavailable."
++msgstr "바탕 화면 폴더를 사용할 수 없습니다."
++
++msgid "Paste as Link"
++msgstr "링크로 붙여넣기"
++
++msgid "Open Target Location"
++msgstr "대상 위치 열기"
++
++msgid "Create Symbolic Link"
++msgstr "심볼릭 링크 만들기"
++
++msgid "Create Desktop Shortcut"
++msgstr "바탕 화면에 바로 가기 만들기"
++
++msgid "New Shortcut…"
++msgstr "새 바로 가기…"
+diff --git a/po/nl.po b/po/nl.po
+index 181bfda..f43654a 100644
+--- a/po/nl.po
++++ b/po/nl.po
+@@ -826,3 +826,39 @@ msgstr "Gekoppelde tab"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Authenticeren om beveiligde bestanden in deze tab te beheren."
++
++msgid "Link Target"
++msgstr "Doel van koppeling"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Het doel van de koppeling is ongeldig of niet beschikbaar."
++
++msgid "Could not create link."
++msgstr "Kan koppeling niet maken."
++
++msgid "New Shortcut"
++msgstr "Nieuwe snelkoppeling"
++
++msgid "File, folder or web address"
++msgstr "Bestand, map of webadres"
++
++msgid "Destination folder"
++msgstr "Doelmap"
++
++msgid "The Desktop folder is unavailable."
++msgstr "De bureaubladmap is niet beschikbaar."
++
++msgid "Paste as Link"
++msgstr "Plakken als koppeling"
++
++msgid "Open Target Location"
++msgstr "Doellocatie openen"
++
++msgid "Create Symbolic Link"
++msgstr "Symbolische koppeling maken"
++
++msgid "Create Desktop Shortcut"
++msgstr "Snelkoppeling op bureaublad maken"
++
++msgid "New Shortcut…"
++msgstr "Nieuwe snelkoppeling…"
+diff --git a/po/pl.po b/po/pl.po
+index 70829fe..f8818de 100644
+--- a/po/pl.po
++++ b/po/pl.po
+@@ -823,3 +823,39 @@ msgstr "Sparowana karta"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Uwierzytelnij się, aby zarządzać chronionymi plikami w tej karcie."
++
++msgid "Link Target"
++msgstr "Cel dowiązania"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Cel dowiązania jest niedostępny lub nieprawidłowy."
++
++msgid "Could not create link."
++msgstr "Nie można utworzyć dowiązania."
++
++msgid "New Shortcut"
++msgstr "Nowy skrót"
++
++msgid "File, folder or web address"
++msgstr "Plik, katalog lub adres internetowy"
++
++msgid "Destination folder"
++msgstr "Katalog docelowy"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Katalog pulpitu jest niedostępny."
++
++msgid "Paste as Link"
++msgstr "Wklej jako dowiązanie"
++
++msgid "Open Target Location"
++msgstr "Otwórz położenie celu"
++
++msgid "Create Symbolic Link"
++msgstr "Utwórz dowiązanie symboliczne"
++
++msgid "Create Desktop Shortcut"
++msgstr "Utwórz skrót na pulpicie"
++
++msgid "New Shortcut…"
++msgstr "Nowy skrót…"
+diff --git a/po/pt.po b/po/pt.po
+index f90885a..3bd8f40 100644
+--- a/po/pt.po
++++ b/po/pt.po
+@@ -823,3 +823,39 @@ msgstr "Aba emparelhada"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Autentique-se para gerir ficheiros protegidos nesta aba."
++
++msgid "Link Target"
++msgstr "Destino da ligação"
++
++msgid "The link target is unavailable or invalid."
++msgstr "O destino da ligação está indisponível ou é inválido."
++
++msgid "Could not create link."
++msgstr "Não foi possível criar a ligação."
++
++msgid "New Shortcut"
++msgstr "Novo atalho"
++
++msgid "File, folder or web address"
++msgstr "Ficheiro, pasta ou endereço web"
++
++msgid "Destination folder"
++msgstr "Pasta de destino"
++
++msgid "The Desktop folder is unavailable."
++msgstr "A pasta do ambiente de trabalho está indisponível."
++
++msgid "Paste as Link"
++msgstr "Colar como ligação"
++
++msgid "Open Target Location"
++msgstr "Abrir localização do destino"
++
++msgid "Create Symbolic Link"
++msgstr "Criar ligação simbólica"
++
++msgid "Create Desktop Shortcut"
++msgstr "Criar atalho no ambiente de trabalho"
++
++msgid "New Shortcut…"
++msgstr "Novo atalho…"
+diff --git a/po/pt_BR.po b/po/pt_BR.po
+index 8fe2175..61cc2db 100644
+--- a/po/pt_BR.po
++++ b/po/pt_BR.po
+@@ -750,3 +750,39 @@ msgstr "Desmontar com segurança um volume local"
+ 
+ msgid "Safely unmount a local volume."
+ msgstr "Desmontar com segurança um volume local."
++
++msgid "Link Target"
++msgstr "Destino do link"
++
++msgid "The link target is unavailable or invalid."
++msgstr "O destino do link está indisponível ou é inválido."
++
++msgid "Could not create link."
++msgstr "Não foi possível criar o link."
++
++msgid "New Shortcut"
++msgstr "Novo atalho"
++
++msgid "File, folder or web address"
++msgstr "Arquivo, pasta ou endereço web"
++
++msgid "Destination folder"
++msgstr "Pasta de destino"
++
++msgid "The Desktop folder is unavailable."
++msgstr "A pasta da área de trabalho está indisponível."
++
++msgid "Paste as Link"
++msgstr "Colar como link"
++
++msgid "Open Target Location"
++msgstr "Abrir local de destino"
++
++msgid "Create Symbolic Link"
++msgstr "Criar link simbólico"
++
++msgid "Create Desktop Shortcut"
++msgstr "Criar atalho na área de trabalho"
++
++msgid "New Shortcut…"
++msgstr "Novo atalho…"
+diff --git a/po/ru.po b/po/ru.po
+index a5d5c6a..33068fe 100644
+--- a/po/ru.po
++++ b/po/ru.po
+@@ -825,3 +825,39 @@ msgstr "Связанная вкладка"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Авторизуйтесь, чтобы управлять защищёнными файлами на этой вкладке."
++
++msgid "Link Target"
++msgstr "Цель ссылки"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Цель ссылки недоступна или указана неверно."
++
++msgid "Could not create link."
++msgstr "Не удалось создать ссылку."
++
++msgid "New Shortcut"
++msgstr "Новый ярлык"
++
++msgid "File, folder or web address"
++msgstr "Файл, папка или веб-адрес"
++
++msgid "Destination folder"
++msgstr "Папка назначения"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Папка рабочего стола недоступна."
++
++msgid "Paste as Link"
++msgstr "Вставить как ссылку"
++
++msgid "Open Target Location"
++msgstr "Открыть расположение объекта"
++
++msgid "Create Symbolic Link"
++msgstr "Создать символическую ссылку"
++
++msgid "Create Desktop Shortcut"
++msgstr "Создать ярлык на рабочем столе"
++
++msgid "New Shortcut…"
++msgstr "Новый ярлык…"
+diff --git a/po/sk.po b/po/sk.po
+index b675318..3c8c690 100644
+--- a/po/sk.po
++++ b/po/sk.po
+@@ -818,3 +818,39 @@ msgstr "Spárovaná karta"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Na správu chránených súborov na tejto karte overte svoju totožnosť."
++
++msgid "Link Target"
++msgstr "Cieľ odkazu"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Cieľ odkazu je nedostupný alebo neplatný."
++
++msgid "Could not create link."
++msgstr "Odkaz sa nepodarilo vytvoriť."
++
++msgid "New Shortcut"
++msgstr "Nový odkaz"
++
++msgid "File, folder or web address"
++msgstr "Súbor, priečinok alebo webová adresa"
++
++msgid "Destination folder"
++msgstr "Cieľový priečinok"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Priečinok pracovnej plochy nie je dostupný."
++
++msgid "Paste as Link"
++msgstr "Vložiť ako odkaz"
++
++msgid "Open Target Location"
++msgstr "Otvoriť umiestnenie cieľa"
++
++msgid "Create Symbolic Link"
++msgstr "Vytvoriť symbolický odkaz"
++
++msgid "Create Desktop Shortcut"
++msgstr "Vytvoriť odkaz na ploche"
++
++msgid "New Shortcut…"
++msgstr "Nový odkaz…"
+diff --git a/po/tr.po b/po/tr.po
+index 8df65e8..c2df48f 100644
+--- a/po/tr.po
++++ b/po/tr.po
+@@ -818,3 +818,39 @@ msgstr "Eşleştirilmiş sekme"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Bu sekmedeki korumalı dosyaları yönetmek için kimlik doğrula."
++
++msgid "Link Target"
++msgstr "Bağlantı hedefi"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Bağlantı hedefi kullanılamıyor veya geçersiz."
++
++msgid "Could not create link."
++msgstr "Bağlantı oluşturulamadı."
++
++msgid "New Shortcut"
++msgstr "Yeni Kısayol"
++
++msgid "File, folder or web address"
++msgstr "Dosya, klasör veya web adresi"
++
++msgid "Destination folder"
++msgstr "Hedef klasör"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Masaüstü klasörü kullanılamıyor."
++
++msgid "Paste as Link"
++msgstr "Bağlantı Olarak Yapıştır"
++
++msgid "Open Target Location"
++msgstr "Hedef Konumu Aç"
++
++msgid "Create Symbolic Link"
++msgstr "Sembolik Bağlantı Oluştur"
++
++msgid "Create Desktop Shortcut"
++msgstr "Masaüstü Kısayolu Oluştur"
++
++msgid "New Shortcut…"
++msgstr "Yeni Kısayol…"
+diff --git a/po/uflinux-files.pot b/po/uflinux-files.pot
+index 3599eec..24d320b 100644
+--- a/po/uflinux-files.pot
++++ b/po/uflinux-files.pot
+@@ -319,6 +319,9 @@ msgstr ""
+ msgid "This media cannot be played here."
+ msgstr ""
+ 
++msgid "Link Target"
++msgstr ""
++
+ msgid "Copy Location"
+ msgstr ""
+ 
+@@ -699,6 +702,39 @@ msgstr ""
+ msgid "Invalid name or path"
+ msgstr ""
+ 
++msgid "The link target is unavailable or invalid."
++msgstr ""
++
++msgid "Could not create link."
++msgstr ""
++
++msgid "New Shortcut"
++msgstr ""
++
++msgid "File, folder or web address"
++msgstr ""
++
++msgid "Destination folder"
++msgstr ""
++
++msgid "The Desktop folder is unavailable."
++msgstr ""
++
++msgid "New Shortcut…"
++msgstr ""
++
++msgid "Paste as Link"
++msgstr ""
++
++msgid "Open Target Location"
++msgstr ""
++
++msgid "Create Symbolic Link"
++msgstr ""
++
++msgid "Create Desktop Shortcut"
++msgstr ""
++
+ msgid "New Tab (Ctrl+T)"
+ msgstr ""
+ 
+diff --git a/po/uk.po b/po/uk.po
+index 71f0c9e..2fe0c8e 100644
+--- a/po/uk.po
++++ b/po/uk.po
+@@ -830,3 +830,39 @@ msgstr "Поєднана вкладка"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "Увійдіть, щоб керувати захищеними файлами на цій вкладці."
++
++msgid "Link Target"
++msgstr "Ціль посилання"
++
++msgid "The link target is unavailable or invalid."
++msgstr "Ціль посилання недоступна або неправильна."
++
++msgid "Could not create link."
++msgstr "Не вдалося створити посилання."
++
++msgid "New Shortcut"
++msgstr "Новий ярлик"
++
++msgid "File, folder or web address"
++msgstr "Файл, тека або вебадреса"
++
++msgid "Destination folder"
++msgstr "Тека призначення"
++
++msgid "The Desktop folder is unavailable."
++msgstr "Тека стільниці недоступна."
++
++msgid "Paste as Link"
++msgstr "Вставити як посилання"
++
++msgid "Open Target Location"
++msgstr "Відкрити розташування цілі"
++
++msgid "Create Symbolic Link"
++msgstr "Створити символічне посилання"
++
++msgid "Create Desktop Shortcut"
++msgstr "Створити ярлик на стільниці"
++
++msgid "New Shortcut…"
++msgstr "Новий ярлик…"
+diff --git a/po/zh_CN.po b/po/zh_CN.po
+index e4e0611..ca9d78d 100644
+--- a/po/zh_CN.po
++++ b/po/zh_CN.po
+@@ -802,3 +802,39 @@ msgstr "已配对的标签页"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "登录以管理此标签页中的受保护文件。"
++
++msgid "Link Target"
++msgstr "链接目标"
++
++msgid "The link target is unavailable or invalid."
++msgstr "链接目标不可用或无效。"
++
++msgid "Could not create link."
++msgstr "无法创建链接。"
++
++msgid "New Shortcut"
++msgstr "新建快捷方式"
++
++msgid "File, folder or web address"
++msgstr "文件、文件夹或网址"
++
++msgid "Destination folder"
++msgstr "目标文件夹"
++
++msgid "The Desktop folder is unavailable."
++msgstr "桌面文件夹不可用。"
++
++msgid "Paste as Link"
++msgstr "粘贴为链接"
++
++msgid "Open Target Location"
++msgstr "打开目标位置"
++
++msgid "Create Symbolic Link"
++msgstr "创建符号链接"
++
++msgid "Create Desktop Shortcut"
++msgstr "创建桌面快捷方式"
++
++msgid "New Shortcut…"
++msgstr "新建快捷方式…"
+diff --git a/po/zh_TW.po b/po/zh_TW.po
+index 193e942..da77097 100644
+--- a/po/zh_TW.po
++++ b/po/zh_TW.po
+@@ -767,3 +767,39 @@ msgstr "已配對的分頁"
+ 
+ msgid "Authenticate to manage protected files in this tab."
+ msgstr "認證以管理此分頁中的受保護檔案。"
++
++msgid "Link Target"
++msgstr "連結目標"
++
++msgid "The link target is unavailable or invalid."
++msgstr "連結目標無法使用或無效。"
++
++msgid "Could not create link."
++msgstr "無法建立連結。"
++
++msgid "New Shortcut"
++msgstr "新增捷徑"
++
++msgid "File, folder or web address"
++msgstr "檔案、資料夾或網址"
++
++msgid "Destination folder"
++msgstr "目的資料夾"
++
++msgid "The Desktop folder is unavailable."
++msgstr "桌面資料夾無法使用。"
++
++msgid "Paste as Link"
++msgstr "貼上為連結"
++
++msgid "Open Target Location"
++msgstr "開啟目標位置"
++
++msgid "Create Symbolic Link"
++msgstr "建立符號連結"
++
++msgid "Create Desktop Shortcut"
++msgstr "建立桌面捷徑"
++
++msgid "New Shortcut…"
++msgstr "新增捷徑…"
+diff --git a/tests/provider-bus.sh b/tests/provider-bus.sh
+index d10a244..58d9dd5 100755
+--- a/tests/provider-bus.sh
++++ b/tests/provider-bus.sh
+@@ -63,6 +63,8 @@ PNG=$DESKTOP/pic.png
+ 
+ XDG_RUNTIME_DIR=$ROOT/runtime
+ HOME=$ROOT/home
++unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
++mkdir -p "$HOME/.local/share/Trash/files"
+ export XDG_RUNTIME_DIR HOME
+ 
+ # One request, one reply. The body is a single JSON string and the interface declares one
+@@ -112,7 +114,7 @@ seen() {
+     return 1
+ }
+ 
+-"$BIN" >"$ROOT/provider.log" 2>&1 &
++PATH="$ROOT/bin:$PATH" "$BIN" >"$ROOT/provider.log" 2>&1 &
+ pid=$!
+ # The provider reads the directory before it takes the name, so by the time the object
+ # answers the first model exists. The loop covers process start, not the read.
+@@ -302,6 +304,41 @@ esac
+ expect "a launch of an unknown id is a D-Bus error" "$IFACE.Error.NoItem" \
+     "$(call Launch '{"method":"launch","id":"gone.txt"}')"
+ 
++# The desktop provider resolves collection links itself, including on a
++# system without GVfs. A stub records the argument without opening a window.
++mkdir "$ROOT/bin"
++cat >"$ROOT/bin/uflinux-files" <<'STUB'
++#!/bin/sh
++echo "$1" >"$HOME/launched"
++STUB
++chmod +x "$ROOT/bin/uflinux-files"
++cat >"$DESKTOP/uflinux-trash.desktop" <<'LINK'
++[Desktop Entry]
++Type=Link
++Name=Recycle Bin
++URL=trash://
++Exec=false
++LINK
++wait_icon() {
++    i=0
++    while [ "$i" -lt 50 ]; do
++        current=$(call GetModel '{"method":"get-model"}')
++        case "$current" in *"$1"*) break ;; esac
++        i=$((i + 1))
++        sleep 0.1
++    done
++    expect "shortcut icon updated" "$1" "$current"
++}
++wait_icon '"name":"Recycle Bin"'
++expect "desktop link is activated" '"reply":"ok"' "$(call Launch '{"method":"launch","id":"uflinux-trash.desktop"}')"
++i=0
++while [ ! -s "$HOME/launched" ] && [ "$i" -lt 50 ]; do i=$((i + 1)); sleep 0.1; done
++expect "the collection opens in Files" "trash://" "$(cat "$HOME/launched")"
++: >"$HOME/.local/share/Trash/files/discarded"
++wait_icon '"icon":"user-trash-full"'
++rm -f "$HOME/.local/share/Trash/files/"*
++wait_icon '"icon":"user-trash"'
++
+ # `SIGTERM` is how a session stops the provider. The name has to go back, or a provider
+ # restarted during an upgrade would find the bus still claiming it.
+ kill "$mon" 2>/dev/null || true
+diff --git a/crates/ufm-links/Cargo.toml b/crates/ufm-links/Cargo.toml
+new file mode 100644
+index 0000000..d1b3716
+--- /dev/null
++++ b/crates/ufm-links/Cargo.toml
+@@ -0,0 +1,19 @@
++[package]
++name = "ufm-links"
++description = "Shortcut handling shared by UFlinux Files and its desktop provider"
++version.workspace = true
++edition.workspace = true
++rust-version.workspace = true
++license.workspace = true
++publish = false
++
++[dependencies]
++gio.workspace = true
++glib.workspace = true
++libc.workspace = true
++
++[dev-dependencies]
++tempfile.workspace = true
++
++[lints]
++workspace = true
+diff --git a/crates/ufm-links/src/lib.rs b/crates/ufm-links/src/lib.rs
+new file mode 100644
+index 0000000..9ba9870
+--- /dev/null
++++ b/crates/ufm-links/src/lib.rs
+@@ -0,0 +1,244 @@
++//! Non-executable desktop links. Only the provider's existing application
++//! launcher handles Type=Application.
++use gio::prelude::*;
++use std::io::{self, Read};
++use std::os::unix::fs::OpenOptionsExt;
++use std::path::{Path, PathBuf};
++
++const GROUP: &str = "Desktop Entry";
++pub const INSTALLER: &str = "/usr/share/applications/org.uflinux.Installer.desktop";
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Target {
++    Local(PathBuf),
++    Web(String),
++    Computer,
++    Trash,
++}
++
++impl Target {
++    #[must_use]
++    pub fn parse(input: &str) -> Option<Self> {
++        if input.chars().any(char::is_control) {
++            return None;
++        }
++        match input {
++            "computer://" => return Some(Self::Computer),
++            "trash://" => return Some(Self::Trash),
++            _ if Path::new(input).is_absolute() => return Some(Self::Local(input.into())),
++            _ => {}
++        }
++        if input.chars().any(char::is_whitespace) {
++            return None;
++        }
++        let uri = glib::Uri::parse(input, glib::UriFlags::NONE).ok()?;
++        if uri.userinfo().is_some() {
++            return None;
++        }
++        match uri.scheme().as_str() {
++            "file"
++                if uri.host().is_none_or(|h| h.is_empty() || h == "localhost")
++                    && uri.query().is_none()
++                    && uri.fragment().is_none() =>
++            {
++                let (path, _) = glib::filename_from_uri(input).ok()?;
++                path.is_absolute().then_some(Self::Local(path))
++            }
++            "http" | "https" if uri.host().is_some_and(|h| !h.is_empty()) => {
++                Some(Self::Web(input.to_owned()))
++            }
++            _ => None,
++        }
++    }
++
++    #[must_use]
++    pub fn uri(&self) -> String {
++        match self {
++            Self::Local(path) => gio::File::for_path(path).uri().to_string(),
++            Self::Web(url) => url.clone(),
++            Self::Computer => "computer://".into(),
++            Self::Trash => "trash://".into(),
++        }
++    }
++
++    #[must_use]
++    pub fn icon(&self) -> &'static str {
++        match self {
++            Self::Local(path) if path.is_dir() => "folder",
++            Self::Local(_) => "text-x-generic",
++            Self::Web(_) => "web-browser",
++            Self::Computer => "computer",
++            Self::Trash => "user-trash",
++        }
++    }
++
++    #[must_use]
++    pub fn desktop_entry(&self, name: &str) -> String {
++        let key = glib::KeyFile::new();
++        key.set_string(GROUP, "Type", "Link");
++        key.set_string(GROUP, "Name", name);
++        key.set_string(GROUP, "Icon", self.icon());
++        key.set_string(GROUP, "URL", &self.uri());
++        key.to_data().to_string()
++    }
++
++    /// Files handles its own virtual directories without a `GVfs` backend.
++    pub fn launch(&self) -> Result<(), String> {
++        let uri = self.uri();
++        if matches!(self, Self::Computer | Self::Trash)
++            || matches!(self, Self::Local(p) if p.is_dir())
++        {
++            // Let GIO reap the child even when a running Files instance
++            // handles the request and its second process exits immediately.
++            return gio::Subprocess::newv(
++                &["uflinux-files".as_ref(), uri.as_ref()],
++                gio::SubprocessFlags::NONE,
++            )
++            .map(|_| ())
++            .map_err(|e| e.message().to_string());
++        }
++        gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE)
++            .map_err(|e| e.message().to_string())
++    }
++}
++
++#[derive(Debug)]
++pub struct Shortcut {
++    pub name: String,
++    pub target: Target,
++}
++
++/// Only examine bounded regular files. A .desktop FIFO must never stall a scan.
++/// Ordinary application entries and plain files are left to their usual handler.
++pub fn read(path: &Path) -> io::Result<Option<Shortcut>> {
++    if path.extension().is_none_or(|ext| ext != "desktop") {
++        return Ok(None);
++    }
++    let file = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
++        .open(path)?;
++    if !file.metadata()?.is_file() {
++        return Err(io::ErrorKind::InvalidData.into());
++    }
++    let mut data = String::new();
++    file.take(65537).read_to_string(&mut data)?;
++    if data.len() > 65536 || data.contains('\0') {
++        return Err(io::ErrorKind::InvalidData.into());
++    }
++    let key = glib::KeyFile::new();
++    if key.load_from_data(&data, glib::KeyFileFlags::NONE).is_err()
++        || key.string(GROUP, "Type").as_deref() != Ok("Link")
++    {
++        return Ok(None);
++    }
++    let target = key
++        .string(GROUP, "URL")
++        .ok()
++        .filter(|url| !url.starts_with('/'))
++        .and_then(|url| Target::parse(&url))
++        .ok_or(io::ErrorKind::InvalidData)?;
++    let name = key
++        .locale_string(GROUP, "Name", None)
++        .ok()
++        .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
++        .ok_or(io::ErrorKind::InvalidData)?
++        .to_string();
++    Ok(Some(Shortcut { name, target }))
++}
++
++/// Resolve relative symlinks and bounded chains of desktop links on activation.
++/// Copy, trash and rename always keep the original directory entry.
++pub fn resolve(path: &Path) -> io::Result<Target> {
++    let mut path = path.to_owned();
++    for _ in 0..32 {
++        if path.is_symlink() {
++            path = path.canonicalize()?;
++        }
++        let meta = path.metadata()?;
++        if meta.is_dir() {
++            return Ok(Target::Local(path));
++        }
++        if !meta.is_file() {
++            return Err(io::ErrorKind::InvalidData.into());
++        }
++        match read(&path)? {
++            Some(Shortcut {
++                target: Target::Local(next),
++                ..
++            }) => path = next,
++            Some(shortcut) => return Ok(shortcut.target),
++            None => return Ok(Target::Local(path)),
++        }
++    }
++    Err(io::Error::from_raw_os_error(libc::ELOOP))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{fs, os::unix::fs::symlink};
++    #[test]
++    fn escaped_link_and_relative_symlink_round_trip() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = dir.path().join("číslo 1 #%.txt");
++        fs::write(&file, "").unwrap();
++        let link = dir.path().join("example.desktop");
++        let target = Target::Local(file.clone());
++        fs::write(&link, target.desktop_entry("A \\ B")).unwrap();
++        assert_eq!(read(&link).unwrap().unwrap().name, "A \\ B");
++        let alias = dir.path().join("alias");
++        symlink("example.desktop", &alias).unwrap();
++        assert_eq!(resolve(&alias).unwrap(), target);
++        fs::remove_file(file).unwrap();
++        assert!(resolve(&alias).is_err());
++    }
++    #[test]
++    fn desktop_links_never_use_exec_and_cannot_inject_fields() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("site.desktop");
++        fs::write(
++            &path,
++            "[Desktop Entry]\nType=Link\nName=Site\nURL=https://example.org\nExec=false\n",
++        )
++        .unwrap();
++        assert_eq!(
++            resolve(&path).unwrap(),
++            Target::Web("https://example.org".into())
++        );
++        let data = Target::Computer.desktop_entry("name\nExec=unexpected");
++        assert!(!data.lines().any(|line| line.starts_with("Exec=")));
++        fs::write(
++            &path,
++            "[Desktop Entry]\nType=Link\nName=Site\nURL=javascript:alert(1)\n",
++        )
++        .unwrap();
++        assert!(resolve(&path).is_err());
++    }
++
++    #[test]
++    fn loops_and_unsupported_addresses_are_rejected() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = dir.path().join("loop.desktop");
++        fs::write(&file, Target::Local(file.clone()).desktop_entry("loop")).unwrap();
++        assert!(resolve(&file).is_err());
++        for url in [
++            "javascript:alert(1)",
++            "file://evil/dir",
++            "https:",
++            "ssh://example.org",
++            "https://a\nExec=bad",
++            "relative",
++        ] {
++            assert!(Target::parse(url).is_none(), "{url}");
++        }
++        for url in [
++            "https://example.org/a?q=1",
++            "http://example.org",
++            "trash://",
++            "computer://",
++        ] {
++            assert_eq!(Target::parse(url).unwrap().uri(), url);
++        }
++    }
++}
+diff --git a/crates/uflinux-files/src/ui/window/links.rs b/crates/uflinux-files/src/ui/window/links.rs
+new file mode 100644
+index 0000000..b66ca84
+--- /dev/null
++++ b/crates/uflinux-files/src/ui/window/links.rs
+@@ -0,0 +1,339 @@
++//! Link creation uses normal user credentials, even when another pane is elevated.
++use super::{
++    Ctx, Entry, EntryFlags, Handle, Location, VirtualDir, by_slot, clipboard, in_trash, mark,
++    navigate, ops, paths, popup, show_banner, sink_for, target_folder, targets, undo,
++};
++use adw::prelude::*;
++use std::io::{self, Write};
++use std::{path::Path, rc::Rc};
++use ufm_links::Target;
++
++pub(super) fn describe(entry: &mut Entry) {
++    if !entry.name.ends_with(".desktop") || entry.flags.contains(EntryFlags::SYMLINK) {
++        return;
++    }
++    let Some(path) = entry.location.as_path() else {
++        return;
++    };
++    if let Ok(Some(shortcut)) = ufm_links::read(path) {
++        entry.flags.insert(EntryFlags::SHORTCUT);
++        entry.icon_key = shortcut.target.icon().into();
++        if let Target::Local(target) = shortcut.target {
++            entry.flags.set(EntryFlags::BROKEN, !target.exists());
++        }
++    }
++}
++
++pub(super) fn open(ctx: &Ctx, path: &Path, reveal: bool) {
++    let path = path.to_owned();
++    let slot = ctx.slot.downgrade();
++    glib::spawn_future_local(async move {
++        let result = gio::spawn_blocking(move || {
++            let target = ufm_links::resolve(&path)?;
++            let dir = matches!(&target, Target::Local(path) if path.is_dir());
++            Ok::<_, io::Error>((target, dir))
++        })
++        .await;
++        let Some(ctx) = by_slot(&slot) else { return };
++        if ctx.admin.borrow().is_some() {
++            return;
++        }
++        let Ok(Ok((target, dir))) = result else {
++            show_banner(
++                &ctx,
++                &crate::tr("The link target is unavailable or invalid."),
++            );
++            return;
++        };
++        let location = match &target {
++            Target::Computer => Some(Location::computer()),
++            Target::Trash => Some(Location::Virtual(VirtualDir::Trash)),
++            Target::Local(path) if reveal => path.parent().map(Location::file),
++            Target::Local(path) if dir => Some(Location::file(path)),
++            _ => None,
++        };
++        if let Some(location) = location {
++            navigate(&ctx, location, true);
++        } else if !reveal {
++            let result = if matches!(&target, Target::Local(path) if path == Path::new(ufm_links::INSTALLER))
++                && Path::new("/run/uflinux-live").is_file()
++            {
++                gio::Subprocess::newv(&["uflinux-installer".as_ref()], gio::SubprocessFlags::NONE)
++                    .map(|_| ())
++                    .map_err(|e| e.message().to_string())
++            } else {
++                target.launch()
++            };
++            if let Err(message) = result {
++                show_banner(&ctx, &message);
++            }
++        }
++    });
++}
++
++fn create(folder: &Location, name: &str, target: &Target, symbolic: bool) -> io::Result<Location> {
++    if !valid_name(name) {
++        return Err(io::ErrorKind::InvalidInput.into());
++    }
++    let file = if symbolic {
++        name.to_owned()
++    } else {
++        format!("{name}.desktop")
++    };
++    let base = folder
++        .join(&file)
++        .map_err(|_| io::ErrorKind::InvalidInput)?;
++    let to = ops::accept(&base, ops::exists);
++    let path = to.as_path().ok_or(io::ErrorKind::InvalidInput)?;
++    if symbolic {
++        let Target::Local(source) = target else {
++            return Err(io::ErrorKind::InvalidInput.into());
++        };
++        std::os::unix::fs::symlink(source, path)?;
++    } else {
++        let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
++        let mut output = std::fs::File::create_new(path)?;
++        if let Err(e) = output.write_all(target.desktop_entry(label).as_bytes()) {
++            let _ = std::fs::remove_file(path);
++            return Err(e);
++        }
++    }
++    Ok(to)
++}
++
++fn valid_name(name: &str) -> bool {
++    !matches!(name.trim(), "" | "." | "..")
++        && !name.contains('/')
++        && !name.chars().any(char::is_control)
++}
++
++fn submit(handle: &Handle, folder: Location, requests: Vec<(String, Target)>, symbolic: bool) {
++    let failure = crate::tr("Could not create link.");
++    ops::spawn(handle, move || {
++        let mut result = ops::Outcome::done("");
++        let mut made = Vec::new();
++        for (name, target) in requests {
++            match create(&folder, &name, &target, symbolic) {
++                Ok(location) => made.push(location),
++                Err(e) => {
++                    result = ops::Outcome::failed(format!("{failure} {name}: {e}"));
++                    break;
++                }
++            }
++        }
++        if !made.is_empty() {
++            result.note(&folder);
++            result.undo = Some(undo::Record {
++                effect: undo::Effect::Created(made),
++                replaced: Vec::new(),
++                stash: None,
++            });
++        }
++        result
++    });
++}
++
++fn selected(handle: &Handle, folder: Location, entries: &[Entry], symbolic: bool) {
++    let requests = entries
++        .iter()
++        .filter_map(|entry| {
++            let source = entry.location.as_path()?;
++            Some((entry.name.clone(), Target::Local(source.to_path_buf())))
++        })
++        .collect();
++    submit(handle, folder, requests, symbolic);
++}
++
++fn dialog(window: &gtk::ApplicationWindow, handle: Handle, folder: &Path) {
++    let dialog = adw::AlertDialog::new(Some(&crate::tr("New Shortcut")), None);
++    let form = adw::PreferencesGroup::new();
++    let field = |key| {
++        let row = adw::EntryRow::builder().title(crate::tr(key)).build();
++        form.add(&row);
++        row
++    };
++    let name = field(mark("Name"));
++    let target = field(mark("File, folder or web address"));
++    let destination = field(mark("Destination folder"));
++    destination.set_text(&folder.to_string_lossy());
++    dialog.set_extra_child(Some(&form));
++    dialog.add_response("cancel", &crate::tr("Cancel"));
++    dialog.add_response("create", &crate::tr("Create"));
++    dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
++    dialog.set_default_response(Some("create"));
++    dialog.set_close_response("cancel");
++    dialog.set_response_enabled("create", false);
++    for row in [&name, &target, &destination] {
++        let weak = dialog.downgrade();
++        let fields = [
++            name.downgrade(),
++            target.downgrade(),
++            destination.downgrade(),
++        ];
++        row.connect_changed(move |_| {
++            if let (Some(dialog), [Some(name), Some(target), Some(dest)]) = (
++                weak.upgrade(),
++                fields.each_ref().map(glib::WeakRef::upgrade),
++            ) {
++                dialog.set_response_enabled(
++                    "create",
++                    valid_name(&name.text())
++                        && Target::parse(target.text().trim()).is_some()
++                        && Path::new(dest.text().as_str()).is_absolute(),
++                );
++            }
++        });
++    }
++    dialog.connect_response(Some("create"), move |_, _| {
++        if let Some(address) = Target::parse(target.text().trim()) {
++            submit(
++                &handle,
++                Location::file(destination.text().as_str()),
++                vec![(name.text().trim().to_owned(), address)],
++                false,
++            );
++        }
++    });
++    dialog.present(Some(window));
++}
++
++pub(super) fn actions(ctx: &Ctx) -> Vec<Rc<gio::SimpleAction>> {
++    [
++        "new-shortcut",
++        "desktop-shortcut",
++        "symlink",
++        "paste-link",
++        "link-location",
++    ]
++    .into_iter()
++    .map(|name| {
++        let action = gio::SimpleAction::new(name, None);
++        let slot = ctx.slot.downgrade();
++        action.connect_activate(move |_, _| {
++            let Some(ctx) = by_slot(&slot) else { return };
++            if in_trash(&ctx) || ctx.admin.borrow().is_some() {
++                return;
++            }
++            let Some((window, handle)) = sink_for(&ctx) else {
++                return;
++            };
++            let picked = targets(&ctx);
++            if name == "link-location" {
++                if let [entry] = picked.as_slice()
++                    && let Some(path) = entry.location.as_path()
++                {
++                    open(&ctx, path, true);
++                }
++                return;
++            }
++            if name == "desktop-shortcut" {
++                let dir = paths::desktop_dir();
++                if !dir.is_absolute() || dir == paths::home() || !dir.is_dir() {
++                    show_banner(&ctx, &crate::tr("The Desktop folder is unavailable."));
++                    return;
++                }
++                selected(&handle, Location::file(dir), &picked, false);
++                return;
++            }
++            let Some(folder) = target_folder(&ctx) else {
++                return;
++            };
++            if !ctx.writable.get() {
++                return;
++            }
++            match name {
++                "new-shortcut" => {
++                    if let Some(path) = folder.as_path() {
++                        dialog(&window, handle, path);
++                    }
++                }
++                "symlink" => selected(&handle, folder, &picked, true),
++                "paste-link" => {
++                    let readers = ctx.shared.readers.clone();
++                    glib::spawn_future_local(async move {
++                        match clipboard::read(window.clipboard(), readers).await {
++                            Ok((entries, _)) => selected(&handle, folder, &entries, true),
++                            Err(message) => show_banner(&ctx, &message),
++                        }
++                    });
++                }
++                _ => (),
++            }
++        });
++        Rc::new(action)
++    })
++    .collect()
++}
++
++pub(super) fn menu(model: &gio::Menu, picked: &[Entry], writable: bool, paste: bool) {
++    let section = gio::Menu::new();
++    let add = |title, action, icon| section.append_item(&popup::menu_item(title, action, icon));
++    if picked.is_empty() {
++        if writable {
++            add(
++                mark("New Shortcut…"),
++                "win.new-shortcut",
++                "list-add-symbolic",
++            );
++        }
++        if paste {
++            add(
++                mark("Paste as Link"),
++                "win.paste-link",
++                "edit-paste-symbolic",
++            );
++        }
++    } else if picked.iter().all(|e| e.location.is_real()) {
++        if let [entry] = picked
++            && entry
++                .flags
++                .intersects(EntryFlags::SYMLINK | EntryFlags::SHORTCUT)
++            && entry.icon_key != "web-browser"
++        {
++            add(
++                mark("Open Target Location"),
++                "win.link-location",
++                "folder-open-symbolic",
++            );
++        }
++        if writable {
++            add(
++                mark("Create Symbolic Link"),
++                "win.symlink",
++                "insert-link-symbolic",
++            );
++        }
++        add(
++            mark("Create Desktop Shortcut"),
++            "win.desktop-shortcut",
++            "user-desktop-symbolic",
++        );
++    }
++    if section.n_items() > 0 {
++        model.append_section(None, &section);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn collisions_preserve_broken_symlinks_and_shortcut_targets() {
++        let dir = tempfile::tempdir().unwrap();
++        let folder = Location::file(dir.path());
++        let target = Target::Local(dir.path().join("missing"));
++        let first = create(&folder, "a", &target, true).unwrap();
++        let second = create(&folder, "a", &target, true).unwrap();
++        assert_ne!(first, second);
++        assert!(first.as_path().unwrap().is_symlink());
++        let shortcut = create(&folder, "a", &target, false).unwrap();
++        assert_eq!(
++            ufm_links::read(shortcut.as_path().unwrap())
++                .unwrap()
++                .unwrap()
++                .target,
++            target
++        );
++        assert!(create(&folder, "../outside", &target, false).is_err());
++    }
++}

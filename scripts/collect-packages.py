@@ -66,6 +66,8 @@ def collect(spool, spooled, include_horizon=True):
                 raise SystemExit(f"{apk.name}: built for {arch} twice with "
                                  "different content")
             shutil.copy2(apk, destination)
+            if apk.with_suffix(".pub").exists():
+                shutil.copy2(apk.with_suffix(".pub"), destination.with_suffix(".pub"))
             found += 1
     return found, architectures
 
