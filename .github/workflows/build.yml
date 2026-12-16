@@ -378,13 +378,8 @@ jobs:
           python3 scripts/collect-packages.py "${args[@]}"
       - name: Verify the browser release
         env:
-          BOOTSTRAP: ${{ vars.APK_V3_ACTIVE != 'true' }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$BOOTSTRAP" = true ]; then
-            python3 scripts/webbrowser-release.py update --release v153.9.0-r3
-          fi
-          python3 scripts/webbrowser-release.py fetch
+        run: python3 scripts/webbrowser-release.py fetch
       - name: Sign verified application packages and staging indexes
         env:
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
