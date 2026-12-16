@@ -1,0 +1,55 @@
+name: Transfer signed APKv3 migration artifacts
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transfer:
+    if: github.ref == 'refs/heads/main' && vars.APK_V3_ACTIVE != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      REPO_SFTP_HOST: ${{ vars.REPO_SFTP_HOST }}
+      REPO_SFTP_PORT: ${{ vars.REPO_SFTP_PORT }}
+      REPO_SFTP_USER: ${{ vars.REPO_SFTP_USER }}
+      REPO_SFTP_KNOWN_HOSTS: ${{ vars.REPO_SFTP_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UFlinux-project/uflinux
+          ref: b1810b7004d1874a600a1af8c31c6b9e9d773232
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49895314071
+          name: repository-input
+          path: input
+      - run: bash repository/ipv6.sh
+      - name: Transfer the signed artifacts into isolated staging
+        working-directory: input
+        env:
+          DEPLOY_KEY: ${{ secrets.REPO_SFTP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/deploy"
+          known="$RUNNER_TEMP/hosts"
+          trap 'rm -f "$key" "$known"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          printf '%s\n' "$REPO_SFTP_KNOWN_HOSTS" > "$known"
+          dest=bootstrap-49895314071
+          {
+            echo "-mkdir $dest"
+            for file in * */*; do
+              [[ "$file" =~ ^[a-zA-Z0-9._+~/-]+$ ]]
+              if [[ -d "$file" ]]; then
+                echo "-mkdir $dest/$file"
+              else
+                echo "put $file $dest/$file"
+              fi
+            done
+          } > "$RUNNER_TEMP/batch"
+          sftp -6 -q -b "$RUNNER_TEMP/batch" -P "$REPO_SFTP_PORT" -i "$key" \
+            -oUserKnownHostsFile="$known" -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes \
+            -oServerAliveInterval=20 "$REPO_SFTP_USER@[$REPO_SFTP_HOST]"
