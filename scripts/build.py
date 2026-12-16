@@ -692,7 +692,8 @@ class Build:
                 if apk.parent.name in (self.arch, "noarch"):
                     import apk3
                     self.chroot("apk", "verify", "/" + str(apk.relative_to(self.root)))
-                    apk3.pack(apk, self.packages / apk.name, self.root / self.env["PACKAGER_PRIVKEY"].lstrip("/"))
+                    apk3.pack(apk, self.packages / apk.name,
+                              self.root / self.env["PACKAGER_PRIVKEY"].lstrip("/"), root=self.root)
                     shutil.copy2(self.root / "etc/apk/keys" / self.key, self.packages / (apk.stem + ".pub"))
                     found += 1
             if not found:

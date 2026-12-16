@@ -91,9 +91,13 @@ def control(path):
     raise ValueError('missing abuild control archive')
 
 
-def pack(source, target, private=None, apk=None):
+def pack(source, target, private=None, apk=None, root=None):
     """Repack local abuild output only. Never run any package install scripts."""
-    apk = apk or binary()
+    # Resolve package users and groups in Alpine, including service accounts
+    # such as greetd that need not exist on the Ubuntu runner.
+    command = [apk or binary()]
+    if root is not None:
+        command.extend(['--root', root])
     files = control(source)
     fields = {}
     aliases = dict(pkgname='name', pkgver='version', pkgdesc='description', depend='depends',
@@ -112,8 +116,8 @@ def pack(source, target, private=None, apk=None):
         base = Path(temp)
         tree = base / 'root'
         tree.mkdir()
-        sp.run([apk, '--allow-untrusted', 'extract', '--destination', tree, source], check=True)
-        args = [apk, 'mkpkg', '--compression', 'zstd:9', '--files', tree, '--output', base / 'pkg.apk']
+        sp.run([*command, '--allow-untrusted', 'extract', '--destination', tree, source], check=True)
+        args = [*command, 'mkpkg', '--no-xattrs', '--compression', 'zstd:9', '--files', tree, '--output', base / 'pkg.apk']
         if private:
             args.extend(['--sign-key', private])
         for triggers in fields.pop('triggers', []):
