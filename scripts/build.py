@@ -284,7 +284,7 @@ class Build:
         self.out = Path(args.outdir).resolve()
         self.packages = self.out / "packages" / self.arch
         self.repository = self.out / "repository"
-        self.key = CONFIG["signing_key_id"]
+        self.key = "uflinux-apps-development.pub"
         self.epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
         self.mounts = []
         self.env = {
@@ -467,27 +467,9 @@ class Build:
         private = directory / Path(self.key).stem
         private_in_root = in_root + "/" + Path(self.key).stem
         public = directory / self.key
-        release = os.environ.get("APK_SIGNING_PRIVATE_KEY", "")
-        if release:
-            expected = os.environ.get("APK_SIGNING_PUBLIC_KEY", "").replace("\r\n", "\n").strip()
-            if not expected:
-                raise RuntimeError("Signing needs both APK_SIGNING_PRIVATE_KEY and APK_SIGNING_PUBLIC_KEY")
-            # Never reuse an existing inode: an unprivileged child could still
-            # hold a descriptor to the previous key.
-            private.unlink(missing_ok=True)
-            fd = os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as stream:
-                stream.write(release.strip() + "\n")
-            # -pubout is not optional: `openssl pkey -in` prints the *private*
-            # key by default, which can never equal a public key, so without it
-            # this check rejects a perfectly good keypair. `pkey` is also what
-            # makes this check work for any algorithm, EC included.
-            actual = self.chroot("openssl", "pkey", "-pubout", "-in", private_in_root,
-                                 stdout=subprocess.PIPE).stdout.decode().strip()
-            if actual != expected:
-                raise RuntimeError("The release public and private signing keys do not match")
-            public.write_text(expected + "\n")
-        elif not private.exists():
+        if os.environ.get("APK_SIGNING_PRIVATE_KEY"):
+            raise RuntimeError("Only the protected signing job may use release credentials")
+        if not private.exists():
             # P-384. abuild-keygen cannot generate this key, because it only ever
             # runs `openssl genrsa`, so the throwaway has to be made here. The
             # public half goes through `pkey -pubout` rather than `ec`, so the
@@ -738,29 +720,15 @@ class Build:
                 apk.unlink()
         return sorted(directory.glob("*.apk"))
 
-    def third_party_keys(self):
-        """Trust the keys of APKs this repository indexes but did not sign.
-
-        `apk index` verifies an APK's own signature before it will describe it, so
-        the web browser's key belongs in the indexing chroot exactly as this
-        repository's own does. `stage_index` publishes the same files beside the
-        repository, because a client verifies that signature before installing: an
-        APK that arrived signed elsewhere stays signed by whoever signed it, and
-        re-signing it here would break the signature it arrives with. A key is a
-        committed file, so a rotation is a commit rather than a secret.
-        """
-        path = PROJECT / BROWSER["signing_key"]
-        if not BROWSER.get("packages") or not path.is_file():
-            return []
-        shutil.copy2(path, self.root / "etc/apk/keys" / path.name)
-        return [path]
-
     def stage_index(self):
         self.unpack()
         with self.mounted():
             self.chroot("apk", "add", "--no-progress", "alpine-keys", "abuild", "apk-tools", "openssl")
             self.signing_key()
-            trusted = self.third_party_keys()
+            public = PROJECT / BROWSER["signing_key"]
+            public_dir = self.root / "etc/apk/keys"
+            shutil.copy2(public, public_dir / public.name)
+            trusted = {public.name}
             shutil.rmtree(self.repository, ignore_errors=True)
             self.repository.mkdir(parents=True, exist_ok=True)
             packages = self.out / "packages"
@@ -781,8 +749,15 @@ class Build:
                     shutil.rmtree(target)
                 target.mkdir(parents=True)
                 for apk in apks:
+                    sidecar = apk.with_suffix(".pub")
+                    if sidecar.exists():
+                        digest = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+                        key = f"build-{digest}.pub"
+                        shutil.copy2(sidecar, public_dir / key)
+                        trusted.add(key)
                     shutil.copy2(apk, target / apk.name)
                 relative = "/" + str(target.relative_to(self.root))
+                self.chroot("apk", "verify", *[relative + "/" + apk.name for apk in apks])
                 self.chroot("apk", "mkndx", "--compression", "zstd:9", "--sign-key",
                             self.env["PACKAGER_PRIVKEY"], "--output", relative + "/Packages.adb",
                             *[relative + "/" + apk.name for apk in apks])
@@ -796,8 +771,8 @@ class Build:
             if not indexed:
                 raise RuntimeError("No built packages to index under " + str(self.out / "packages"))
             shutil.copy2(self.root / "etc/apk/keys" / self.key, self.repository / self.key)
-            for path in trusted:
-                shutil.copy2(path, self.repository / path.name)
+            for key in trusted:
+                shutil.copy2(public_dir / key, self.repository / key)
 
 
 def main(argv=None):
