@@ -579,13 +579,12 @@ class Build:
             # Build its Alpine tool package locally before resolving the PGO
             # recipes' dependencies; it is not available in the Alpine
             # repositories, and every hand-written recipe that uses it - Files,
-            # Mission Center, the software centre, Remote Desktop - installs it.
+            # Horizon, Mission Center, the software centre, Remote Desktop - installs it.
             pgo = not emulated and self.arch in {"x86_64", "aarch64"}
             if pgo and "uflinux-files" in self.args.selected():
                 # The chroot has no login session to create the builder's runtime directory.
                 self.chroot("install", "-d", "-m", "0700", "-o", "builder", "-g", "builder",
                             "/run/user/1000")
-            horizon_pgo = False
             horizon_env = {}
             if "horizonmc" in self.args.selected():
                 if self.args.horizon_wasm is None or not self.args.horizon_wasm.is_file():
@@ -593,16 +592,7 @@ class Build:
                 self.bind(self.args.horizon_wasm, "horizon-input/wasm-std.wasm")
                 run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
                 horizon_env["HORIZON_WASM_STD"] = "/horizon-input/wasm-std.wasm"
-                if self.args.horizon_pgo_resources:
-                    if not pgo:
-                        raise RuntimeError("Horizon profiling requires a native x86_64 or aarch64 worker")
-                    if not self.args.horizon_pgo_resources.is_dir():
-                        raise RuntimeError("Horizon profiling resources must be a directory")
-                    self.bind(self.args.horizon_pgo_resources, "horizon-input/resources")
-                    run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
-                    horizon_env["HORIZON_PGO_RESOURCES"] = "/horizon-input/resources"
-                    horizon_pgo = True
-                horizon_env["HORIZON_PGO"] = "1" if horizon_pgo else "0"
+                horizon_env["HORIZON_PGO"] = "1" if pgo else "0"
                 self.chroot("sh", "-ec", """
                     output=/home/builder/packages/apps/$(apk --print-arch)
                     rm -f "$output"/horizonmc-[0-9]*.apk "$output"/horizonmc-client-[0-9]*.apk
@@ -613,8 +603,8 @@ class Build:
                 "UFLINUX_RDS_PGO": "1" if pgo else "0",
                 "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
             }
-            if horizon_pgo or (pgo and {"uflinux-files", "mission-center", "uflinux-rds",
-                                       "uflinux-software"} & set(self.args.selected())):
+            if pgo and ({"horizonmc", "uflinux-files", "mission-center", "uflinux-rds",
+                         "uflinux-software"} & set(self.args.selected())):
                 directory = "cd /project/aports/build-tools/llvm23-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
@@ -624,8 +614,8 @@ class Build:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             # This private compositor package supplies the same headless
             # backend and launcher as the desktop before its index is available.
-            if horizon_pgo or (pgo and {"uflinux-files", "mission-center", "uflinux-software"}
-                               & set(self.args.selected())):
+            if pgo and ({"horizonmc", "uflinux-files", "mission-center", "uflinux-software"}
+                        & set(self.args.selected())):
                 directory = "cd /project/aports/build-tools/pila && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
@@ -787,8 +777,6 @@ def main(argv=None):
     parser.add_argument("--outdir", default=str(PROJECT / "out"))
     parser.add_argument("--horizon-wasm", type=lambda p: Path(p).resolve(),
                         help="Matching WASM standard library generated from the Horizon source pin")
-    parser.add_argument("--horizon-pgo-resources", type=lambda p: Path(p).resolve(),
-                        help="Prepared Horizon resources, mounted read-only for a native PGO+BOLT build")
     args = parser.parse_args(argv)
     args.workdir = str(Path(args.workdir.format(arch=args.arch)).resolve())
     # preflight() measures free space on the workdir's filesystem, so it has to

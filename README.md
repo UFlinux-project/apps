@@ -28,6 +28,7 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 
 | Package | Upstream | Notes |
 | --- | --- | --- |
+| `horizonmc`, `horizonmc-client` | [Horizon Free](https://github.com/0CYBER/horizon-free) | Launcher and native game client. The build [trains the client](#horizonmc-training) on x86_64 and aarch64. |
 | `uflinux-files` | [UFLinux Files](https://github.com/UFlinux-project/uflinux-files) | Rust, GTK4 file manager; pinned to the head of upstream's default branch, since upstream has no releases |
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
 | `hylki` | [Hylki](https://github.com/hyprlab/hylki) | Rust, GTK4 email client built from upstream's stable releases |
@@ -70,13 +71,15 @@ scripts/update-software.py       re-pins uflinux-software to upstream's default 
 scripts/update-mission-center.py re-pins mission-center to its newest upstream release
 scripts/update-hylki.py          re-pins hylki to its newest stable upstream release
 scripts/update-horizonmc.py      re-pins horizonmc to Horizon Free's newest stable launcher release
+scripts/test-horizon-pgo.sh      checks training and failure handling with a simulated toolchain
 scripts/collect-packages.py      turns workflow artifacts back into out/packages/<arch>/
 .github/workflows/build.yml      build every package, then publish the repository
 .github/workflows/update.yml     daily: bump pinned recipes, release if upstream moved
 ```
 
 Every recipe here is hand-written, with its pin in the recipe itself and a pinner
-script that keeps it current: `aports/apps/uflinux-files/APKBUILD`,
+script that keeps it current: `aports/apps/horizonmc/APKBUILD`,
+`aports/apps/uflinux-files/APKBUILD`,
 `aports/apps/uflinux-hardinfo2/APKBUILD`, `aports/apps/hylki/APKBUILD`,
 `aports/apps/mission-center/APKBUILD`,
 `aports/apps/uflinux-rds/APKBUILD` and
@@ -99,8 +102,16 @@ does not need Alpine on it.
 # One package, native architecture: unpacks .state/x86_64/root, writes out/packages/x86_64/
 sudo scripts/build.sh --arch x86_64 --package mission-center --stage packages
 
+# Build the matching WASM library before compiling HorizonMC
+wasm="$(mktemp -d)/horizon-wasm-std.wasm"
+sh scripts/horizon-wasm.sh "$wasm"
+sudo scripts/build.sh --arch x86_64 --package horizonmc --stage packages \
+    --horizon-wasm "$wasm"
+
 # Everything for one architecture, then index it
-sudo scripts/build.sh --arch x86_64
+sudo scripts/build.sh --arch x86_64 --horizon-wasm "$wasm"
+rm -f "$wasm"
+rmdir "$(dirname "$wasm")"
 
 # Index and sign whatever is already in out/packages/, for local testing
 sudo scripts/build.sh --stage index
@@ -108,7 +119,7 @@ sudo scripts/build.sh --stage index
 
 Useful details:
 
-- Native `x86_64` and `aarch64` builds of `uflinux-files`, `mission-center`,
+- Native `x86_64` and `aarch64` builds of `horizonmc`, `uflinux-files`, `mission-center`,
   `uflinux-rds` and
   `uflinux-software` train their executables with a PGO and BOLT pipeline. The build first compiles
   the pinned `llvm23-bolt` build-tool recipe locally; it is not published as an
@@ -179,12 +190,19 @@ shared UFLinux SFTP workflow. Scoped rebuilds replace only the origins supplied
 for each architecture. The signed browser APKs retain their original signatures.
 See [the publisher guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/github-setup.md).
 
-Native `horizonmc` releases use PGO and BOLT. On the Apps repository, set
-`HORIZON_PGO_FIXTURE_URL` as an Actions secret and `HORIZON_PGO_FIXTURE_SHA256`
-as an Actions variable. The HTTPS URL must serve a tar archive with the
-contents of a compatible prepared-resource directory at its root. Use the
-preparer at the pinned Horizon revision to check those resources.
+### HorizonMC training
 
-The workflow can fetch this fixture on `main` and version tags. A manual run
-with **Publish** disabled can validate the build without the fixture. A mixed
-release carries any existing Horizon version forward if the new pair fails.
+Native x86_64 and aarch64 builds train the game client during APK compilation,
+including manual validation runs with **Publish** disabled. The build needs
+network access to Mojang. A build-only helper uses Horizon Free's launcher
+download code with the source revision's `research-lock.json`, checksum checks
+and transient retries. It needs no account or repository secrets. OpenJDK 25
+and the freshly built `horizon-prepare` prepare and verify the resources once.
+The downloaded game files and prepared resources stay in temporary storage
+outside the APKs and Actions caches and are removed on exit.
+
+The PGO-instrumented, BOLT-instrumented and final optimized clients each run
+the village benchmark in a fresh game directory under headless Pila with Mesa
+software Vulkan. Preparation errors, missing profiles or a run without rendered
+village frames fail the build. The ppc64le and riscv64 builds skip training.
+A mixed release carries the existing Horizon version forward if the new pair fails.

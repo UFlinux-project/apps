@@ -51,7 +51,7 @@ jobs:
       - name: Validate shell, Python and this workflow
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y shellcheck busybox-static
+          sudo apt-get install --no-install-recommends -y shellcheck busybox-static jq
           # Every shell file we ship, found rather than globbed: the recipes, the
           # helper scripts that sit beside one, and the scripts a recipe installs
           # rather than sources. A walk rather than a glob so that a new file
@@ -100,6 +100,8 @@ jobs:
           "$(go env GOPATH)/bin/actionlint" -config-file .github/actionlint.yaml .github/workflows/*.yml
       - name: Check that shipped distfiles match their checksums
         run: python3 scripts/check-distfiles.py
+      - name: Check Horizon training and failure handling
+        run: sh scripts/test-horizon-pgo.sh
       - name: Check that uflinux-files tracks upstream
         # Informational, and deliberately not fatal: a release published yesterday
         # is not a defect in the change being built, and it must not hold up
@@ -283,38 +285,11 @@ jobs:
           key: apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
-      - name: Stage private Horizon profiling resources
-        # Use the release refs accepted by the shared publisher, including the
-        # version tags created by the Apps update workflow.
-        if: >-
-          matrix.package == 'horizonmc' && matrix.emulated == 'false' &&
-          needs.checks.outputs.full == 'true' &&
-          github.repository == 'UFlinux-project/apps' &&
-          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        env:
-          FIXTURE_URL: ${{ secrets.HORIZON_PGO_FIXTURE_URL }}
-          FIXTURE_SHA256: ${{ vars.HORIZON_PGO_FIXTURE_SHA256 }}
-          PUBLISH: ${{ needs.checks.outputs.publish }}
-        run: |
-          if [ "$PUBLISH" != true ] && [ -z "$FIXTURE_URL" ] && [ -z "$FIXTURE_SHA256" ]; then
-            echo '::notice::No Horizon profiling fixture configured. Building without PGO and BOLT for validation.'
-            exit 0
-          fi
-          python3 scripts/horizon-fixture.py "$RUNNER_TEMP/horizon-input/resources"
       - name: Build
         run: |
           args=()
           if [ '${{ matrix.package }}' = horizonmc ]; then
             args+=(--horizon-wasm "$RUNNER_TEMP/horizon-input/horizon-wasm-std.wasm")
-            if [ '${{ needs.checks.outputs.full }}' = true ] && [ '${{ matrix.emulated }}' = false ]; then
-              fixture="$RUNNER_TEMP/horizon-input/resources"
-              if [ -d "$fixture" ]; then
-                args+=(--horizon-pgo-resources "$fixture")
-              elif [ '${{ needs.checks.outputs.publish }}' = true ]; then
-                echo '::error::Native Horizon publication requires staged PGO resources on UFlinux-project/apps main or a release tag.'
-                exit 1
-              fi
-            fi
           fi
           # Keep chroot mounts and compiler processes scoped to the build.
           # If the runner stops unshare, the PID namespace stops its children.
@@ -322,7 +297,7 @@ jobs:
             unshare --mount --pid --fork --kill-child \
             python3 scripts/build.py --arch '${{ matrix.arch }}' \
               --package '${{ matrix.package }}' --stage packages "${args[@]}"
-      - name: Remove private Horizon inputs
+      - name: Remove Horizon WASM input
         if: always() && matrix.package == 'horizonmc'
         run: rm -rf "$RUNNER_TEMP/horizon-input"
       - name: Make the cache readable

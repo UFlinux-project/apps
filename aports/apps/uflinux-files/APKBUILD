@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=40
+pkgrel=41
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -54,7 +54,8 @@ _commit="4b3f8086c0a4de1b0fe454349e65fd191284d201"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	uflinux-shared-search.patch"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -71,6 +72,11 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 export CARGO_PROFILE_RELEASE_PANIC
 
 prepare() {
+	# update-files.py advances the upstream pin independently of this recipe.
+	# Retire the downstream patch once the service ships this API itself.
+	if grep -q '<method name="PrepareSearch">' crates/uflinux-searchd/src/service.rs; then
+		local source="${source%uflinux-shared-search.patch}"
+	fi
 	default_prepare
 	# Require upstream picker and on-demand search support.
 	local picker=crates/uflinux-files/src/ui/picker.rs
@@ -195,4 +201,5 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 a95d8454a0522083fb7ea101fa39e1dd0910de3f45bb23b537d0edd95a559206aeba0d0763ce4feec4df753657a08a89b44bf4d87889cda06a59526f1d0c4f43  uflinux-files-4b3f8086c0a4de1b0fe454349e65fd191284d201.tar.gz
+0c807e0259d2220ccfd2cdeb39e7d63598033c322bf248955232114dfe221129a718f23d671716e793760708e0f9d6a907283395a4689e304ad5500be8f6ba7a  uflinux-shared-search.patch
 "

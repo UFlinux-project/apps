@@ -1,0 +1,1326 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 2f4e40b..a12ae99 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -131,6 +131,15 @@ dependencies = [
+  "system-deps",
+ ]
+ 
++[[package]]
++name = "caseless"
++version = "0.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
++dependencies = [
++ "unicode-normalization",
++]
++
+ [[package]]
+ name = "cc"
+ version = "1.14.0"
+@@ -1861,6 +1870,12 @@ dependencies = [
+  "time-core",
+ ]
+ 
++[[package]]
++name = "tinyvec"
++version = "1.13.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
++
+ [[package]]
+ name = "toml"
+ version = "1.2.1+spec-1.1.0"
+@@ -2063,12 +2078,14 @@ dependencies = [
+ name = "ufm-index"
+ version = "0.1.0"
+ dependencies = [
++ "caseless",
+  "mime_guess",
+  "serde",
+  "tantivy",
+  "tempfile",
+  "ufm-core",
+  "ufm-vfs",
++ "unicode-normalization",
+  "walkdir",
+ ]
+ 
+@@ -2139,6 +2156,15 @@ version = "1.0.27"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+ 
++[[package]]
++name = "unicode-normalization"
++version = "0.1.26"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
++dependencies = [
++ "tinyvec",
++]
++
+ [[package]]
+ name = "unwrap-infallible"
+ version = "1.0.0"
+diff --git a/crates/uflinux-files/src/ui/search.rs b/crates/uflinux-files/src/ui/search.rs
+index f012991..66e2ab2 100644
+--- a/crates/uflinux-files/src/ui/search.rs
++++ b/crates/uflinux-files/src/ui/search.rs
+@@ -802,7 +802,7 @@ fn kind_of(hit: &Hit) -> EntryKind {
+ 
+ /// The apps index is the only one whose records are desktop entries.
+ fn is_application(hit: &Hit) -> bool {
+-    hit.path.ends_with(".desktop")
++    hit.kind == "app"
+ }
+ 
+ /// The apps index stores no mimetype, so the row supplies the one that makes an
+@@ -1020,7 +1020,10 @@ mod tests {
+ 
+     #[test]
+     fn a_desktop_entry_becomes_an_application_row() {
+-        let entry = entry_for(&hit("/usr/share/applications/xterm.desktop"));
++        let mut app = hit("/usr/share/applications/xterm.desktop");
++        assert_eq!(kind_of(&app), EntryKind::File);
++        app.kind = "app".into();
++        let entry = entry_for(&app);
+         assert_eq!(entry.kind, EntryKind::Socket);
+         assert!(!entry.navigable(), "an application is started, not entered");
+         assert_eq!(entry.icon_key, "application-x-executable");
+diff --git a/crates/uflinux-searchd/src/service.rs b/crates/uflinux-searchd/src/service.rs
+index 19c3035..673268d 100644
+--- a/crates/uflinux-searchd/src/service.rs
++++ b/crates/uflinux-searchd/src/service.rs
+@@ -50,6 +50,11 @@ pub const XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object
+  "http://www.freedesktop.org/Standards/dbus/introspect.dtd">
+ <node>
+   <interface name="org.uflinux.Search1">
++    <method name="PrepareSearch">
++      <arg name="body" type="s" direction="in"/>
++      <arg name="reply" type="s" direction="out"/>
++    </method>
++    <signal name="IndexFailed"><arg name="body" type="s"/></signal>
+     <method name="SearchFiles">
+       <arg name="body" type="s" direction="in"/>
+       <arg name="reply" type="s" direction="out"/>
+@@ -180,8 +185,7 @@ impl Core {
+             }
+             Event::Failed { kind, message } => {
+                 self.touch();
+-                // No signal: a client watching for `Changed` will simply see no new
+-                // generation, and `Status` now carries the reason.
++                self.emit("IndexFailed", &kind);
+                 self.engine.report(Some(format!(
+                     "the {kind} index could not be rebuilt: {message}"
+                 )));
+@@ -438,6 +442,31 @@ fn handle(core: &Core, method: &str, parameters: glib::Variant) -> Outcome {
+     let Some((body,)) = parameters.get::<(String,)>() else {
+         return refuse(WireError::Invalid);
+     };
++    if method == "PrepareSearch" {
++        if body.len() > 256 {
++            return refuse(WireError::Invalid);
++        }
++        use ufm_index::IndexKind;
++        #[derive(serde::Deserialize)]
++        #[serde(deny_unknown_fields)]
++        struct Prepare {
++            apps: bool,
++            files: bool,
++        }
++        let Ok(opts) = serde_json::from_str::<Prepare>(&body) else {
++            return refuse(WireError::Invalid);
++        };
++        for (want, kind) in [(opts.apps, IndexKind::Apps), (opts.files, IndexKind::Files)] {
++            if want
++                && let Some(task) = core.engine.request_search(kind)
++                && !core.queue.push(task)
++            {
++                core.engine.retry(kind);
++                return refuse(WireError::Unavailable);
++            }
++        }
++        return Outcome::Reply(serde_json::json!({"apps":core.engine.ready(IndexKind::Apps),"files":core.engine.ready(IndexKind::Files)}).to_string());
++    }
+     let request = match Request::decode(body.as_bytes()) {
+         Ok(request) => request,
+         Err(error) => return refuse(error),
+@@ -457,7 +486,11 @@ fn handle(core: &Core, method: &str, parameters: glib::Variant) -> Outcome {
+                 .kind()
+                 .and_then(|kind| core.engine.request_search(kind))
+             {
+-                let _ = core.queue.push(task);
++                let kind = task.kind();
++                if !core.queue.push(task) {
++                    core.engine.retry(kind);
++                    return refuse(WireError::Unavailable);
++                }
+             }
+             match reply.encode() {
+                 Ok(text) => Outcome::Reply(text),
+@@ -584,6 +617,26 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn prepare_is_idempotent_and_prioritizes_apps() {
++        let f = core_over(60);
++        let body = r#"{"apps":true,"files":true}"#;
++        for _ in 0..2 {
++            let Outcome::Reply(text) = f.ask("PrepareSearch", body) else {
++                panic!("missing state")
++            };
++            assert_eq!(
++                serde_json::from_str::<serde_json::Value>(&text).unwrap(),
++                serde_json::json!({"apps":false,"files":false})
++            );
++        }
++        let task = f.core.queue.take().unwrap();
++        assert_eq!(task, Task::Apps);
++        f.core.engine.run(&task, &mut |_| {}).unwrap();
++        assert!(f.core.engine.ready(ufm_index::IndexKind::Apps));
++        assert!(matches!(f.core.queue.take(), Some(Task::Crawl { .. })));
++        assert!(f.core.queue.take().is_none());
++    }
+     #[test]
+     fn only_a_file_query_bootstraps_the_file_index() {
+         let fixture = core_over(60);
+diff --git a/crates/uflinux-searchd/src/watch.rs b/crates/uflinux-searchd/src/watch.rs
+index 6db6a76..20a2d2b 100644
+--- a/crates/uflinux-searchd/src/watch.rs
++++ b/crates/uflinux-searchd/src/watch.rs
+@@ -122,6 +122,7 @@ impl Live {
+             }
+             pass.due = now + RESCAN;
+         }
++        let previous = self.pass().covered.clone();
+         self.refresh();
+         let config = self.engine.config();
+         let covered = self.pass();
+@@ -130,15 +131,12 @@ impl Live {
+         if self.engine.searching(ufm_index::IndexKind::Files) && !roots.is_empty() {
+             queued |= self.queue.push(Task::Crawl { roots });
+         }
+-        // The application directories are watched rather than polled — they are a
+-        // handful of paths, and they change when a package is installed, which is exactly
+-        // when a start menu wants to know. So if one of them is *not* covered, the
+-        // application index is the thing that has gone stale.
+-        let stale_apps = self
+-            .engine
+-            .apps_dirs()
+-            .iter()
+-            .any(|path| !covered.covered.contains(path));
++        // Reconcile transitions to and from coverage, including a directory
++        // installed while the watcher was asleep. Ignore absent XDG roots.
++        let stale_apps = self.engine.apps_dirs().iter().any(|path| {
++            covered.covered.contains(path) != previous.contains(path)
++                || (!covered.covered.contains(path) && path.is_dir())
++        });
+         if self.engine.searching(ufm_index::IndexKind::Apps) && stale_apps {
+             queued |= self.queue.push(Task::Apps);
+         }
+@@ -189,11 +187,26 @@ impl Live {
+                 }
+             }
+         }
++        // The first user-installed launcher may also create applications/.
++        // Swap the temporary parent watch for the new directory immediately.
++        let appeared = self.engine.apps_dirs().iter().any(|dir| {
++            dir.parent()
++                .is_some_and(|p| paths.iter().any(|path| path == p))
++                && !self.pass().covered.contains(dir)
++                && dir.is_dir()
++        });
++        if appeared || overflow {
++            self.refresh();
++        }
+         if self.engine.searching(ufm_index::IndexKind::Apps)
+             && (overflow
+-                || paths
+-                    .iter()
+-                    .any(|path| self.engine.apps_dirs().contains(path)))
++                || appeared
++                || paths.iter().any(|path| {
++                    self.engine
++                        .apps_dirs()
++                        .iter()
++                        .any(|dir| path.starts_with(dir))
++                }))
+         {
+             let _ = self.queue.push(Task::Apps);
+         }
+@@ -238,10 +251,20 @@ fn candidates(config: &IndexConfig, apps_dirs: &[PathBuf]) -> Vec<PathBuf> {
+ /// directory that does not exist every five minutes forever. A directory that appears
+ /// later is picked up by the next pass.
+ fn wanted(config: &IndexConfig, apps_dirs: &[PathBuf]) -> Vec<PathBuf> {
+-    candidates(config, apps_dirs)
++    let mut paths: Vec<_> = candidates(config, apps_dirs)
+         .into_iter()
+         .filter(|path| path.is_dir())
+-        .collect()
++        .collect();
++    for dir in apps_dirs {
++        if !paths.contains(dir)
++            && let Some(parent) = dir.parent()
++            && !paths.iter().any(|path| path == parent)
++            && parent.is_dir()
++        {
++            paths.push(parent.to_path_buf());
++        }
++    }
++    paths
+ }
+ 
+ /// The roots the watcher is not covering, which are the ones the timer has to re-read.
+@@ -381,17 +404,12 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_directory_that_does_not_exist_is_not_asked_for() {
++    fn a_missing_app_directory_is_watched_via_its_existing_parent() {
+         let dir = tempfile::tempdir().expect("a temporary root");
+-        let real = dir.path().join("applications");
+-        std::fs::create_dir(&real).expect("create the application directory");
+-        let missing = dir.path().join("autostart");
++        let apps = [dir.path().join("applications")];
+         let config = config_with(vec![root("/definitely/not/here", ContentMode::Off)]);
+-        assert_eq!(
+-            wanted(&config, &[real.clone(), missing]),
+-            vec![real],
+-            "a directory that is not there is left to the timer rather than watched, \
+-             failed, and retried forever"
+-        );
++        assert_eq!(wanted(&config, &apps), vec![dir.path().to_path_buf()]);
++        std::fs::create_dir(&apps[0]).expect("create the application directory");
++        assert_eq!(wanted(&config, &apps), apps);
+     }
+ }
+diff --git a/crates/uflinux-searchd/src/worker.rs b/crates/uflinux-searchd/src/worker.rs
+index 66c45b5..c98ee3a 100644
+--- a/crates/uflinux-searchd/src/worker.rs
++++ b/crates/uflinux-searchd/src/worker.rs
+@@ -92,7 +92,11 @@ impl Queue {
+                 None => return false,
+             }
+         }
+-        state.pending.push_back(task);
++        if matches!(task, Task::Apps) {
++            state.pending.push_front(task)
++        } else {
++            state.pending.push_back(task)
++        }
+         self.wake.notify_one();
+         true
+     }
+@@ -219,15 +223,44 @@ fn run(engine: Arc<Engine>, queue: Arc<Queue>, sink: Sink) {
+             let sink = Arc::clone(&sink);
+             move |progress: &Progress| sink(Event::Progress(progress.clone()))
+         };
+-        let result = engine.run_with_cleanup(&task, &mut report, || {
+-            // Index merges leave large free arenas behind on glibc. Release unused
+-            // pages after a bulk crawl, outside the per-directory watch path.
+-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+-            if !is_resync(&task) && queue.is_empty() {
+-                // SAFETY: malloc_trim is thread-safe and takes only a padding amount.
+-                unsafe { libc::malloc_trim(0) };
+-            }
+-        });
++        let result = engine.run_interruptible(
++            &task,
++            &mut report,
++            || {
++                // Index merges leave large free arenas behind on glibc. Release unused
++                // pages after a bulk crawl, outside the per-directory watch path.
++                #[cfg(all(target_os = "linux", target_env = "gnu"))]
++                if !is_resync(&task) && queue.is_empty() {
++                    // SAFETY: malloc_trim is thread-safe and takes only a padding amount.
++                    unsafe { libc::malloc_trim(0) };
++                }
++            },
++            &|| {
++                if !matches!(task, Task::Apps) && {
++                    let mut state = queue.lock();
++                    if matches!(state.pending.front(), Some(Task::Apps)) {
++                        state.pending.pop_front();
++                        true
++                    } else {
++                        false
++                    }
++                } {
++                    match engine.crawl_apps(&mut |_| {}) {
++                        Ok(changed) => sink(Event::Changed(changed)),
++                        Err(e) => {
++                            engine.retry(ufm_index::IndexKind::Apps);
++                            sink(Event::Failed {
++                                kind: "apps",
++                                message: e.to_string(),
++                            });
++                        }
++                    }
++                }
++            },
++        );
++        if result.is_err() {
++            engine.retry(task.kind());
++        }
+         match result {
+             Ok(changed) => sink(Event::Changed(changed)),
+             Err(e) => sink(Event::Failed {
+diff --git a/crates/ufm-index/Cargo.toml b/crates/ufm-index/Cargo.toml
+index 6bb8895..def5f3b 100644
+--- a/crates/ufm-index/Cargo.toml
++++ b/crates/ufm-index/Cargo.toml
+@@ -22,6 +22,8 @@ mime_guess.workspace = true
+ # written to disk. Encoding a reply for D-Bus is `uflinux-searchd`'s job, so this
+ # crate does not name a JSON library.
+ serde.workspace = true
++unicode-normalization = "0.1.26"
++caseless = "0.2.2"
+ 
+ [dev-dependencies]
+ tempfile.workspace = true
+diff --git a/crates/ufm-index/src/apps.rs b/crates/ufm-index/src/apps.rs
+index c45b706..b8e8b20 100644
+--- a/crates/ufm-index/src/apps.rs
++++ b/crates/ufm-index/src/apps.rs
+@@ -22,10 +22,7 @@
+ //! division of labour: [`AppEntry`] carries `Exec` and `Icon` verbatim so a caller
+ //! can hand them to a launcher without reading the file twice.
+ //!
+-//! Localized variants (`Name[cs]`) are ignored on purpose: the index stores the
+-//! default `Name`, and the component that knows the UI locale is the one that
+-//! displays it. `GKeyFile`-style line continuations are not part of the spec and are
+-//! not supported here either.
++//! Index both the session translation and the original launcher name.
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+@@ -87,6 +84,39 @@ pub fn default_session() -> Option<String> {
+         .filter(|value| !value.is_empty())
+ }
+ 
++fn languages() -> Vec<String> {
++    let mut locales = Vec::new();
++    for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
++        let Ok(value) = std::env::var(var) else {
++            continue;
++        };
++        if value.is_empty() {
++            continue;
++        }
++        for locale in value.split(':') {
++            let (base, modifier) = locale.split_once('@').unwrap_or((locale, ""));
++            let full = base.split('.').next().unwrap_or_default();
++            let short = full.split('_').next().unwrap_or_default();
++            for key in [full, short] {
++                if !modifier.is_empty() {
++                    locales.push(format!("{key}@{modifier}"))
++                }
++                locales.push(key.into());
++            }
++        }
++        if var != "LANGUAGE" {
++            break;
++        }
++    }
++    locales
++}
++
++pub(crate) fn fold(value: &str) -> String {
++    use caseless::Caseless;
++    use unicode_normalization::UnicodeNormalization;
++    value.nfkc().default_case_fold().nfc().collect()
++}
++
+ /// One parsed entry, holding what the index needs and what a launcher needs.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct AppEntry {
+@@ -98,6 +128,7 @@ pub struct AppEntry {
+     pub id: String,
+     /// `Name`, unescaped. What a result row shows and what a name match ranks.
+     pub name: String,
++    pub original: Option<String>,
+     pub generic_name: Option<String>,
+     pub comment: Option<String>,
+     /// `Categories`, split on `;` with the deprecated ones dropped. These become the
+@@ -138,6 +169,9 @@ impl AppEntry {
+     /// that is not an indexable application is `Ok(None)`. Pass [`default_session`] for
+     /// the current desktop, or `None` to ignore the show-in rules.
+     pub fn load(path: &Path, session: Option<&str>) -> Result<Option<Self>> {
++        if std::fs::metadata(path).is_ok_and(|m| !m.is_file() || m.len() > 1024 * 1024) {
++            return Ok(None);
++        }
+         let text = std::fs::read_to_string(path)
+             .map_err(|e| Error::Config(format!("cannot read {}: {e}", path.display())))?;
+         Ok(Self::parse(path, &text, session).ok())
+@@ -161,6 +195,20 @@ impl AppEntry {
+         let Some(name) = name else {
+             return Err(Skip::Unnamed);
+         };
++        let languages = languages();
++        let local = |key: &str| {
++            languages.iter().find_map(|lang| {
++                fields
++                    .get(&format!("{key}[{lang}]"))
++                    .filter(|v| !v.is_empty())
++            })
++        };
++        let original = local("Name").filter(|v| **v != name).map(|_| name.clone());
++        let name = local("Name").cloned().unwrap_or(name);
++        let both = |key: &str| match (fields.get(key), local(key)) {
++            (Some(a), Some(b)) if a != b => Some(format!("{b} {a}")),
++            (a, b) => b.or(a).cloned(),
++        };
+         // `Hidden` is a user or a distro taking an entry out of the menus,
+         // `NoDisplay` the packager's version of the same. Both are absolute.
+         if flag(&fields, "Hidden") || flag(&fields, "NoDisplay") {
+@@ -183,8 +231,9 @@ impl AppEntry {
+             path: path.to_path_buf(),
+             id,
+             name,
+-            generic_name: fields.get("GenericName").cloned(),
+-            comment: fields.get("Comment").cloned(),
++            original,
++            generic_name: both("GenericName"),
++            comment: both("Comment"),
+             categories: meaningful_categories(
+                 fields
+                     .get("Categories")
+@@ -192,7 +241,10 @@ impl AppEntry {
+             ),
+             keywords: fields
+                 .get("Keywords")
+-                .map_or_else(Vec::new, |value| keyword_terms(value.as_str())),
++                .into_iter()
++                .chain(local("Keywords"))
++                .flat_map(|v| keyword_terms(v))
++                .collect(),
+             icon: fields.get("Icon").cloned().filter(|v| !v.is_empty()),
+             exec: fields.get("Exec").cloned().filter(|v| !v.is_empty()),
+         })
+@@ -217,6 +269,7 @@ impl AppEntry {
+         let content = [self.generic_name.as_deref(), self.comment.as_deref()]
+             .into_iter()
+             .flatten()
++            .chain(self.keywords.iter().map(String::as_str))
+             .filter(|text| !text.is_empty())
+             .collect::<Vec<_>>()
+             .join(" ");
+@@ -278,8 +331,13 @@ fn entry_fields(text: &str) -> Option<BTreeMap<String, String>> {
+             continue;
+         };
+         let key = key.trim();
+-        // A localized variant is a different key; see the module notes.
+-        if key.is_empty() || key.contains('[') {
++        // Avoid keeping every translation of a large launcher in memory.
++        if key.is_empty()
++            || (key.contains('[')
++                && !["Name[", "GenericName[", "Comment[", "Keywords["]
++                    .iter()
++                    .any(|prefix| key.starts_with(prefix)))
++        {
+             continue;
+         }
+         fields.insert(key.to_string(), unescape(value.trim()));
+@@ -463,17 +521,21 @@ impl AppCrawler {
+     /// failure fixes itself.
+     #[must_use]
+     pub fn crawl(&mut self) -> Vec<AppEntry> {
++        self.seen.clear();
++        self.stats = AppScanStats::default();
+         let mut entries = Vec::new();
+         for dir in &self.dirs {
+             for path in desktop_files(dir) {
+-                let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
++                let Some(relative) = path.strip_prefix(dir).ok().and_then(Path::to_str) else {
+                     continue;
+                 };
+-                if !self.seen.insert(stem.to_string()) {
++                let id = relative.trim_end_matches(".desktop").replace('/', "-");
++                if !self.seen.insert(id.clone()) {
+                     continue;
+                 }
+                 match AppEntry::load(&path, self.session.as_deref()) {
+-                    Ok(Some(entry)) => {
++                    Ok(Some(mut entry)) => {
++                        entry.id = id;
+                         self.stats.indexed += 1;
+                         entries.push(entry);
+                     }
+@@ -497,20 +559,19 @@ impl Default for AppCrawler {
+     }
+ }
+ 
+-/// The `.desktop` files in `dir` and one level below it, sorted, so a crawl is
+-/// reproducible and a rebuild produces the same segments.
+-///
+-/// One level down is what the menu spec's sub-directory structure looks like in
+-/// practice. `max_depth` is also what keeps a symlinked directory from turning the
+-/// crawl into a long detour.
++/// Bounded, deterministic traversal. Follow links to launcher files only,
++/// keeping the exported path as the launch identity.
+ fn desktop_files(dir: &Path) -> Vec<PathBuf> {
+     walkdir::WalkDir::new(dir)
+-        .max_depth(2)
++        .max_depth(32)
+         .follow_links(false)
+         .sort_by_file_name()
+         .into_iter()
+         .filter_map(std::result::Result::ok)
+-        .filter(|entry| entry.file_type().is_file())
++        .filter(|entry| {
++            entry.file_type().is_file()
++                || (entry.file_type().is_symlink() && entry.path().is_file())
++        })
+         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "desktop"))
+         .map(walkdir::DirEntry::into_path)
+         .collect()
+@@ -553,7 +614,10 @@ Terminal=false
+     #[test]
+     fn a_plain_entry_becomes_a_record_with_labels_and_body_text() {
+         let entry = parse_ok(BAOB);
+-        assert_eq!(entry.name, "Disk Usage Analyzer");
++        assert_eq!(
++            entry.original.as_ref().unwrap_or(&entry.name),
++            "Disk Usage Analyzer"
++        );
+         assert_eq!(entry.id, "org.gnome.baob");
+         assert_eq!(entry.exec.as_deref(), Some("baob %U"));
+         assert_eq!(entry.icon.as_deref(), Some("org.gnome.baob"));
+@@ -571,7 +635,7 @@ Terminal=false
+         );
+         assert_eq!(
+             record.content.as_deref(),
+-            Some("Storage tool Scan folders and draw pie charts"),
++            Some("Storage tool Scan folders and draw pie charts disk usage space"),
+             "the description is body text, so a description word can match"
+         );
+         assert_eq!(
+@@ -669,14 +733,20 @@ Terminal=false
+             "{BAOB}\n[Desktop Action new-window]\nName=Open a New Window\nExec=baob --new-window\n"
+         );
+         let entry = parse_ok(&text);
+-        assert_eq!(entry.name, "Disk Usage Analyzer");
++        assert_eq!(
++            entry.original.as_ref().unwrap_or(&entry.name),
++            "Disk Usage Analyzer"
++        );
+     }
+ 
+     #[test]
+-    fn a_localized_name_is_left_for_the_component_that_knows_the_locale() {
++    fn the_original_name_is_always_available() {
+         let text = format!("{BAOB}Name[cs]=Analyzor vyuziti disku\n");
+         let entry = parse_ok(&text);
+-        assert_eq!(entry.name, "Disk Usage Analyzer");
++        assert_eq!(
++            entry.original.as_ref().unwrap_or(&entry.name),
++            "Disk Usage Analyzer"
++        );
+     }
+ 
+     #[test]
+diff --git a/crates/ufm-index/src/query.rs b/crates/ufm-index/src/query.rs
+index 7a6d22a..2d12a97 100644
+--- a/crates/ufm-index/src/query.rs
++++ b/crates/ufm-index/src/query.rs
+@@ -259,7 +259,13 @@ pub fn search(handle: &IndexHandle, request: &Request) -> Result<Hits> {
+ /// count or a delete, and so ranking can be tested without paging.
+ pub fn build_query(handle: &IndexHandle, request: &Request) -> Result<Box<dyn Query>> {
+     let fields = handle.fields();
+-    let words = tokens(handle, &request.text);
++    let apps = handle.kind() == crate::IndexKind::Apps;
++    let text = if apps {
++        crate::apps::fold(request.text.trim())
++    } else {
++        request.text.clone()
++    };
++    let words = tokens(handle, &text);
+     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+ 
+     if let Some(scope) = &request.scope {
+@@ -315,7 +321,32 @@ pub fn build_query(handle: &IndexHandle, request: &Request) -> Result<Box<dyn Qu
+     }
+ 
+     let content = fields.content.filter(|_| request.content);
+-    for word in &words {
++    if apps && !words.is_empty() {
++        if text.chars().count() < 24 {
++            clauses.push((
++                Occur::Should,
++                Box::new(tantivy::query::ConstScoreQuery::new(
++                    term_query(Term::from_field_text(
++                        fields.name_prefix,
++                        &format!("^{text}"),
++                    )),
++                    100.,
++                )),
++            ));
++        }
++        clauses.push((
++            Occur::Should,
++            Box::new(tantivy::query::ConstScoreQuery::new(
++                term_query(Term::from_field_text(
++                    fields.name_prefix,
++                    &format!("={text}"),
++                )),
++                1000.0,
++            )),
++        ));
++    }
++    for (index, word) in words.iter().enumerate() {
++        let term_start = clauses.len();
+         clauses.push((
+             Occur::Should,
+             ranked(
+@@ -325,7 +356,7 @@ pub fn build_query(handle: &IndexHandle, request: &Request) -> Result<Box<dyn Qu
+         ));
+         // The n-gram field only holds prefixes of length 2..=5, so within that
+         // window a term query there is exact and costs one dictionary lookup.
+-        if word.len() >= PREFIX_MIN && word.len() <= PREFIX_MAX {
++        if word.chars().count() >= PREFIX_MIN && word.chars().count() <= PREFIX_MAX {
+             clauses.push((
+                 Occur::Should,
+                 ranked(
+@@ -343,12 +374,36 @@ pub fn build_query(handle: &IndexHandle, request: &Request) -> Result<Box<dyn Qu
+                 ),
+             ));
+         }
++        if apps {
++            // A launcher query can mix name, description and keyword tokens.
++            // Every word must match, even when a label filter is also set.
++            if index + 1 == words.len() {
++                for field in std::iter::once(fields.name).chain(content) {
++                    let mut prefix =
++                        PhrasePrefixQuery::new(vec![Term::from_field_text(field, word)]);
++                    prefix.set_max_expansions(MAX_EXPANSIONS);
++                    clauses.push((
++                        Occur::Should,
++                        ranked(
++                            Box::new(prefix),
++                            if field == fields.name {
++                                PREFIX_BOOST
++                            } else {
++                                CONTENT_BOOST
++                            },
++                        ),
++                    ));
++                }
++            }
++            let alternatives = clauses.split_off(term_start);
++            clauses.push((Occur::Must, Box::new(BooleanQuery::new(alternatives))));
++        }
+     }
+ 
+     // The last word is also matched as a prefix, so `repo` finds `report.pdf`
+     // while the user is still typing - and keeps finding it after Enter, rather
+     // than having a result disappear between the last keystroke and the search.
+-    if let Some(last) = words.last() {
++    if !apps && let Some(last) = words.last() {
+         let mut prefix = PhrasePrefixQuery::new(vec![Term::from_field_text(fields.name, last)]);
+         prefix.set_max_expansions(MAX_EXPANSIONS);
+         clauses.push((Occur::Should, ranked(Box::new(prefix), PREFIX_BOOST)));
+@@ -358,7 +413,7 @@ pub fn build_query(handle: &IndexHandle, request: &Request) -> Result<Box<dyn Qu
+         return Ok(Box::new(AllQuery));
+     }
+     let mut query = BooleanQuery::new(clauses);
+-    if !words.is_empty() {
++    if !apps && !words.is_empty() {
+         // Without this, the presence of any `Must` - the scope, a label - drops
+         // the requirement to zero and the text becomes decoration: every document
+         // in scope would match, ranked by nothing.
+diff --git a/crates/ufm-index/src/scan.rs b/crates/ufm-index/src/scan.rs
+index bc0a49e..00ff07e 100644
+--- a/crates/ufm-index/src/scan.rs
++++ b/crates/ufm-index/src/scan.rs
+@@ -157,12 +157,27 @@ impl Extractor for PlainText {
+ pub struct Scanner<'p, E: Extractor> {
+     policy: &'p ScanPolicy,
+     extractor: Option<&'p E>,
++    base: Option<&'p Path>,
++    checkpoint: Option<&'p dyn Fn() -> Result<()>>,
+ }
+ 
+ impl<'p, E: Extractor> Scanner<'p, E> {
+     #[must_use]
+     pub const fn new(policy: &'p ScanPolicy, extractor: Option<&'p E>) -> Self {
+-        Self { policy, extractor }
++        Self {
++            policy,
++            extractor,
++            base: None,
++            checkpoint: None,
++        }
++    }
++    pub fn within(mut self, base: &'p Path) -> Self {
++        self.base = Some(base);
++        self
++    }
++    pub fn checkpoint(mut self, f: &'p dyn Fn() -> Result<()>) -> Self {
++        self.checkpoint = Some(f);
++        self
+     }
+ 
+     /// Index everything under `root`, adding to whatever is already indexed.
+@@ -183,7 +198,14 @@ impl<'p, E: Extractor> Scanner<'p, E> {
+             // Each open directory is a file descriptor held for the duration.
+             .max_open(16);
+         let mut iter = walk.into_iter();
++        let mut count = 0usize;
+         while let Some(entry) = iter.next() {
++            if count % 64 == 0
++                && let Some(f) = self.checkpoint
++            {
++                f()?;
++            }
++            count += 1;
+             let entry = match entry {
+                 Ok(entry) => entry,
+                 Err(err) => {
+@@ -205,7 +227,7 @@ impl<'p, E: Extractor> Scanner<'p, E> {
+             if pruned && !entry.file_type().is_dir() {
+                 continue;
+             }
+-            self.record_for(&entry, writer, &mut stats)?;
++            self.record_for(&entry, self.base.unwrap_or(root), writer, &mut stats)?;
+             if pruned {
+                 stats.pruned += 1;
+                 iter.skip_current_dir();
+@@ -267,6 +289,7 @@ impl<'p, E: Extractor> Scanner<'p, E> {
+     fn record_for(
+         &self,
+         entry: &walkdir::DirEntry,
++        base: &Path,
+         writer: &mut Writer<'_>,
+         stats: &mut CrawlStats,
+     ) -> Result<()> {
+@@ -286,6 +309,12 @@ impl<'p, E: Extractor> Scanner<'p, E> {
+             stats.skipped_encoding += 1;
+             return Ok(());
+         };
++        record.hidden |= path
++            .ancestors()
++            .skip(1)
++            .take_while(|dir| *dir != base && dir.starts_with(base))
++            .filter_map(Path::file_name)
++            .any(|s| s.as_encoded_bytes().starts_with(b"."));
+         if !self.policy.include_hidden && record.hidden {
+             return Ok(());
+         }
+diff --git a/crates/ufm-index/src/write.rs b/crates/ufm-index/src/write.rs
+index 65c8da6..6730ee7 100644
+--- a/crates/ufm-index/src/write.rs
++++ b/crates/ufm-index/src/write.rs
+@@ -297,6 +297,64 @@ impl<'a> Writer<'a> {
+         self.handle
+     }
+ 
++    pub fn clear(&mut self) -> Result<()> {
++        self.inner
++            .delete_all_documents()
++            .map_err(|e| Error::Search(e.to_string()))?;
++        self.buffered += 1;
++        Ok(())
++    }
++
++    pub fn application(&mut self, entry: &crate::AppEntry) -> Result<bool> {
++        use tantivy::tokenizer::{PreTokenizedString, Token};
++        let Some(record) = entry.record() else {
++            return Ok(false);
++        };
++        let fields = self.handle.fields();
++        let mut doc = record.to_doc(fields);
++        for value in std::iter::once(&entry.name).chain(&entry.original) {
++            let folded = crate::apps::fold(value);
++            if folded != record.name.to_lowercase() {
++                doc.add_text(fields.name, &folded);
++                doc.add_text(fields.name_prefix, &folded);
++            }
++            // The tokenized name still supports word matches. These bounded
++            // marker terms separate exact and leading matches from body text.
++            let prefix: String = folded.chars().take(24).collect();
++            for text in std::iter::once(format!("={folded}")).chain(
++                prefix
++                    .char_indices()
++                    .skip(1)
++                    .map(|(i, _)| format!("^{}", &prefix[..i])),
++            ) {
++                doc.add_pre_tokenized_text(
++                    fields.name_prefix,
++                    PreTokenizedString {
++                        tokens: vec![Token {
++                            offset_from: 0,
++                            offset_to: text.len(),
++                            position: 0,
++                            text: text.clone(),
++                            position_length: 1,
++                        }],
++                        text,
++                    },
++                );
++            }
++        }
++        if let (Some(field), Some(body)) = (fields.content, &record.content) {
++            let folded = crate::apps::fold(body);
++            if folded != body.to_lowercase() {
++                doc.add_text(field, folded);
++            }
++        }
++        self.inner
++            .add_document(doc)
++            .map_err(|e| Error::Search(e.to_string()))?;
++        self.buffered += 1;
++        Ok(true)
++    }
++
+     /// Index one record, replacing any record already stored for its path.
+     ///
+     /// Delete-then-add rather than add-then-deduplicate: the path is the key a hit
+diff --git a/crates/ufm-search/src/config.rs b/crates/ufm-search/src/config.rs
+index 17c677b..e1ee5ab 100644
+--- a/crates/ufm-search/src/config.rs
++++ b/crates/ufm-search/src/config.rs
+@@ -204,11 +204,15 @@ impl IndexConfig {
+     ///
+     /// Nesting matters because a crawl writes one record per path: indexing
+     /// `/home/u` and `/home/u/Documents` would produce two records for every
+-    /// document, and every search would show it twice. The outer root wins, since
+-    /// it was asked for first.
++    /// document, and every search would show it twice. The outer root wins in either order.
+     pub fn normalize(&mut self) {
+         self.roots.retain(|root| {
+-            root.path.is_absolute() && root.path.file_name().is_some_and(|name| !name.is_empty())
++            root.path.is_absolute()
++                && !root
++                    .path
++                    .components()
++                    .any(|c| matches!(c, std::path::Component::ParentDir))
++                && root.path.file_name().is_some_and(|name| !name.is_empty())
+         });
+         let mut kept: Vec<Root> = Vec::with_capacity(self.roots.len());
+         for root in std::mem::take(&mut self.roots) {
+@@ -218,6 +222,7 @@ impl IndexConfig {
+             // content mode the user chose deliberately.
+             let nested = kept.iter().any(|outer| root.path.starts_with(&outer.path));
+             if !nested {
++                kept.retain(|other| !other.path.starts_with(&root.path));
+                 kept.push(root);
+             }
+         }
+diff --git a/crates/ufm-search/src/engine.rs b/crates/ufm-search/src/engine.rs
+index 0b0ad2a..ba5ca4f 100644
+--- a/crates/ufm-search/src/engine.rs
++++ b/crates/ufm-search/src/engine.rs
+@@ -50,6 +50,10 @@ pub struct Engine {
+     /// or a configuration file that had to be replaced with the defaults.
+     note: Mutex<Option<String>>,
+     busy: AtomicBool,
++    files_ready: AtomicBool,
++    apps_ready: AtomicBool,
++    stamp: PathBuf,
++    persist: bool,
+     files_requested: AtomicBool,
+     apps_requested: AtomicBool,
+     generation: AtomicU64,
+@@ -139,12 +143,14 @@ impl Task {
+ impl Engine {
+     /// Open both indexes where the distro puts them.
+     pub fn open(config: IndexConfig) -> Result<Self> {
+-        Self::at(
++        let mut engine = Self::at(
+             config,
+             &ufm_core::paths::index_dir(),
+             ufm_index::data_dirs(),
+             ufm_index::default_session(),
+-        )
++        )?;
++        engine.persist = true;
++        Ok(engine)
+     }
+ 
+     /// Open both indexes under `index_root`, reading applications from `apps_dirs`.
+@@ -161,7 +167,17 @@ impl Engine {
+         config.normalize();
+         let files = IndexHandle::open(IndexKind::Files, &IndexKind::Files.path(index_root))?;
+         let apps = IndexHandle::open(IndexKind::Apps, &IndexKind::Apps.path(index_root))?;
++        let stamp = index_root.join("files-v2.json");
++        let valid = stamp.is_file()
++            && (files.num_records() > 0 || config.roots.is_empty())
++            && ufm_core::atomic::read_json::<IndexConfig>(&stamp)
++                .as_ref()
++                .is_ok_and(|c| c == &config);
+         Ok(Self {
++            files_ready: AtomicBool::new(valid),
++            apps_ready: AtomicBool::new(false),
++            stamp,
++            persist: false,
+             files,
+             apps,
+             config: Mutex::new(config),
+@@ -235,11 +251,36 @@ impl Engine {
+         if self.requested(kind).swap(true, Ordering::AcqRel) {
+             return None;
+         }
++        if self.ready(kind) {
++            // Changes made while the service was idle have no inotify event.
++            // Keep a valid warm reader available during a background refresh.
++            if kind != IndexKind::Files
++                || !self.persist
++                || self
++                    .stamp
++                    .metadata()
++                    .and_then(|m| m.modified())
++                    .ok()
++                    .and_then(|t| t.elapsed().ok())
++                    .is_some_and(|age| age.as_secs() < self.config().idle_exit_secs)
++            {
++                return None;
++            }
++        }
++        Some(match kind {
++            IndexKind::Files => Task::all(&self.config()),
++            IndexKind::Apps => Task::Apps,
++        })
++    }
++    pub fn ready(&self, kind: IndexKind) -> bool {
+         match kind {
+-            IndexKind::Files if self.files.num_records() == 0 => Some(Task::all(&self.config())),
+-            IndexKind::Apps if self.apps.num_records() == 0 => Some(Task::Apps),
+-            _ => None,
++            IndexKind::Files => &self.files_ready,
++            IndexKind::Apps => &self.apps_ready,
+         }
++        .load(Ordering::Acquire)
++    }
++    pub fn retry(&self, kind: IndexKind) {
++        self.requested(kind).store(false, Ordering::Release);
+     }
+ 
+     fn requested(&self, kind: IndexKind) -> &AtomicBool {
+@@ -267,6 +308,9 @@ impl Engine {
+         match request {
+             Request::SearchFiles { query } => {
+                 query.validate()?;
++                if self.persist && !self.ready(IndexKind::Files) {
++                    return Ok(Dispatch::Reply(Reply::Search(SearchReply::default())));
++                }
+                 let reply = Self::page(&self.files, query.clone().into())?;
+                 Ok(Dispatch::Reply(Reply::Search(reply)))
+             }
+@@ -294,6 +338,9 @@ impl Engine {
+                     ..Default::default()
+                 };
+                 query.validate()?;
++                if self.persist && !self.ready(IndexKind::Apps) {
++                    return Ok(Dispatch::Reply(Reply::Search(SearchReply::default())));
++                }
+                 let reply = Self::page(&self.apps, query.into())?;
+                 Ok(Dispatch::Reply(Reply::Search(reply)))
+             }
+@@ -305,7 +352,7 @@ impl Engine {
+             }
+             Request::SetRoots { roots } => {
+                 let task = self.set_roots(roots)?;
+-                self.idle(task)
++                Ok(Dispatch::Index { task })
+             }
+         }
+     }
+@@ -329,10 +376,17 @@ impl Engine {
+         let mut config = self.config();
+         config.roots = roots
+             .iter()
+-            .map(|root| Root {
+-                path: PathBuf::from(root),
+-                content: ContentMode::Off,
+-                label: None,
++            .map(|root| {
++                config
++                    .roots
++                    .iter()
++                    .find(|r| r.path == Path::new(root))
++                    .cloned()
++                    .unwrap_or_else(|| Root {
++                        path: PathBuf::from(root),
++                        content: ContentMode::Off,
++                        label: None,
++                    })
+             })
+             .collect();
+         config.normalize();
+@@ -341,7 +395,7 @@ impl Engine {
+             // kinder than saving a list the settings page no longer shows.
+             return Err(WireError::Invalid);
+         }
+-        self.replace_config(config);
++        self.replace_config(config)?;
+         Ok(Task::all(&self.config()))
+     }
+ 
+@@ -358,14 +412,22 @@ impl Engine {
+             .find(|root| root.path == path)
+             .ok_or(WireError::Invalid)?;
+         root.content = mode;
+-        self.replace_config(config);
++        self.replace_config(config)?;
+         Ok(())
+     }
+ 
+-    fn replace_config(&self, config: IndexConfig) {
+-        if let Ok(mut slot) = self.config.lock() {
+-            *slot = config;
++    fn replace_config(&self, config: IndexConfig) -> std::result::Result<(), WireError> {
++        let mut slot = self.config.lock().map_err(|_| WireError::Unavailable)?;
++        if self.persist {
++            config
++                .save(&crate::config::path())
++                .map_err(|_| WireError::Unavailable)?;
+         }
++        let _ = std::fs::remove_file(&self.stamp);
++        self.files_ready.store(false, Ordering::Release);
++        self.retry(IndexKind::Files);
++        *slot = config;
++        Ok(())
+     }
+ 
+     /// The answer to `Status`, without going through [`dispatch`](Self::dispatch).
+@@ -396,13 +458,30 @@ impl Engine {
+         task: &Task,
+         progress: &mut dyn FnMut(&Progress),
+         cleanup: impl FnOnce(),
++    ) -> Result<Changed> {
++        self.run_interruptible(task, progress, cleanup, &|| {})
++    }
++    pub fn run_interruptible(
++        &self,
++        task: &Task,
++        progress: &mut dyn FnMut(&Progress),
++        cleanup: impl FnOnce(),
++        priority: &dyn Fn(),
+     ) -> Result<Changed> {
+         let guard = self
+             .acquire()
+             .ok_or_else(|| Error::Search("a crawl is already running".to_string()))?;
++        let config = self.config();
++        let checkpoint = || {
++            priority();
++            if self.config.lock().is_ok_and(|current| *current != config) {
++                return Err(Error::Search("index roots changed".into()));
++            }
++            Ok(())
++        };
+         let outcome = match task {
+-            Task::Crawl { roots } => self.crawl(roots, progress),
+-            Task::Resync { path, content } => self.resync(path, *content, progress),
++            Task::Crawl { roots } => self.crawl(roots, progress, &checkpoint),
++            Task::Resync { path, content } => self.resync(path, *content, progress, &checkpoint),
+             Task::Apps => self.crawl_apps(progress),
+         };
+         cleanup();
+@@ -410,14 +489,26 @@ impl Engine {
+         outcome
+     }
+ 
+-    fn crawl(&self, roots: &[Root], progress: &mut dyn FnMut(&Progress)) -> Result<Changed> {
++    fn crawl(
++        &self,
++        roots: &[Root],
++        progress: &mut dyn FnMut(&Progress),
++        checkpoint: &dyn Fn() -> Result<()>,
++    ) -> Result<Changed> {
+         let config = self.config();
+         let mut writer = self.files.writer(WritePolicy::default())?;
++        let full = roots == config.roots;
++        if self.persist && !roots.iter().all(|r| config.roots.contains(r)) {
++            return Err(Error::Search("obsolete roots".into()));
++        }
++        if full && !self.ready(IndexKind::Files) {
++            writer.clear()?;
++        }
+         let mut total = CrawlStats::default();
+         for root in roots {
+             let policy = config.scan_policy(root.content);
+             let chain = chain_for(root.content);
+-            let scanner = scanner_for(&policy, &chain);
++            let scanner = scanner_for(&policy, &chain).checkpoint(checkpoint);
+             // Clear first, then read: see `Scanner::resync_dir`. A root that cannot
+             // be read ends up with no records, which is the truth about it.
+             let stats = scanner.resync_dir(&root.path, &mut writer)?;
+@@ -430,6 +521,13 @@ impl Engine {
+             progress(&progress_after(&self.files, &root.display(), &total));
+         }
+         writer.finish()?;
++        if full
++            && let Ok(current) = self.config.lock()
++            && *current == config
++        {
++            ufm_core::atomic::write_json(&self.stamp, &config)?;
++            self.files_ready.store(true, Ordering::Release);
++        }
+         Ok(self.changed_after(total, IndexKind::Files))
+     }
+ 
+@@ -438,12 +536,21 @@ impl Engine {
+         path: &Path,
+         content: ContentMode,
+         progress: &mut dyn FnMut(&Progress),
++        checkpoint: &dyn Fn() -> Result<()>,
+     ) -> Result<Changed> {
+         let config = self.config();
++        let base = config
++            .roots
++            .iter()
++            .find(|r| path.starts_with(&r.path) && r.content == content);
++        if self.persist && base.is_none() {
++            return Err(Error::Search("obsolete root".into()));
++        }
+         let policy = config.scan_policy(content);
+         let chain = chain_for(content);
+-        let scanner = scanner_for(&policy, &chain);
++        let scanner = scanner_for(&policy, &chain).checkpoint(checkpoint);
+         let mut writer = self.files.writer(WritePolicy::default())?;
++        let scanner = scanner.within(base.map_or(path, |r| r.path.as_path()));
+         let stats = scanner.resync_dir(path, &mut writer)?;
+         writer.finish()?;
+         progress(&progress_after(
+@@ -454,16 +561,16 @@ impl Engine {
+         Ok(self.changed_after(stats, IndexKind::Files))
+     }
+ 
+-    fn crawl_apps(&self, progress: &mut dyn FnMut(&Progress)) -> Result<Changed> {
++    // Called only by the single writer thread, also between file batches.
++    pub fn crawl_apps(&self, progress: &mut dyn FnMut(&Progress)) -> Result<Changed> {
+         let mut writer = self.apps.writer(WritePolicy::default())?;
+         let mut crawler = AppCrawler::with_session(self.apps_dirs.clone(), self.session.clone());
+-        // The set is small and the whole list is returned, so the clear is by path
+-        // rather than by query: whatever is no longer installed loses its record.
++        // Publish replacements and removals in a single commit.
+         let entries = crawler.crawl();
++        writer.clear()?;
+         let mut indexed = 0u64;
+         for entry in &entries {
+-            if let Some(record) = entry.record() {
+-                writer.upsert(&record)?;
++            if writer.application(entry)? {
+                 indexed += 1;
+             }
+         }
+@@ -473,6 +580,7 @@ impl Engine {
+             unreadable: u64::try_from(crawler.stats().unreadable).unwrap_or(u64::MAX),
+             ..CrawlStats::default()
+         };
++        self.apps_ready.store(true, Ordering::Release);
+         progress(&progress_after(&self.apps, "applications", &stats));
+         Ok(self.changed_after(stats, IndexKind::Apps))
+     }
+@@ -515,6 +623,11 @@ impl Engine {
+             hits: hits.hits.iter().map(wire_hit).collect(),
+             truncated: None,
+         };
++        if handle.kind() == IndexKind::Apps {
++            for hit in &mut reply.hits {
++                hit.kind = "app".to_owned();
++            }
++        }
+         fit(&mut reply)?;
+         Ok(reply)
+     }
+@@ -964,4 +1077,98 @@ mod tests {
+         assert!(!folder.hidden);
+         assert_eq!(folder.path, root.join("Documents").display().to_string());
+     }
++
++    #[test]
++    fn launcher_links_rank_names_and_forget_removed_targets() {
++        let f = fixture(vec![]);
++        let dir = f.dir.path().join("apps");
++        fs::create_dir_all(dir.join("sub")).unwrap();
++        let target = f.dir.path().join("export");
++        fs::write(&target, "[Desktop Entry]\nName=Straße\nKeywords=avenue;\n").unwrap();
++        std::os::unix::fs::symlink(&target, dir.join("sub/test.desktop")).unwrap();
++        fs::write(
++            dir.join("prefix.desktop"),
++            "[Desktop Entry]\nName=Strasse editor\n",
++        )
++        .unwrap();
++        fs::write(
++            dir.join("other.desktop"),
++            "[Desktop Entry]\nName=Notes\nComment=Strasse\n",
++        )
++        .unwrap();
++        let lookup = |q: &str| {
++            let Reply::Search(page) = reply(
++                &f.engine,
++                &Request::SearchApps {
++                    text: q.into(),
++                    labels: vec![],
++                    order: Default::default(),
++                    page: 0,
++                    page_size: 20,
++                },
++            ) else {
++                panic!("missing search reply")
++            };
++            page.hits.into_iter().map(|h| h.name).collect::<Vec<_>>()
++        };
++        f.engine.run(&Task::Apps, &mut |_| {}).unwrap();
++        assert_eq!(lookup("STRASSE"), ["Straße", "Strasse editor", "Notes"]);
++        assert_eq!(lookup("avenue"), ["Straße"]);
++        assert_eq!(lookup("strasse aven"), ["Straße"]);
++        assert!(lookup("strasse missing").is_empty());
++        fs::remove_file(target).unwrap();
++        f.engine.run(&Task::Apps, &mut |_| {}).unwrap();
++        assert_eq!(lookup("strasse"), ["Strasse editor", "Notes"]);
++    }
++
++    #[test]
++    fn full_replacement_drops_old_roots_and_marks_hidden_parents_on_resync() {
++        let f = fixture(vec![]);
++        let dir = f.dir.path().join("new");
++        let sub = dir.join(".hidden/sub");
++        fs::create_dir_all(&sub).unwrap();
++        fs::write(sub.join("report.txt"), "abc").unwrap();
++        fs::write(dir.join("report.txt"), "abc").unwrap();
++        let task = f.engine.set_roots(&[dir.display().to_string()]).unwrap();
++        f.engine.run(&task, &mut |_| {}).unwrap();
++        f.engine
++            .run(
++                &Task::Resync {
++                    path: sub,
++                    content: ContentMode::Off,
++                },
++                &mut |_| {},
++            )
++            .unwrap();
++        let count = |hidden| {
++            search_files(
++                &f.engine,
++                wire::Query {
++                    text: "report".into(),
++                    include_hidden: hidden,
++                    ..Default::default()
++                },
++            )
++            .total
++        };
++        assert_eq!((count(false), count(true)), (1, 2));
++        let task = f.engine.set_roots(&[]).unwrap();
++        f.engine.run(&task, &mut |_| {}).unwrap();
++        assert_eq!(count(true), 0);
++    }
++    #[test]
++    fn retained_root_keeps_content_and_normalization_is_order_independent() {
++        let mut root = Root::names("/data");
++        root.content = ContentMode::Text;
++        root.label = Some("work".into());
++        let f = fixture(vec![root.clone()]);
++        f.engine
++            .set_roots(&["/data".into(), "/more".into()])
++            .unwrap();
++        assert_eq!(f.engine.config().roots[0], root);
++        let mut c = f.engine.config();
++        c.roots.insert(0, Root::names("/data/sub"));
++        c.normalize();
++        assert_eq!(c, f.engine.config());
++    }
+ }

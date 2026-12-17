@@ -2,7 +2,7 @@
 # Maintainer: UFLinux contributors <noreply@example.invalid>
 pkgname=pila
 pkgver=0.15.0
-pkgrel=6
+pkgrel=7
 _commit=d5653c5bd6cca39b2b871507f602c2feaabe9c75
 pkgdesc="Pila stacking Wayland compositor with UFlinux session integration"
 url="https://github.com/igalmarino/pila"
@@ -18,7 +18,8 @@ source="pila-$pkgver.tar.gz::https://codeload.github.com/igalmarino/pila/tar.gz/
 	uflinux-desktop.patch uflinux-session.patch uflinux-tiling.patch uflinux-vulkan.patch
 	uflinux-adaptive-vblank.patch uflinux-pacing.patch
 	uflinux-native-gles.patch uflinux-redraw.patch uflinux-motion.patch
-	uflinux-uploads.patch uflinux-window-events.patch tiling.rs headless.sh"
+	uflinux-uploads.patch uflinux-window-events.patch
+	uflinux-workspaces.patch tiling.rs headless.sh"
 builddir="$srcdir/pila-$_commit"
 export PILA_BUILD_COMMIT=$_commit CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
 
@@ -61,6 +62,7 @@ e35ad587f73a8b80ec3485c66fbbe831d29c293e0728c343c46b3402146ef29b6de58fb2e82a5959
 95e0c87a7e6bc61b01374685ba67d79819d4416e008f98c59adc226cff3c3942731b9f709050c8796813b9c22728d8e17116445ca4b311047cd8752e1d52d0e2  uflinux-motion.patch
 daa3a89bc9adc338b708f971e4810ca034941228f1a717b0926004b3fcc7e144ccb4936e0868733da5fe0e198f7693e45d2e3449e886c04cd2dde4d3b3ba651d  uflinux-uploads.patch
 e045e1620fdd89ed26f63e54b89abdccd36c29f0d224abc5e4bb0212116dbddd086487731d97a6c6ca91c3254689cd58079a96885434fe903920707f5d1908d8  uflinux-window-events.patch
+c519299f2f51f33b2edd717d7867eb6882d5807ef18cf1e4880610b9e6113ce1556d4fe81b61c866354114248a5c455ccb271ba7604b1010cf064d8e2aa50d37  uflinux-workspaces.patch
 ed890589da67228e0881423e5b59fc5dfe486e6ae4dc81c4f76cb8207e769d0c6254bba8b8ce3463597675b1350821d8a003f3021747fa33fcc5c66354f89fa7  tiling.rs
 e5ae4ed621d6bc66cbce75ead514a67a5936b66216b1a22f08152a400a84ed05185cef5996ceb70ad85ec1c595ba015829afe8f3acd952c5ce82c41aa356c5c8  headless.sh
 "
