@@ -313,10 +313,13 @@ class Build:
 
     # -- chroot plumbing ----------------------------------------------------
 
-    def chroot(self, *command, **kwargs):
+    def chroot(self, *command, stack_bytes=None, **kwargs):
         env = dict(self.env, **kwargs.pop("extra_env", {}))
         argv = ["chroot", str(self.root), "/usr/bin/env", "-i",
                 *[f"{key}={value}" for key, value in env.items()], *command]
+        if stack_bytes is not None:
+            # Set the soft limit before binfmt starts QEMU. Leave the hard limit alone.
+            argv = ["prlimit", f"--stack={stack_bytes}:", "--", *argv]
         return run(argv, **kwargs)
 
     def write(self, name, content, mode=0o644):
@@ -620,6 +623,10 @@ class Build:
                 # The chroot has no login session to create the builder's runtime directory.
                 self.chroot("install", "-d", "-m", "0700", "-o", "builder", "-g", "builder",
                             "/run/user/1000")
+            # Even --launch-api checks for 136 MiB of usable stack. Under
+            # qemu-user Horizon's re-exec can inherit the same 8 MiB mapping.
+            # Allow for the guard gap and argv in both target-side checks.
+            horizon_stack = 256 * 1024**2 if emulated else None
             horizon_env = {}
             if "horizonmc" in self.args.selected():
                 if self.args.horizon_wasm is None or not self.args.horizon_wasm.is_file():
@@ -671,7 +678,8 @@ class Build:
                         if package == "horizonmc" and emulated and self.arch in {"ppc64le", "riscv64"}:
                             package_env["HORIZON_CROSS_INPUT"] = self.cross_horizon(jobs)
                         self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild",
-                                    extra_env=package_env)
+                                    extra_env=package_env,
+                                    stack_bytes=horizon_stack if package == "horizonmc" else None)
                     finally:
                         self.chroot("sh", "-ec", directory + "abuild -F undeps",
                                     extra_env={**package_env, "SUDO_APK": "apk"})
@@ -691,7 +699,7 @@ class Build:
                         HORIZON_LAUNCHER_HOME="$smoke" su -s /bin/sh builder -c \
                             'horizonmc versions --installed | grep -F "* uflinux-apk"'
                         /usr/lib/horizon/horizon-client --launch-api
-                    """)
+                    """, stack_bytes=horizon_stack)
             finally:
                 # The cache is uploaded by the Actions agent, which is neither root
                 # nor builder, and the files above are the ones the build itself

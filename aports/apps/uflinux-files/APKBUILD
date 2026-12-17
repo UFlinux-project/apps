@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=42
+pkgrel=45
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -50,12 +50,11 @@ options="net"
 # Upstream has no tags and no releases, so a commit is the only addressable pin.
 # scripts/update-files.py rewrites this, pkgver, pkgrel and the checksum below
 # when the default branch moves.
-_commit="61bc3f3a4931bb1eb0ab165471ef715f0cb67325"
+_commit="61a93f40b6f0ee7b1577cd43fc645d43adecec96"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	uflinux-shared-search.patch"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -72,11 +71,6 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 export CARGO_PROFILE_RELEASE_PANIC
 
 prepare() {
-	# update-files.py advances the upstream pin independently of this recipe.
-	# Retire the downstream patch once the service ships this API itself.
-	if grep -q '<method name="PrepareSearch">' crates/uflinux-searchd/src/service.rs; then
-		local source="${source%uflinux-shared-search.patch}"
-	fi
 	default_prepare
 	# Require upstream picker and on-demand search support.
 	local picker=crates/uflinux-files/src/ui/picker.rs
@@ -200,6 +194,5 @@ mount_helper() {
 # Written by scripts/update-files.py. The distfile name includes the commit so
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
-5a12717e469bd0d6273eb5718a14fd8bba58544553ec0da1f0f5c182ebfc987eb2c8fa3ed3a68b219bc59a4d09cbceaee8253ef81f81f4bfe254dcd375da6ebe  uflinux-files-61bc3f3a4931bb1eb0ab165471ef715f0cb67325.tar.gz
-0c807e0259d2220ccfd2cdeb39e7d63598033c322bf248955232114dfe221129a718f23d671716e793760708e0f9d6a907283395a4689e304ad5500be8f6ba7a  uflinux-shared-search.patch
+f4cdd38e00f44ceb4e770457102870f423ccc5547c4ab5432e12ea385e75d998fc3c75b63a72e565a4e23db48305a7ebb2485339fc5cef273b7c4602c288ac56  uflinux-files-61a93f40b6f0ee7b1577cd43fc645d43adecec96.tar.gz
 "
