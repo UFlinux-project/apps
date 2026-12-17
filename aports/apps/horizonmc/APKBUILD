@@ -1,7 +1,7 @@
 # Maintainer: UFLinux Apps <noreply@uflinux.org>
 pkgname=horizonmc
 pkgver=0.2.40
-pkgrel=5
+pkgrel=6
 _commit=bdbaef42bd87b90f554e38d32567404f990e7d6f
 pkgdesc="Horizon launcher for offline profiles and Minecraft worlds"
 url="https://github.com/0CYBER/horizon-free"
@@ -16,21 +16,10 @@ source="horizon-free-$_commit.tar.gz::https://codeload.github.com/0CYBER/horizon
 	uflinux-apk-runtime.patch
 	portable-sampler.patch
 	system-hidapi.patch
-	horizon-training.rs
-	horizon-pgo.sh
 	horizonmc.sh
 	org.uflinux.HorizonMC.desktop
 	org.uflinux.HorizonMC.metainfo.xml"
 builddir="$srcdir/horizon-free-$_commit"
-
-_pgo=false
-case "$CARCH:${HORIZON_PGO:-1}" in
-	x86_64:1|aarch64:1)
-		_pgo=true
-		makedepends="$makedepends llvm23 llvm23-bolt pila mesa-vulkan-swrast coreutils
-			openjdk25-jdk ca-certificates jq"
-		;;
-esac
 
 # The host abuild runs only through build. The target abuild checks and
 # packages its outputs in the same layout as a native Cargo build.
@@ -76,10 +65,6 @@ prepare() {
 	if [ "$_horizon_target" = riscv64-alpine-linux-musl ]; then
 		_riscv_libc || return 1
 	fi
-	if $_pgo; then
-		install -Dm644 "$srcdir/horizon-training.rs" launcher/src/bin/horizon-training.rs
-		cargo install cargo-pgo --version 0.3.0 --locked --root "$srcdir/pgo-tools"
-	fi
 }
 
 _cross_toolchain() {
@@ -111,7 +96,7 @@ build() {
 		powerpc64le-*|riscv64-*)
 			export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=128 CARGO_PROFILE_RELEASE_OPT_LEVEL=s
 			;;
-		*) export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 ;;
+		*) export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 ;;
 	esac
 	if [ -n "${HORIZON_CROSS_TARGET:-}" ]; then
 		_cross_toolchain || return 1
@@ -124,29 +109,16 @@ build() {
 	export HORIZON_VERSION="$pkgver" HORIZON_GAME_BUILD_ID="$_commit"
 	unset HORIZON_MSA_CLIENT_ID
 
-	set -- --bin horizon-launcher
-	if $_pgo; then
-		set -- "$@" --bin horizon-training
-	fi
 	HORIZON_APK_VERSION="$pkgver-r$pkgrel" \
 		HORIZON_LAUNCHER_VERSION="$pkgver" \
 		cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/launcher" \
-		--manifest-path launcher/Cargo.toml "$@" || return 1
+		--manifest-path launcher/Cargo.toml --bin horizon-launcher || return 1
 
-	set -- -p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
-		-p horizon-server --bin horizon-server
-	if ! $_pgo; then
-		set -- "$@" -p horizon-official --bin horizon-official
-	fi
-	cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/client" "$@" || return 1
+	cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/client" \
+		-p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
+		-p horizon-server --bin horizon-server -p horizon-official --bin horizon-official || return 1
 	local release="$targets/client/$_horizon_target/release"
-	if $_pgo; then
-		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
-			sh "$srcdir/horizon-pgo.sh" "$_horizon_target" "$targets/pgo" "$release" \
-			"$targets/launcher/$_horizon_target/release/horizon-training" || return 1
-	else
-		install -m755 "$release/horizon-official" "$release/horizon-client"
-	fi
+	install -m755 "$release/horizon-official" "$release/horizon-client"
 }
 
 check() {
@@ -208,8 +180,6 @@ sha512sums="
 d4f983b95afbfa28ded7f6f202bd5c6845d000a01db30dd3aa288b6dde76eeb700ffd135e631a5004e097851e93f72d4614745958f4ea218667555c4600e5a51  uflinux-apk-runtime.patch
 4881aa4ce1e49994e4d8f4e176fb94e701c9b34df2f467b6a4fb209ec27e0074e81913a984b97e4faf13e5e83b4afd5b075789c38cd6e6640a4098711831c642  portable-sampler.patch
 bbd039412ad819849c11eafa42e02001db81d9bbd87b826ac5a3b515b92345a74e7d2171042d90fdcdfbc3f152735412adf4f0cf00d18013fb395bb2b18de075  system-hidapi.patch
-3e25d8fde957dc13bf495e0024cc5b968ad5dd6a3c960b1460786c6cdd7e0e28e20333f2d64a35458bf38933e81ce7b60b9e99e8930bcf31a427f97b2f35104c  horizon-training.rs
-ea21625e3a91c4f5bfecc8cc7de765971fd12c5a64095edae1f9d800537c3548dd675c9203faa7cbac6824bebb64b6ae83b57713eba999fecd749e6ec5cd2991  horizon-pgo.sh
 7b8579823242395f0f31b519f670bb1c635ac4f01061eb38ac0fe85de9368b72bf2251920838f7561798c2372ebbac2c79c33d688bcf77aae637130543e17356  horizonmc.sh
 66b7a852edd141bddcf729bc7e10b5ca42bc38cf32d1697c8b96e7f7d97775f2c4a04cb97c7d807c845cf3def820c9d6fb32b7896120d6708fcc9a122d510090  org.uflinux.HorizonMC.desktop
 e86559edc3e8e1ffcc8d6c8bc9595f65b94b56938b5bd64a9eca03ca538c3e0a33238f4468fde8bab9632554cabbba4107f12691d3adcd469df21950f6d09d87  org.uflinux.HorizonMC.metainfo.xml

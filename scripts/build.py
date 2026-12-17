@@ -524,7 +524,7 @@ class Build:
                        f"export CARGO_BUILD_JOBS={shlex.quote(jobs or EMULATED_BUILD_JOBS)}\n")
             host.chroot("su", "-s", "/bin/sh", "builder", "-c",
                         "cd /project/aports/apps/horizonmc && abuild clean unpack prepare build",
-                        extra_env={"HORIZON_PGO": "0", "HORIZON_CROSS_TARGET": triple})
+                        extra_env={"HORIZON_CROSS_TARGET": triple})
         self.bind(host.cache / host.arch / "target/horizon", "horizon-input/binaries")
         run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
         return "/horizon-input/binaries"
@@ -617,7 +617,7 @@ class Build:
             # Build its Alpine tool package locally before resolving the PGO
             # recipes' dependencies; it is not available in the Alpine
             # repositories, and every hand-written recipe that uses it - Files,
-            # Horizon, Mission Center, the software centre, Remote Desktop - installs it.
+            # Mission Center, the software centre, Remote Desktop - installs it.
             pgo = not emulated and self.arch in {"x86_64", "aarch64"}
             if pgo and "uflinux-files" in self.args.selected():
                 # The chroot has no login session to create the builder's runtime directory.
@@ -634,7 +634,6 @@ class Build:
                 self.bind(self.args.horizon_wasm, "horizon-input/wasm-std.wasm")
                 run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
                 horizon_env["HORIZON_WASM_STD"] = "/horizon-input/wasm-std.wasm"
-                horizon_env["HORIZON_PGO"] = "1" if pgo else "0"
                 self.chroot("sh", "-ec", """
                     output=/home/builder/packages/apps/$(apk --print-arch)
                     rm -f "$output"/horizonmc-[0-9]*.apk "$output"/horizonmc-client-[0-9]*.apk
@@ -645,7 +644,7 @@ class Build:
                 "UFLINUX_RDS_PGO": "1" if pgo else "0",
                 "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
             }
-            if pgo and ({"horizonmc", "uflinux-files", "mission-center", "uflinux-rds",
+            if pgo and ({"uflinux-files", "mission-center", "uflinux-rds",
                          "uflinux-software"} & set(self.args.selected())):
                 directory = "cd /project/aports/build-tools/llvm23-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
@@ -656,7 +655,7 @@ class Build:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             # This private compositor package supplies the same headless
             # backend and launcher as the desktop before its index is available.
-            if pgo and ({"horizonmc", "uflinux-files", "mission-center", "uflinux-software"}
+            if pgo and ({"uflinux-files", "mission-center", "uflinux-software"}
                         & set(self.args.selected())):
                 directory = "cd /project/aports/build-tools/pila && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
@@ -668,7 +667,7 @@ class Build:
             try:
                 for package in self.args.selected():
                     directory = f"cd /project/aports/apps/{package} && "
-                    package_env = {**pgo_env, **horizon_env} if package == "horizonmc" else pgo_env
+                    package_env = horizon_env if package == "horizonmc" else pgo_env
                     # qemu-user cannot elevate through a setuid binary, so resolve
                     # dependencies as root and compile unprivileged. Plain abuild
                     # still verifies that every makedepend is installed.
