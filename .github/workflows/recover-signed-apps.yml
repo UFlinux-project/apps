@@ -1,0 +1,117 @@
+name: Recover app updates skipped during the repository migration
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main'
+    environment: apk-signing
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Confirm the source of the initial builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49811258708" |
+            jq -e '.head_sha == "15eba603e2933fabe18aebbf48d22345cb9cc1aa" and .head_branch == "main" and .event == "workflow_dispatch"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49915201146" |
+            jq -e '.head_sha == "db4d68e88ee4cdd8d8e2bc97e642cd81ad515d6f" and .head_branch == "v2026.12.19" and .event == "workflow_dispatch"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49956413176" |
+            jq -e '.head_sha == "e916b570a443825c4b876f116efe96f6b1dc2f58" and .head_branch == "v2026.12.20" and .event == "workflow_dispatch"'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49811258708
+          pattern: apk-*
+          path: .spool
+      - name: Remove the four older package origins
+        run: rm -r .spool/apk-*-uflinux-{files,rds,hardinfo2,software}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49915201146
+          pattern: apk-*
+          path: .spool
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49956413176
+          pattern: apk-*-uflinux-files
+          path: .spool
+      - name: Require every application and the verified browser release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          for arch in x86_64 aarch64 riscv64 ppc64le; do
+            test -f ".spool/apk-$arch-uflinux-files/uflinux-files-0.1.0-r42.apk"
+            for package in hylki mission-center uflinux-files uflinux-hardinfo2 uflinux-rds uflinux-rds-moonlight uflinux-software; do
+              compgen -G ".spool/apk-$arch-$package/$package-[0-9]*.apk" >/dev/null
+            done
+          done
+          python3 scripts/collect-packages.py
+          python3 scripts/webbrowser-release.py check
+          python3 scripts/webbrowser-release.py fetch
+      - name: Sign verified packages and staging indexes
+        env:
+          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+        run: python3 scripts/sign-packages.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: repository-input
+          path: out/packages
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+  transfer:
+    needs: collect
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      REPO_SFTP_HOST: ${{ vars.REPO_SFTP_HOST }}
+      REPO_SFTP_PORT: ${{ vars.REPO_SFTP_PORT }}
+      REPO_SFTP_USER: ${{ vars.REPO_SFTP_USER }}
+      REPO_SFTP_KNOWN_HOSTS: ${{ vars.REPO_SFTP_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UFlinux-project/uflinux
+          ref: b1810b7004d1874a600a1af8c31c6b9e9d773232
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: repository-input
+          path: input
+      - run: bash repository/ipv6.sh
+      - name: Transfer the signed artifacts into isolated staging
+        working-directory: input
+        env:
+          DEPLOY_KEY: ${{ secrets.REPO_SFTP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/deploy"
+          known="$RUNNER_TEMP/hosts"
+          trap 'rm -f "$key" "$known"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          printf '%s\n' "$REPO_SFTP_KNOWN_HOSTS" > "$known"
+          dest=bootstrap-$GITHUB_RUN_ID
+          {
+            echo "-mkdir $dest"
+            for file in * */*; do
+              [[ "$file" =~ ^[a-zA-Z0-9._+~/-]+$ ]]
+              if [[ -d "$file" ]]; then
+                echo "-mkdir $dest/$file"
+              else
+                echo "put $file $dest/$file"
+              fi
+            done
+          } > "$RUNNER_TEMP/batch"
+          sftp -6 -q -b "$RUNNER_TEMP/batch" -P "$REPO_SFTP_PORT" -i "$key" \
+            -oUserKnownHostsFile="$known" -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes \
+            -oServerAliveInterval=20 "$REPO_SFTP_USER@[$REPO_SFTP_HOST]"
