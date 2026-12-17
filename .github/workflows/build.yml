@@ -146,8 +146,15 @@ jobs:
         # update job is meant to act on it.
         run: python3 scripts/update-rds.py --check ||
           echo "::warning::uflinux-rds is behind upstream's default branch, run scripts/update-rds.py"
+      - id: matrix
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PACKAGES: ${{ github.event.inputs.packages }}
+          HORIZON_DEDICATED_RUNNER: ${{ vars.HORIZON_DEDICATED_RUNNER }}
+        run: python3 scripts/ci-matrix.py
       - name: Check that the web browser release can be downloaded
-        if: vars.APK_V3_ACTIVE == 'true'
+        if: steps.matrix.outputs.full == 'true'
         # The browser is not built here; it is republished from its own
         # repository's release (scripts/webbrowser-release.py), so this is the
         # only cheap place to notice that the pinned release was unpublished,
@@ -158,13 +165,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/webbrowser-release.py check
-      - id: matrix
-        env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          PACKAGES: ${{ github.event.inputs.packages }}
-          HORIZON_DEDICATED_RUNNER: ${{ vars.HORIZON_DEDICATED_RUNNER }}
-        run: python3 scripts/ci-matrix.py
 
   compile:
     needs: checks
@@ -370,7 +370,9 @@ jobs:
 
   publish:
     needs: [checks, collect]
-    if: ${{ !cancelled() && needs.collect.result == 'success' && vars.APK_V3_ACTIVE == 'true' }}
+    # Collect runs only for publishable builds. Keep successful shards
+    # publishable even if a sibling failed, as with the previous Pages job.
+    if: ${{ !cancelled() && needs.collect.result == 'success' }}
     uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@b1810b7004d1874a600a1af8c31c6b9e9d773232
     with:
       publisher_sha: "b1810b7004d1874a600a1af8c31c6b9e9d773232"
