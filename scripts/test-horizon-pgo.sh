@@ -9,7 +9,46 @@ mkdir -p "$root/release"
 # Substitute just the two absolute paths supplied by the Alpine build tools.
 sed -e "s|/usr/libexec/pila-headless.sh|$root/pila-headless.sh|" \
     -e "s|/usr/share/vulkan/icd.d|$root|" "$driver" >"$root/driver"
+cp "$(dirname "$driver")/APKBUILD" "$root/"
 cd "$root"
+
+# Exercise the recipe under Alpine's shell with the generic CI defaults
+# deliberately set to values that Horizon must override.
+cat >pkg-config <<'MOCK'
+#!/bin/sh
+exit 0
+MOCK
+chmod +x pkg-config
+cat >profiles <<'MOCK'
+set -eu
+srcdir=$root
+CARCH=x86_64
+CTARGET=x86_64-alpine-linux-musl
+CARGO_TARGET_DIR=$root/targets
+CARGO_PROFILE_RELEASE_LTO=false
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+HORIZON_PGO=0
+. ./APKBUILD
+_cross_toolchain() { :; }
+cargo() {
+    echo "$CARGO_PROFILE_RELEASE_LTO $CARGO_PROFILE_RELEASE_CODEGEN_UNITS $CARGO_PROFILE_RELEASE_OPT_LEVEL $RUST_MIN_STACK $(ulimit -Ss) $*" >>calls
+    mkdir -p "$CARGO_TARGET_DIR/horizon/client/$_horizon_target/release"
+    touch "$CARGO_TARGET_DIR/horizon/client/$_horizon_target/release/horizon-official"
+}
+build
+test "$(wc -l <calls)" -eq 2
+test "$(grep -c "^thin $1 $2 67108864 65536 .*--target $_horizon_target " calls)" -eq 2
+grep -q -- '--bin horizon-server .*--bin horizon-official' calls
+MOCK
+for target in powerpc64le-alpine-linux-musl riscv64-alpine-linux-musl; do
+    : >calls
+    HORIZON_CROSS_TARGET=$target busybox ash profiles 128 s
+done
+: >calls
+busybox ash profiles 32 3
+echo "Horizon release profile checks passed"
+
 touch lvp_icd.json
 echo 'pila_headless_start() { test -r "$VK_DRIVER_FILES"; }' >pila-headless.sh
 cat >cargo <<'MOCK'
@@ -26,6 +65,11 @@ case "$*" in
     "pgo bolt optimize --with-pgo "*) suffix=-bolt-optimized ;;
     *) exit 2 ;;
 esac
+if [ -z "$suffix" ]; then
+    test "$CARGO_PROFILE_RELEASE_LTO" = off
+else
+    test "$CARGO_PROFILE_RELEASE_LTO" = thin
+fi
 test "$failure" != "cargo$suffix"
 mkdir -p "work/$target/release" work/pgo-profiles work/bolt-profiles/horizon-official
 cp client "work/$target/release/horizon-official$suffix"
@@ -87,6 +131,7 @@ for target in x86_64-alpine-linux-musl aarch64-alpine-linux-musl; do
         echo stale >work/bolt-profiles/horizon-official/stale.fdata
         status=0
         busybox ash driver "$target" "$root/work" "$root/release" "$root/prepare" >log 2>&1 || status=$?
+        test ! -e work/pgo-profiles && test ! -e work/bolt-profiles || exit 1
         if [ "$failure" = success ]; then
             test "$status" = 0 && test -x release/horizon-client &&
                 test "$(cat runs)" = "$(printf '%s\n' horizon-official \

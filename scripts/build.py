@@ -491,6 +491,41 @@ class Build:
 
     # -- stages -------------------------------------------------------------
 
+    def cross_horizon(self, jobs):
+        """Compile on the host against the target abuild's installed dependencies."""
+        target = {"ppc64le": "powerpc64le", "riscv64": "riscv64"}[self.arch]
+        triple = target + "-alpine-linux-musl"
+        host_args = argparse.Namespace(**vars(self.args))
+        host_args.arch = platform.machine()
+        host_args.workdir = self.root.parent / "horizon-host"
+        host_args.cache = self.cache / self.arch / "horizon-host"
+        host = Build(host_args)
+        host.unpack()
+        with host.mounted():
+            host.chroot("apk", "add", "--no-progress", "abuild", "build-base", "cargo",
+                        "rust", "clang", "llvm", "lld", "pkgconf", "git")
+            # Mount only the sysroot. The target's builder home, signing keys
+            # and virtual filesystems are not needed by the host compiler.
+            for path in ("lib", "usr/lib", "usr/include", "usr/share/pkgconfig"):
+                if (self.root / path).is_dir():
+                    host.bind(self.root / path, "horizon-sysroot/" + path)
+                    run(["mount", "-o", "remount,bind,ro", host.mounts[-1]])
+            host.chroot("sh", "-ec", """
+                id builder >/dev/null 2>&1 || adduser -D -u 1000 builder
+                addgroup builder abuild 2>/dev/null || true
+                mkdir -p /home/builder/.abuild
+                chown -R builder:builder /home/builder/.abuild /project/aports/apps/horizonmc \
+                    /cache/cargo /cache/target /cache/distfiles
+            """)
+            host.write("home/builder/.abuild/abuild.conf",
+                       f"export CARGO_BUILD_JOBS={shlex.quote(jobs or EMULATED_BUILD_JOBS)}\n")
+            host.chroot("su", "-s", "/bin/sh", "builder", "-c",
+                        "cd /project/aports/apps/horizonmc && abuild clean unpack prepare build",
+                        extra_env={"HORIZON_PGO": "0", "HORIZON_CROSS_TARGET": triple})
+        self.bind(host.cache / host.arch / "target/horizon", "horizon-input/binaries")
+        run(["mount", "-o", "remount,bind,ro", self.mounts[-1]])
+        return "/horizon-input/binaries"
+
     def stage_packages(self):
         self.unpack()
         with self.mounted():
@@ -633,6 +668,8 @@ class Build:
                     self.chroot("sh", "-ec", directory + "abuild -F deps",
                                 extra_env={**package_env, "SUDO_APK": "apk"})
                     try:
+                        if package == "horizonmc" and emulated and self.arch in {"ppc64le", "riscv64"}:
+                            package_env["HORIZON_CROSS_INPUT"] = self.cross_horizon(jobs)
                         self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild",
                                     extra_env=package_env)
                     finally:

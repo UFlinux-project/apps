@@ -1,20 +1,21 @@
 # Maintainer: UFLinux Apps <noreply@uflinux.org>
 pkgname=horizonmc
 pkgver=0.2.40
-pkgrel=4
+pkgrel=5
 _commit=bdbaef42bd87b90f554e38d32567404f990e7d6f
 pkgdesc="Horizon launcher for offline profiles and Minecraft worlds"
 url="https://github.com/0CYBER/horizon-free"
 arch="x86_64 aarch64 ppc64le riscv64"
 license="LGPL-3.0-or-later AND MIT"
 depends="horizonmc-client=$pkgver-r$pkgrel ca-certificates font-dejavu vulkan-loader xdg-utils"
-makedepends="cargo rust pkgconf alsa-lib-dev eudev-dev fontconfig-dev
+makedepends="cargo rust pkgconf alsa-lib-dev eudev-dev fontconfig-dev freetype-dev hidapi-dev
 	libxkbcommon-dev libx11-dev libxcb-dev wayland-dev mesa-dev"
 options="net"
 subpackages="horizonmc-client:_client"
 source="horizon-free-$_commit.tar.gz::https://codeload.github.com/0CYBER/horizon-free/tar.gz/$_commit
 	uflinux-apk-runtime.patch
 	portable-sampler.patch
+	system-hidapi.patch
 	horizon-training.rs
 	horizon-pgo.sh
 	horizonmc.sh
@@ -31,20 +32,94 @@ case "$CARCH:${HORIZON_PGO:-1}" in
 		;;
 esac
 
+# The host abuild runs only through build. The target abuild checks and
+# packages its outputs in the same layout as a native Cargo build.
+_horizon_target=${HORIZON_CROSS_TARGET:-$CTARGET}
+
+# Wasmtime needs the Linux signal-context register indices that libc
+# 0.2.191 omits on riscv64-musl. Patch a private copy of the locked crate
+# with the target header's values, leaving Cargo's registry cache intact.
+_riscv_libc() {
+	local archive header module version checksum
+	version=$(awk -F '"' '/^name = "libc"$/ {getline; print $2; exit}' Cargo.lock)
+	checksum=$(awk -F '"' '/^name = "libc"$/ {found=1} found && /^checksum = / {print $2; exit}' Cargo.lock)
+	archive="${CARGO_HOME:-$HOME/.cargo}"/registry/cache
+	set -- "$archive"/index.crates.io-*/libc-"$version".crate
+	test "$#" -eq 1 && test -f "$1" || return 1
+	echo "$checksum  $1" | sha256sum -c - || return 1
+	mkdir -p "$srcdir/libc"
+	tar -xzf "$1" -C "$srcdir/libc" --strip-components=1 || return 1
+	header=/usr/include/bits/signal.h
+	if [ -n "${HORIZON_CROSS_TARGET:-}" ]; then
+		header=/horizon-sysroot$header
+	fi
+	module="$srcdir/libc/src/unix/linux_like/linux/musl/b64/riscv64/mod.rs"
+	if grep -q '^pub const REG_PC:' "$module"; then
+		return 0
+	fi
+	awk '$1 == "#define" && $2 ~ /^REG_(PC|SP|S0|A0)$/ && $3 ~ /^[0-9]+$/ {
+		print "pub const " $2 ": usize = " $3 ";"
+		count++
+	} END {exit count != 4}' "$header" >>"$module" || return 1
+	sed -i '1i paths = ["../libc"]' .cargo/config.toml
+}
+
 prepare() {
-	default_prepare
-	cargo fetch --locked --target "$CTARGET"
-	cargo fetch --locked --target "$CTARGET" --manifest-path launcher/Cargo.toml
+	default_prepare || return 1
+	[ -z "${HORIZON_CROSS_INPUT:-}" ] || return 0
+	set -- --target "$_horizon_target"
+	if [ -n "${HORIZON_CROSS_TARGET:-}" ]; then
+		set -- "$@" --target "$CHOST"
+	fi
+	cargo fetch --locked "$@" || return 1
+	cargo fetch --locked "$@" --manifest-path launcher/Cargo.toml || return 1
+	if [ "$_horizon_target" = riscv64-alpine-linux-musl ]; then
+		_riscv_libc || return 1
+	fi
 	if $_pgo; then
 		install -Dm644 "$srcdir/horizon-training.rs" launcher/src/bin/horizon-training.rs
 		cargo install cargo-pgo --version 0.3.0 --locked --root "$srcdir/pgo-tools"
 	fi
 }
 
+_cross_toolchain() {
+	local sysroot=/horizon-sysroot
+	local target=$_horizon_target
+	test -d "$sysroot/usr/lib/rustlib/$target/lib" || return 1
+	# Keep host proc macros and build scripts on the native compiler and
+	# libraries. Only target invocations get the foreign headers and objects.
+	unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+	export TARGET_CC="clang --target=$target --sysroot=$sysroot"
+	export TARGET_CXX="clang++ --target=$target --sysroot=$sysroot"
+	export TARGET_AR=llvm-ar
+	export TARGET_PKG_CONFIG_SYSROOT_DIR="$sysroot"
+	export TARGET_PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+	export TARGET_PKG_CONFIG_ALLOW_CROSS=1
+	export RUSTFLAGS="--sysroot=$sysroot/usr -C linker=clang -C link-arg=--target=$target -C link-arg=--sysroot=$sysroot -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs"
+}
+
 build() {
 	local targets="${CARGO_TARGET_DIR:-$builddir/target}/horizon"
-	export CARGO_INCREMENTAL=0
-	export CARGO_PROFILE_RELEASE_LTO=thin
+	if [ -n "${HORIZON_CROSS_INPUT:-}" ]; then
+		test -x "$HORIZON_CROSS_INPUT/client/$CTARGET/release/horizon-client" || return 1
+		return 0
+	fi
+	export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_LTO=thin
+	export RUST_MIN_STACK=67108864
+	ulimit -Ss 65536 || return 1
+	case "$_horizon_target" in
+		powerpc64le-*|riscv64-*)
+			export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=128 CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+			;;
+		*) export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 ;;
+	esac
+	if [ -n "${HORIZON_CROSS_TARGET:-}" ]; then
+		_cross_toolchain || return 1
+	fi
+	echo "Horizon $_horizon_target: ThinLTO, $CARGO_PROFILE_RELEASE_CODEGEN_UNITS units, ${CARGO_BUILD_JOBS:-auto} jobs, stack $(ulimit -Ss) KiB"
+	PKG_CONFIG_SYSROOT_DIR="${TARGET_PKG_CONFIG_SYSROOT_DIR:-/}" \
+		PKG_CONFIG_LIBDIR="${TARGET_PKG_CONFIG_LIBDIR:-/usr/lib/pkgconfig:/usr/share/pkgconfig}" \
+		pkg-config --print-errors --atleast-version=24.3.18 freetype2 || return 1
 	export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static --remap-path-prefix=$builddir=/usr/src/horizon-free"
 	export HORIZON_VERSION="$pkgver" HORIZON_GAME_BUILD_ID="$_commit"
 	unset HORIZON_MSA_CLIENT_ID
@@ -53,39 +128,43 @@ build() {
 	if $_pgo; then
 		set -- "$@" --bin horizon-training
 	fi
-	CARGO_PROFILE_RELEASE_OPT_LEVEL=s HORIZON_APK_VERSION="$pkgver-r$pkgrel" \
+	HORIZON_APK_VERSION="$pkgver-r$pkgrel" \
 		HORIZON_LAUNCHER_VERSION="$pkgver" \
-		cargo build --release --frozen --target "$CTARGET" --target-dir "$targets/launcher" \
+		cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/launcher" \
 		--manifest-path launcher/Cargo.toml "$@" || return 1
 
-	export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
-	cargo build --release --frozen --target "$CTARGET" --target-dir "$targets/client" \
-		-p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
-		-p horizon-server --bin horizon-server || return 1
-	local release="$targets/client/$CTARGET/release"
+	set -- -p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
+		-p horizon-server --bin horizon-server
+	if ! $_pgo; then
+		set -- "$@" -p horizon-official --bin horizon-official
+	fi
+	cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/client" "$@" || return 1
+	local release="$targets/client/$_horizon_target/release"
 	if $_pgo; then
 		PATH="$srcdir/pgo-tools/bin:/usr/lib/llvm23/bin:$PATH" \
-			sh "$srcdir/horizon-pgo.sh" "$CTARGET" "$targets/pgo" "$release" \
-			"$targets/launcher/$CTARGET/release/horizon-training" || return 1
+			sh "$srcdir/horizon-pgo.sh" "$_horizon_target" "$targets/pgo" "$release" \
+			"$targets/launcher/$_horizon_target/release/horizon-training" || return 1
 	else
-		cargo build --release --frozen --target "$CTARGET" --target-dir "$targets/client" \
-			-p horizon-official --bin horizon-official || return 1
 		install -m755 "$release/horizon-official" "$release/horizon-client"
 	fi
 }
 
 check() {
-	local targets="${CARGO_TARGET_DIR:-$builddir/target}/horizon"
+	local targets="${HORIZON_CROSS_INPUT:-${CARGO_TARGET_DIR:-$builddir/target}/horizon}"
 	local release="$targets/client/$CTARGET/release"
-	readelf -l "$targets/launcher/$CTARGET/release/horizon-launcher" | grep -q '/lib/ld-musl-'
-	readelf -l "$release/horizon-client" | grep -q '/lib/ld-musl-'
-	"$release/horizon-client" --launch-api
-	"$release/horizon-prepare" --root "$builddir" --launch-api
+	local executable
+	for executable in "$targets/launcher/$CTARGET/release/horizon-launcher" \
+		"$release/horizon-client" "$release/horizon-prepare" "$release/horizon-ctl" "$release/horizon-server"; do
+		readelf -l "$executable" | grep -Fq "/lib/ld-musl-${CTARGET%%-*}.so.1" || return 1
+		readelf -d "$executable" | grep NEEDED || return 1
+	done
+	"$release/horizon-client" --launch-api || return 1
+	"$release/horizon-prepare" --root "$builddir" --launch-api || return 1
 	test -s "${HORIZON_WASM_STD:?provide the matching Horizon WASM standard library}"
 }
 
 package() {
-	local targets="${CARGO_TARGET_DIR:-$builddir/target}/horizon"
+	local targets="${HORIZON_CROSS_INPUT:-${CARGO_TARGET_DIR:-$builddir/target}/horizon}"
 	local release="$targets/client/$CTARGET/release"
 	local runtime="$pkgdir/usr/lib/horizon"
 	install -Dm755 "$targets/launcher/$CTARGET/release/horizon-launcher" "$runtime/launcher"
@@ -128,8 +207,9 @@ sha512sums="
 60beb551b3a5d588050916112e3fa98d8d05561f9ce5ac84b9d2a4717b67afd9b5191aaf336b3c4823846ae19ac5ebde8f8d878278e5908efa4c9fc6f952700c  horizon-free-bdbaef42bd87b90f554e38d32567404f990e7d6f.tar.gz
 d4f983b95afbfa28ded7f6f202bd5c6845d000a01db30dd3aa288b6dde76eeb700ffd135e631a5004e097851e93f72d4614745958f4ea218667555c4600e5a51  uflinux-apk-runtime.patch
 4881aa4ce1e49994e4d8f4e176fb94e701c9b34df2f467b6a4fb209ec27e0074e81913a984b97e4faf13e5e83b4afd5b075789c38cd6e6640a4098711831c642  portable-sampler.patch
+bbd039412ad819849c11eafa42e02001db81d9bbd87b826ac5a3b515b92345a74e7d2171042d90fdcdfbc3f152735412adf4f0cf00d18013fb395bb2b18de075  system-hidapi.patch
 3e25d8fde957dc13bf495e0024cc5b968ad5dd6a3c960b1460786c6cdd7e0e28e20333f2d64a35458bf38933e81ce7b60b9e99e8930bcf31a427f97b2f35104c  horizon-training.rs
-d495b51385d158a35072c80ab1e20eb9519147bdbc2067c48abf9378e200fbe6e5ef12e45121b938479078e203989a8a5485d08809f4fcd5b304bf0f6fbdc238  horizon-pgo.sh
+ea21625e3a91c4f5bfecc8cc7de765971fd12c5a64095edae1f9d800537c3548dd675c9203faa7cbac6824bebb64b6ae83b57713eba999fecd749e6ec5cd2991  horizon-pgo.sh
 7b8579823242395f0f31b519f670bb1c635ac4f01061eb38ac0fe85de9368b72bf2251920838f7561798c2372ebbac2c79c33d688bcf77aae637130543e17356  horizonmc.sh
 66b7a852edd141bddcf729bc7e10b5ca42bc38cf32d1697c8b96e7f7d97775f2c4a04cb97c7d807c845cf3def820c9d6fb32b7896120d6708fcc9a122d510090  org.uflinux.HorizonMC.desktop
 e86559edc3e8e1ffcc8d6c8bc9595f65b94b56938b5bd64a9eca03ca538c3e0a33238f4468fde8bab9632554cabbba4107f12691d3adcd469df21950f6d09d87  org.uflinux.HorizonMC.metainfo.xml

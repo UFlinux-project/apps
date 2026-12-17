@@ -1,0 +1,11 @@
+--- a/crates/horizon-dualsense/Cargo.toml
++++ b/crates/horizon-dualsense/Cargo.toml
+@@ -15,6 +15,5 @@
+ [target.'cfg(not(target_os = "ios"))'.dependencies]
+-# MIT; bundles the C hidapi under its BSD licence option. hidraw on Linux (libudev, as gilrs),
+-# IOKit on macOS (opened shared, so gilrs keeps reading the pad), the HID API on Windows.
+-hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw", "macos-shared-device"] }
++# Use Alpine's shared HIDAPI with the same Linux hidraw backend.
++hidapi = { version = "2.6.7", default-features = false, features = ["linux-shared-hidraw", "macos-shared-device"] }
+ # HD haptics through the pad's own audio device (USB).
+ cpal = "0.16"

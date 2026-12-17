@@ -23,9 +23,6 @@ case "$target" in
 		;;
 esac
 
-set -- --frozen --target "$target" --target-dir "$work" -p horizon-official --bin horizon-official
-cargo pgo build -- "$@"
-
 # Only compiler outputs belong under CARGO_TARGET_DIR (an Actions cache).
 scratch=$(mktemp -d /tmp/horizon-training.XXXXXXXX)
 compositor=
@@ -34,10 +31,17 @@ cleanup() {
 		kill "$compositor" 2>/dev/null || true
 		wait "$compositor" 2>/dev/null || true
 	fi
-	rm -rf "$scratch"
+	rm -rf "$scratch" "$work/pgo-profiles" "$work/bolt-profiles"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+set -- --frozen --target "$target" --target-dir "$work" -p horizon-official --bin horizon-official
+# Avoid the compiler stack spike when LLVM instruments this large binary.
+# "off" disables even local ThinLTO. Both profile-use steps retain ThinLTO.
+export CARGO_PROFILE_RELEASE_LTO=thin
+echo "Instrumenting Horizon without LTO"
+CARGO_PROFILE_RELEASE_LTO=off cargo pgo build -- "$@"
+
 export XDG_RUNTIME_DIR="$scratch/run"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 export HORIZON_GRAPHICS_API=vulkan HORIZON_NO_AUDIO=1 HORIZON_TELEMETRY_URL=off
