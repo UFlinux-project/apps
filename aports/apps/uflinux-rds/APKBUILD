@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=14
+pkgrel=15
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -35,7 +35,7 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 	$pkgname-system:system $pkgname-vaapi:vaapi"
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
-_commit="a2cc2ecf1bef667c097d50d7527e87d345592d51"
+_commit="ff53b19c2339919bfd9338bb63c79ffdc9de5b49"
 # Drop the readiness backport when the source pin includes it.
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz moonlight-readiness.patch"
 builddir="$srcdir/$pkgname-$_commit"
@@ -218,6 +218,6 @@ vaapi() {
 }
 
 sha512sums="
-3354252582741f101086a50cf5bf63f0bd3f90a0cbd01e905f05de8cbf4de93ee07465856170c5740a25359f1ccfa8077f2e4a94a4906a46e2220e3761332314  uflinux-rds-a2cc2ecf1bef667c097d50d7527e87d345592d51.tar.gz
+1a8c64c961740711cba2839aaae5c539e9a14d5366379eaf0220287c78365cefb64a3fdbd21ff3d949a43b4aca938862432152981e888ed43e57558e2fb517b8  uflinux-rds-ff53b19c2339919bfd9338bb63c79ffdc9de5b49.tar.gz
 790418166906a1033d88cf446bc1fee95056eece1bb673e53c78926bc43ef05477ddee4068f916e444ae1477ad800c5024a77a7b66d6a75eee54e7122114d20b  moonlight-readiness.patch
 "
