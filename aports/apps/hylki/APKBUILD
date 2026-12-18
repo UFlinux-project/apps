@@ -1,7 +1,7 @@
 # Maintainer: UFLinux <pkg@uflinux.example>
 pkgname=hylki
-pkgver=2.1.3
-pkgrel=1
+pkgver=2.2.0
+pkgrel=0
 pkgdesc="GNOME-native email client"
 url="https://hylki.app/"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -66,6 +66,6 @@ package() {
 }
 
 sha512sums="
-dfd4b614413c83f0e7e253af28b6a9abf7af2709bb9b124a7fe597fd02cffba8eb5c85e00f0901308f77ee7cc56a37b3be5d559de2bab40ed999e5a1fb5aba8a  hylki-2.1.3.tar.gz
+15e296cbfa76771f0eca329a5ca8d970842f2ddedafea2102c60797d622ef4f1b0f72af98ea01dd04325286ac35c953a7904a99860d5e76f59ce8df40f4da8f5  hylki-2.2.0.tar.gz
 9070a835e713921becd21e0174a12ce36007108464b3516159e5d3a117a917308accc8cfc08f24a978068d9e690308d4ba48904f5744d166639970de9d8bd601  glibc-allocator.patch
 "
