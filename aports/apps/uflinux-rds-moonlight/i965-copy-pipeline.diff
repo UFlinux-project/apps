@@ -1,0 +1,80 @@
+--- a/src/moonlight-server/CMakeLists.txt
++++ b/src/moonlight-server/CMakeLists.txt
+@@ -154,6 +154,8 @@
+     list(APPEND SRC_LIST platforms/input_linux.cpp)
+     pkg_check_modules(LIBDRM IMPORTED_TARGET libdrm)
+     pkg_check_modules(LIBPCI IMPORTED_TARGET libpci)
++    pkg_check_modules(LIBVA_DRM REQUIRED IMPORTED_TARGET libva-drm)
++    target_link_libraries(wolf_runner PRIVATE PkgConfig::LIBVA_DRM)
+ 
+     if (LIBDRM_FOUND AND LIBPCI_FOUND)
+         list(APPEND SRC_LIST platforms/hw_linux.cpp)
+--- a/src/moonlight-server/state/configTOML.cpp
++++ b/src/moonlight-server/state/configTOML.cpp
+@@ -1,3 +1,4 @@
++#include <cstring>
+ #include <events/events.hpp>
+ #include <events/reflectors.hpp>
+ #include <fstream>
+@@ -8,6 +9,11 @@
+ #include <regex>
+ #include <rfl/toml.hpp>
+ #include <state/config.hpp>
++#ifdef __linux__
++#include <fcntl.h>
++#include <unistd.h>
++#include <va/va_drm.h>
++#endif
+ 
+ namespace state {
+ 
+@@ -30,6 +36,32 @@
+   out_file << default_toml;
+   out_file.close();
+ }
++
++#ifdef __linux__
++static bool uses_i965(const std::string &render_node) {
++  if (get_vendor(render_node) != GPU_VENDOR::INTEL) {
++    return false;
++  }
++
++  int fd = open(render_node.c_str(), O_RDWR | O_CLOEXEC);
++  if (fd < 0) {
++    return false;
++  }
++
++  VADisplay display = vaGetDisplayDRM(fd);
++  int major = 0, minor = 0;
++  bool i965 = false;
++  if (display) {
++    if (vaInitialize(display, &major, &minor) == VA_STATUS_SUCCESS) {
++      const char *driver = vaQueryVendorString(display);
++      i965 = driver && std::strstr(driver, "Intel i965 driver");
++    }
++    vaTerminate(display);
++  }
++  close(fd);
++  return i965;
++}
++#endif
+ 
+ static Encoder encoder_type(const GstEncoder &settings) {
+   switch (utils::hash(settings.plugin_name)) {
+@@ -290,6 +322,16 @@
+     logs::log(logs::warning, "Unable to detect GPU vendor, disabling zero copy pipeline.");
+     use_zero_copy = false;
+   }
++
++#ifdef __linux__
++  // Either end of the zero-copy path can be backed by the legacy Intel driver.
++  if (use_zero_copy &&
++      (uses_i965(default_gst_render_node) ||
++       (default_app_render_node != default_gst_render_node && uses_i965(default_app_render_node)))) {
++    logs::log(logs::info, "Intel i965 VA-API driver detected, disabling zero copy pipeline.");
++    use_zero_copy = false;
++  }
++#endif
+ 
+   /* Automatically pick the best encoders */
+   auto h264_encoder = get_encoder("h264", default_gst_render_node, default_gst_video_settings.h264_encoders, vendor);

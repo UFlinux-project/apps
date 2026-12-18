@@ -41,7 +41,7 @@ BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # Every package built here, one directory and one hand-written recipe each. There
 # is no lockfile: each recipe carries its own pin and has a pinner script that
 # keeps it current, so the list is short enough to write out.
-PACKAGES = sorted(["horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
+PACKAGES = sorted(["ffmpeg", "horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
                    "uflinux-rds-moonlight", "uflinux-software"])
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
@@ -666,6 +666,8 @@ class Build:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             try:
                 for package in self.args.selected():
+                    if package == "ffmpeg":
+                        self.build_ffmpeg_dependencies()
                     directory = f"cd /project/aports/apps/{package} && "
                     package_env = horizon_env if package == "horizonmc" else pgo_env
                     # qemu-user cannot elevate through a setuid binary, so resolve
@@ -682,6 +684,8 @@ class Build:
                     finally:
                         self.chroot("sh", "-ec", directory + "abuild -F undeps",
                                     extra_env={**package_env, "SUDO_APK": "apk"})
+                if "ffmpeg" in self.args.selected():
+                    self.check_ffmpeg_packages()
                 if "horizonmc" in self.args.selected():
                     self.chroot("sh", "-ec", """
                         output=/home/builder/packages/apps/$(apk --print-arch)
@@ -733,6 +737,47 @@ class Build:
             if not found:
                 raise RuntimeError("abuild produced no packages for " + self.arch)
             print(f"built {found} packages into {self.packages}")
+
+    def build_ffmpeg_dependencies(self):
+        names = ["libvmaf", "openapv", "zvbi"]
+        if self.arch == "aarch64":
+            names.append("rockchip-mpp")
+        for name in names:
+            directory = f"cd /project/aports/apps/{name} && "
+            self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
+            try:
+                self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild")
+            finally:
+                self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
+            # Install only the runtime and development APKs needed by FFmpeg.
+            # Avoid pinning the debug, documentation and tooling subpackages.
+            out = f"/home/builder/packages/apps/{self.arch}"
+            self.chroot("sh", "-ec",
+                        f"apk add {out}/{name}-[0-9]*.apk {out}/{name}-dev-[0-9]*.apk")
+
+    def check_ffmpeg_packages(self):
+        self.chroot("sh", "-ec", """
+            output=/home/builder/packages/apps/$(apk --print-arch)
+            apk add --virtual .ffmpeg-smoke "$output"/ffmpeg-[0-9]*.apk "$output"/ffmpeg-lib*.apk
+            smoke=$(mktemp -d)
+            trap 'rm -rf "$smoke"; apk del .ffmpeg-smoke' EXIT
+            ffmpeg -hide_banner -buildconf
+            case $(apk --print-arch) in
+                x86_64)
+                    ffmpeg -hide_banner -encoders | grep -w h264_nvenc
+                    ffmpeg -hide_banner -decoders | grep -w h264_cuvid
+                    ffmpeg -hide_banner -filters | grep -w scale_cuda
+                    ;;
+                aarch64)
+                    ffmpeg -hide_banner -decoders | grep -w h264_rkmpp
+                    ;;
+            esac
+            ffmpeg -v error -f lavfi -i testsrc2=size=128x128:rate=5 \
+                -filter_complex '[0:v]split=2[a][b];[a][b]libvmaf' \
+                -frames:v 2 -c:v libx264 "$smoke/video.mp4"
+            test "$(ffprobe -v error -select_streams v:0 -count_packets \
+                -show_entries stream=codec_name,nb_read_packets -of csv=p=0 "$smoke/video.mp4")" = h264,2
+        """)
 
     def prune_duplicates(self, directory):
         """Drop every but the newest APK of each package name; return what is left.

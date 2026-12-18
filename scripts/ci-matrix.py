@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every package this repository builds. Each recipe carries its own pin, and
 # dependency_digest() already hashes the recipes, so nothing is version-locked in
 # a separate file the matrix would have to read.
-PACKAGES = ["horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
+PACKAGES = ["ffmpeg", "horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
             "uflinux-rds-moonlight", "uflinux-software"]
 
 

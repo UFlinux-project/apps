@@ -350,6 +350,10 @@ jobs:
           elif [ '${{ needs.checks.outputs.horizon }}' = true ]; then
             args+=(--optional-horizon)
           fi
+          case ",$EXPECTED_PACKAGES," in
+            ,ffmpeg,) args+=(--require-ffmpeg) ;;
+            *,ffmpeg,*) args+=(--optional-ffmpeg) ;;
+          esac
           python3 scripts/collect-packages.py "${args[@]}"
       - name: Verify the browser release
         env:

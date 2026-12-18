@@ -1,0 +1,26 @@
+# Maintainer: UFLinux contributors <noreply@uflinux.org>
+pkgname=libvmaf
+pkgver=3.2.1
+pkgrel=0
+pkgdesc="Netflix video quality assessment library"
+url="https://github.com/Netflix/vmaf"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="BSD-2-Clause-Patent"
+makedepends="meson samurai nasm xxd"
+subpackages="$pkgname-dev"
+source="vmaf-$pkgver.tar.gz::https://codeload.github.com/Netflix/vmaf/tar.gz/refs/tags/v$pkgver"
+builddir="$srcdir/vmaf-$pkgver/libvmaf"
+
+build() {
+	abuild-meson build -Denable_tests=false -Denable_docs=false -Denable_tools=false
+	meson compile -C build
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install -C build
+	install -Dm644 ../LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+sha512sums="
+392b7289bc18653548c62e763ab8398084a6d32f73c3662495e2b39b02d5b4aa5d4ebaebba329cbb331691b0564f9d0298cdb011b3fe5dfdaf2b89ed50c59d70  vmaf-3.2.1.tar.gz
+"

@@ -1,0 +1,29 @@
+# Maintainer: UFLinux contributors <noreply@uflinux.org>
+pkgname=zvbi
+pkgver=0.2.46
+pkgrel=0
+pkgdesc="Vertical Blanking Interval and teletext decoder library"
+url="https://github.com/zapping-vbi/zvbi"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="GPL-2.0-or-later AND LGPL-2.1-or-later"
+makedepends="autoconf automake gettext-dev libtool libpng-dev linux-headers"
+subpackages="$pkgname-dev $pkgname-doc"
+source="$pkgname-$pkgver.tar.gz::https://codeload.github.com/zapping-vbi/zvbi/tar.gz/refs/tags/v$pkgver"
+
+prepare() {
+	default_prepare
+	autoreconf -fi
+}
+
+build() {
+	./configure --build="$CBUILD" --host="$CHOST" --prefix=/usr --disable-static
+	make
+}
+
+package() {
+	make DESTDIR="$pkgdir" install
+}
+
+sha512sums="
+61d87331690730ebdd494d27cc7315b0386e97d4dc92cef4e90286b0eccca2ee452632baf37221ef47835d1ca56b883abd7315fb5c7cdf78fb9f04bb03b5e3ff  zvbi-0.2.46.tar.gz
+"

@@ -45,10 +45,13 @@ in the history, which is where to look if they come back.
 The full build targets `x86_64`, `aarch64`, `ppc64le` and `riscv64`.
 The pinned browser release in `config/webbrowser.json` provides packages for
 `x86_64`, `aarch64`, `ppc64le` and `riscv64`.
-Shared libraries come from Alpine wherever a
-compatible package exists (`ffmpeg`, `openh264`, `pipewire`,
-`mesa`, `fontconfig`, `icu`, ...), so an installed app pulls dependencies that
-the base system already provides instead of carrying its own copies.
+Apps share the system libraries for OpenH264, PipeWire, Mesa and other
+dependencies. This repository provides FFmpeg and its `ffmpeg-libav*` and
+`ffmpeg-libsw*` packages as compatible upgrades to Alpine 3.25. It builds the
+Alpine recipe with Clang 23, `-O3` and ThinLTO, plus NVIDIA support on `x86_64`,
+Rockchip MPP on `aarch64`, and OpenCL and the extra media libraries on all four
+architectures. The release includes the FFmpeg packages and their new library
+dependencies together once all four builds pass.
 
 ## Layout
 
