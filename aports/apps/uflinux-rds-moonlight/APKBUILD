@@ -1,7 +1,7 @@
 # Maintainer: UFLinux contributors <noreply@uflinux.org>
 pkgname=uflinux-rds-moonlight
 pkgver=2026.12
-pkgrel=4
+pkgrel=5
 pkgdesc="Native Wolf GameStream server for UFLinux Remote Desktop"
 url="https://github.com/games-on-whales/wolf"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -21,7 +21,8 @@ _interpipe=0c454917cb3cf4f2b2f2729f5f72a4dee072c7c9
 source="wolf-$_wolf.tar.gz::https://codeload.github.com/games-on-whales/wolf/tar.gz/$_wolf
 	gst-wayland-display-$_display.tar.gz::https://codeload.github.com/games-on-whales/gst-wayland-display/tar.gz/$_display
 	gst-interpipe-$_interpipe.tar.gz::https://codeload.github.com/games-on-whales/gst-interpipe/tar.gz/$_interpipe
-	native.diff i965-copy-pipeline.diff wayland-musl.diff interpipe-stream-sync.diff 85-uflinux-wolf.rules"
+	native.diff i965-copy-pipeline.diff wayland-musl.diff interpipe-stream-sync.diff 85-uflinux-wolf.rules
+	uflinux-rds-wolf.sh"
 builddir="$srcdir/wolf-$_wolf"
 _display_target="${CARGO_TARGET_DIR:-$srcdir/display-build}"
 export LIBCLANG_PATH=/usr/lib/llvm23/lib
@@ -95,7 +96,8 @@ package() {
 	install -Dm644 "$srcdir/gst-interpipe-$_interpipe/COPYING" "$pkgdir/usr/share/licenses/$pkgname/GstInterpipe"
 	install -Dm644 "$srcdir/gst-wayland-display-$_display/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/GstWaylandDisplay"
 	install -Dm644 "$srcdir/85-uflinux-wolf.rules" "$pkgdir/usr/lib/udev/rules.d/85-uflinux-wolf.rules"
-	install -Dm755 build/src/moonlight-server/wolf "$pkgdir/usr/libexec/uflinux-rds-wolf"
+	install -Dm755 build/src/moonlight-server/wolf "$pkgdir/usr/libexec/uflinux-rds-wolf.bin"
+	install -Dm755 "$srcdir/uflinux-rds-wolf.sh" "$pkgdir/usr/libexec/uflinux-rds-wolf"
 	DESTDIR="$pkgdir" meson install -C "$srcdir/interpipe-build" --no-rebuild
 	local display_plugin=usr/lib/gstreamer-1.0/libgstwaylanddisplaysrc.so
 	install -Dm755 "$srcdir/display-install/$display_plugin" "$pkgdir/$display_plugin"
@@ -111,4 +113,5 @@ bac8827881b974b236a8055df12c2f3cc9e4bbf23dd698a42cc08f98476a27c85fd5ee384839b05b
 b482b9fb8b0a6ed4aaf510d61e3da9db9d541043f21db0ba666d03bf3228cb5ef71708ac4564715e7297788cf53048a7bb50a08aa7c8ab90d756b2a4ade47e89  wayland-musl.diff
 aa160f3000e8c7104eb2170b15968286e3d52f459bf1818d7e197ae0ba673899d49f8018284b28f0e94a29cd5885c16d382973438db211dc565c7f2e95db73ee  interpipe-stream-sync.diff
 6b8d31038ca940a66c7978028484d0c51682b780993c63aba2a8e1d0b0dea8c82a13ddaa87f0ea8c0acaebd44ac7af0817d0d972812d88e9699328a4cf196c04  85-uflinux-wolf.rules
+6fd3c4928191d483eeda029702fca009f2de819742acb72eb734e8e213ae7d8de7c098373547cb91f218d08e88cbaabbe7bbc72a0bcdc46fc82966a4490570ee  uflinux-rds-wolf.sh
 "
