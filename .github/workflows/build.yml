@@ -377,9 +377,9 @@ jobs:
     # Collect runs only for publishable builds. Keep successful shards
     # publishable even if a sibling failed, as with the previous Pages job.
     if: ${{ !cancelled() && needs.collect.result == 'success' }}
-    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@47d5da6ca0886e612834f2a551816e244885bfed
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@d8665cc1a499ffa710871d0aac817d636ba6434a
     with:
-      publisher_sha: "47d5da6ca0886e612834f2a551816e244885bfed"
+      publisher_sha: "d8665cc1a499ffa710871d0aac817d636ba6434a"
       epoch: ${{ needs.checks.outputs.epoch }}
       revision: ${{ github.sha }}
     # Explicit SFTP-only mapping hides the protected signing key in the called workflow.
