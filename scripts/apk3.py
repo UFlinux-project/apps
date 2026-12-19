@@ -12,7 +12,8 @@ import tempfile
 import zlib
 
 KEY = 'uflinux-2026.ec384.pub'
-VERSION = '3.0.13-r100'
+# Advance this seed and manifest together only after a signed build is published.
+VERSION = '3.0.12-r100'
 MANIFEST_SHA256 = 'b0813a9a5592b6f49391cc896bfded104b00a7f81b3168dbd3aa2963586de644'
 BASE = 'https://github.com/UFlinux-project/uflinux/releases/download/apk-tools-' + VERSION
 MAGIC = b'ADBc\x02\x09\x28\xb5\x2f\xfd'
