@@ -12,11 +12,31 @@ import tempfile
 import zlib
 
 KEY = 'uflinux-2026.ec384.pub'
-FINGERPRINT = 'c0889f8c7cf1fcc23effb93bf58eba4673334ffa8bf238fb42f8f647d42718c5'
-VERSION = '3.0.12-r100'
+VERSION = '3.0.13-r100'
 MANIFEST_SHA256 = 'b0813a9a5592b6f49391cc896bfded104b00a7f81b3168dbd3aa2963586de644'
 BASE = 'https://github.com/UFlinux-project/uflinux/releases/download/apk-tools-' + VERSION
 MAGIC = b'ADBc\x02\x09\x28\xb5\x2f\xfd'
+
+
+def pinned_fingerprint():
+    """The published key's digest, pinned once for the project in the source lock."""
+    root = Path(__file__).resolve().parents[1]
+    lock = root / 'config/sources.lock.json'
+    if lock.is_file():
+        digest = json.loads(lock.read_text())['apps'].get('repository_key_sha256')
+        if not digest:
+            raise ValueError(f'{lock}: apps.repository_key_sha256 is not pinned')
+        return digest
+    # The apps repository carries this file without a source lock of its own. There the
+    # copy of the key it ships and passes to apk as --keys-dir is what the download of
+    # the same key is checked against.
+    key = root / 'keys' / KEY
+    if not key.is_file():
+        raise ValueError(f'{lock} or {key} is needed to pin the apps signing key')
+    return hashlib.sha256(key.read_bytes()).hexdigest()
+
+
+FINGERPRINT = pinned_fingerprint()
 
 
 def fetch(name):

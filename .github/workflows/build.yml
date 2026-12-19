@@ -363,7 +363,7 @@ jobs:
         env:
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
         run: python3 scripts/sign-packages.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: repository-input
           path: out/packages
@@ -377,7 +377,7 @@ jobs:
     # Collect runs only for publishable builds. Keep successful shards
     # publishable even if a sibling failed, as with the previous Pages job.
     if: ${{ !cancelled() && needs.collect.result == 'success' }}
-    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@47d5da6ca0886e612834f2a551816e244885bfed
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@47d5da6ca0886e612834f2a551816e244885bfed # uflinux@47d5da6 "Update feed.py"
     with:
       publisher_sha: "47d5da6ca0886e612834f2a551816e244885bfed"
       epoch: ${{ needs.checks.outputs.epoch }}
