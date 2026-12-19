@@ -1,0 +1,121 @@
+# Maintainer: UFLinux contributors <noreply@uflinux.org>
+#
+# Video Processor firmware for the in-kernel nouveau driver - the driver UFLinux
+# boots every NVIDIA GPU with until somebody installs uflinux-nvidia. Without it
+# the desktop is accelerated but VDPAU and VA-API cannot decode anything on a
+# pre-Maxwell card, which is the class of card nouveau is still the best driver
+# for.
+#
+# NVIDIA has never put these images in linux-firmware: the licence below forbids
+# redistributing the driver in parts, so a distribution that wants decoding has
+# to take the firmware out of a driver download itself. This recipe does that at
+# build time with the extractor the nouveau project wrote for the job, vendored
+# from envytools, so the bytes come from the vendor rather than from somebody
+# else's repackaging. Section 2.1.2 of that licence - the Linux/FreeBSD exception
+# - is what every distribution that ships this firmware relies on: the binaries
+# may be copied and redistributed as long as they are not modified, and cutting
+# an image out of a driver file is the one edit the practice has always accepted.
+#
+# 340.108 is the last driver that still carries every image this package ships: the
+# branch above it dropped the Tesla-generation GPUs, and with them the VP2 images the
+# GeForce 8 and 9 chips load, so any newer driver would have to be read alongside an
+# older one. The images themselves have not changed since the 319 series, which is
+# what the extractor's own list of interchangeable versions records, so this pin is
+# frozen on purpose: the branch has been end of life since 2019, and a pinner chasing
+# upstream would only churn a checksum.
+pkgname=linux-firmware-nouveau
+_driverver=340.108
+pkgver=$_driverver
+pkgrel=0
+pkgdesc="Nouveau video firmware extracted from the NVIDIA 340.xx driver"
+url="https://nouveau.freedesktop.org/VideoAcceleration.html"
+# Data, so noarch rather than the project's four targets: the same bytes everywhere,
+# and build.py collects a noarch APK into the architecture that built it, which is
+# what keeps each published architecture's directory self-contained. The x86_64 .run
+# is downloaded on every target because a makeself archive is a shell header and a
+# data payload: nothing here executes an x86_64 binary, and the extractor's own list
+# of architectures records that the 32-bit driver's images are at the same offsets.
+arch="noarch"
+license="LicenseRef-NVIDIA"
+# Nothing is compiled. The vendor .run is a makeself archive whose payload is an
+# xz-compressed tar, and the extractor is Python; busybox already provides the
+# rest of what that archive's own header calls (tail, cksum, awk, tar).
+makedepends="python3 tar xz"
+# No ELF to strip or to trace dependencies from, and the firmware belongs under /lib
+# because that is where the kernel and mkinitfs look for it on Alpine rather than
+# under the /usr merge abuild would otherwise ask for.
+options="!check !strip !archcheck !usrmerge"
+_runname="NVIDIA-Linux-x86_64-$_driverver.run"
+# https://github.com/envytools/firmware/blob/a0b9f9be0efad90cc84b8b2eaf587c3d7d350ea9/extract_firmware.py
+source="https://us.download.nvidia.com/XFree86/Linux-x86_64/$_driverver/$_runname
+	extract_firmware.py"
+builddir="$srcdir/NVIDIA-Linux-x86_64-$_driverver"
+
+# What the extractor writes, and who asks for it. One image serves a whole
+# generation and the extractor writes every other chip's name as a symlink to it, so
+# these are the engines the table at
+# https://nouveau.freedesktop.org/VideoAcceleration.html lists for the chips this
+# package exists for:
+#
+#   VP2     NV84-NVA0     GeForce 8 and 9, and the GT200 cards
+#   VP3     NV98-NVAC     GeForce 8400 GS and 9300, and the MCP77 to MCP7A mGPUs that
+#                         were sold as NVIDIA ION
+#   VP4.0   NVA3-NVAF     GeForce 200 and 300, GeForce 320M, and ION 2's GT218
+#   VP4.2   NVC0-NVCF     GeForce 400 and 500
+#   VP5     NVD0-NV108    GeForce 600 and 700
+#
+# The kernel loads a *_bsp, *_vp or *_ppp image for the bitstream, video and
+# post-processing engines; Mesa loads the vuc-* programs and VP2's context programs,
+# which is why the list below has both kinds. The graphics engine's own ucode is not
+# among them: nvkm has carried its own copy of that for years, which is also why the
+# extractor's one warning on this driver version, an unrecognised PGRAPH archive
+# order, costs this package nothing.
+_blobs="
+	nv84_bsp nv84_vp nv84_xuc00f nv84_xuc103
+	nv98_bsp nv98_vp nv98_ppp
+	nva3_bsp nva3_vp nva3_ppp
+	nvc0_bsp nvc0_vp nvc0_ppp
+	nve0_bsp nve0_vp
+	vuc-h264-0 vuc-vp3-h264-0 vuc-vp4-h264-0
+"
+
+prepare() {
+	default_prepare
+	# The installer is a shell archive rather than a tarball, so abuild only links
+	# it into $srcdir; -x unpacks the tree without running nvidia-installer.
+	cd "$srcdir" || return 1
+	sh "./$_runname" -x
+}
+
+build() {
+	local blob
+	# The extractor reads the driver tree and writes the images relative to the
+	# current directory, so it runs in $srcdir rather than in the driver tree.
+	cd "$srcdir" || return 1
+	python3 "$srcdir/extract_firmware.py"
+	# It reports an image it could not locate and still exits 0. A driver whose blob
+	# offsets had moved would therefore build a package that quietly lacked firmware,
+	# so require the set the kernel and Mesa ask for by name.
+	for blob in $_blobs; do
+		if [ ! -f "$srcdir/$blob" ]; then
+			echo "extract_firmware.py wrote no $blob" >&2
+			return 1
+		fi
+	done
+}
+
+package() {
+	local f
+	install -d -m755 "$pkgdir/lib/firmware/nouveau"
+	# -a keeps the per-chip names as the relative symlinks the extractor made, so
+	# one image is stored once, as in every other distribution's extraction.
+	for f in "$srcdir"/nv* "$srcdir"/vuc-*; do
+		cp -a "$f" "$pkgdir/lib/firmware/nouveau/"
+	done
+	install -Dm644 "$builddir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+sha512sums="
+7941b5496b2c17b06320d676a51ec2866c08a3d3dce9d7cf20464bc35ccb4616c398eb247d1f1e5039386aa73bb610a36937252ce4ad47959437938db8cf3c29  NVIDIA-Linux-x86_64-340.108.run
+1b3fbf2e09cd4cbd63d8f86fde88560e1be2e187abd086a8737e69d66a21fc33079be2ab161186f76f42e2e54881325528e425b1f6f350ea3c37222f4e0d1a47  extract_firmware.py
+"

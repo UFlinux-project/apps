@@ -37,6 +37,7 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 | `uflinux-rds`, `-server`, `-web`, `-system`, `-vaapi` | [uflinux-rds](https://github.com/UFlinux-project/uflinux-rds) | Rust, IronRDP-based Remote Desktop Services: the broker, the per-user session process, the web gateway and the polkit helper, split into one subpackage per privilege boundary; the browser client is a `wasm32-unknown-unknown` build embedded in the gateway. Pinned to the head of upstream's default branch, since upstream has no releases. The distribution's images install it and leave the service stopped |
 | `uflinux-rds-moonlight` | [Wolf](https://github.com/games-on-whales/wolf) | Native GameStream server and GStreamer plugins for Moonlight desktop sessions |
 | `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox ESR](https://www.mozilla.org/firefox/enterprise/) | Republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with the shared UFLinux P-384 key. Covers all four architectures. |
+| `linux-firmware-nouveau` | [NVIDIA 340.108](https://www.nvidia.com/Download/index.aspx), [envytools](https://github.com/envytools/firmware) | Video Processor firmware for the in-kernel nouveau driver, cut out of NVIDIA's own driver by the recipe because the licence keeps it out of linux-firmware: GeForce 8 through GeForce 700, ION included. `noarch`, frozen on purpose, and the images install it |
 
 The Craft apps were built and indexed here up to and including `v2026.12.05`.
 Their generated recipes, their lockfile and the scripts that maintained both are
@@ -95,6 +96,13 @@ recipe rather than stray files. Remote Desktop's pipeline lives in its own
 repository instead, because it is a property of the workspace it trains: the
 recipe only puts `cargo-pgo` and the BOLT tools on `PATH` and calls
 `scripts/pgo-build.sh`.
+
+`aports/apps/linux-firmware-nouveau/APKBUILD` is hand-written like the rest and is
+the one published recipe with no pinner script. It downloads NVIDIA's driver and
+runs envytools' extractor over it, and the driver branch it reads has been end of
+life since 2019 and is the last one that still carries every image the package
+ships, so a pinner chasing upstream would only churn a checksum and could lose the
+GeForce 8 and 9 firmware. Its pin is frozen by decision rather than by neglect.
 
 ## Building locally
 

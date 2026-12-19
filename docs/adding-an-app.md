@@ -104,8 +104,11 @@ this repository: `uflinux-files`, `uflinux-hardinfo2`, `mission-center`,
 `uflinux-rds` and
 `uflinux-software`. Files and Mission Center are adapted from the packaging
 upstream already ships; hardinfo2, Remote Desktop and the software centre publish
-none at all, so their recipes are written from that project's build options. The
-rules that apply to any recipe here:
+none at all, so their recipes are written from that project's build options.
+`linux-firmware-nouveau` is the one recipe here with no pinner script: the driver
+branch it reads is end of life and is the last one that carries every image the
+package ships, so its pin is frozen by decision and re-running it would only churn
+a checksum. The rules that apply to any recipe here:
 
 - One directory per package under `aports/apps/`, and nothing in it that is not
   listed in `$source`. abuild only warns about a stray file, so the warning is
@@ -241,7 +244,13 @@ dies with it.
 
 Each shard uploads its APKs. The shared publisher replaces the corresponding
 origins per architecture and carries forward all others. Update the shared
-publisher's application origin list and the image builder when adding a recipe.
+publisher's application origin list and the image builder when adding a recipe. A
+package the images are meant to install without anybody asking for it has to be
+named in the distribution repository as well: firmware goes on
+[`config/firmware-packages.txt`](https://github.com/UFlinux-project/uflinux/blob/main/config/firmware-packages.txt),
+which the ISO profile, the boot overlay's package world and the device package set
+all read, and which `scripts/check-packages.py` holds against the published apps
+index for the names that repository provides.
 
 Configure `APK_SIGNING_PRIVATE_KEY`, `APK_SIGNING_PUBLIC_KEY` and the separate
 SFTP deployment credentials described in the

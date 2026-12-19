@@ -40,9 +40,10 @@ ARCHES = json.loads((PROJECT / "config/architectures.json").read_text())
 BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # Every package built here, one directory and one hand-written recipe each. There
 # is no lockfile: each recipe carries its own pin and has a pinner script that
-# keeps it current, so the list is short enough to write out.
-PACKAGES = sorted(["ffmpeg", "horizonmc", "hylki", "mission-center", "uflinux-files", "uflinux-hardinfo2", "uflinux-rds",
-                   "uflinux-rds-moonlight", "uflinux-software"])
+# keeps it current, except linux-firmware-nouveau, whose pin is frozen on purpose.
+# The list is short enough to write out.
+PACKAGES = sorted(["ffmpeg", "horizonmc", "hylki", "linux-firmware-nouveau", "mission-center", "uflinux-files",
+                   "uflinux-hardinfo2", "uflinux-rds", "uflinux-rds-moonlight", "uflinux-software"])
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
 
