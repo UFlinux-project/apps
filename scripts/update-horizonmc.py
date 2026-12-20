@@ -54,6 +54,27 @@ def tagged_commit(version):
     return commit
 
 
+def check_patches(archive, commit):
+    """Apply the recipe patches in order before accepting a new source pin."""
+    sources = re.search(r'^source="([^"]+)"', RECIPE.read_text(), re.M)[1].split()
+    with tempfile.TemporaryDirectory() as work:
+        for name in sources:
+            if not name.endswith(".patch"):
+                continue
+            patch = RECIPE.parent / name
+            for target in re.findall(r"^--- a/(\S+)", patch.read_text(), re.M):
+                path = Path(work) / target
+                if Path(target).is_absolute() or ".." in Path(target).parts:
+                    raise ValueError(f"Invalid patch path: {target}")
+                if not path.exists():
+                    member = archive.getmember(f"horizon-free-{commit}/{target}")
+                    if not member.isfile():
+                        raise ValueError(f"Expected regular file: {target}")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(archive.extractfile(member).read())
+            subprocess.run(["git", "apply", str(patch)], cwd=work, check=True)
+
+
 def source_checksum(commit, version):
     blob = fetch(ARCHIVE + commit)
     path = f"horizon-free-{commit}/launcher/Cargo.toml"
@@ -62,6 +83,7 @@ def source_checksum(commit, version):
         if not manifest.isfile():
             raise ValueError(f"{path} is not a regular file")
         package = tomllib.loads(archive.extractfile(manifest).read().decode())["package"]
+        check_patches(archive, commit)
     if package.get("name") != "horizon-launcher" or package.get("version") != version:
         raise ValueError(f"{path} does not describe launcher version {version}")
     return hashlib.sha512(blob).hexdigest()

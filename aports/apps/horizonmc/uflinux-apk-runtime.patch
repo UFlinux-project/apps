@@ -121,16 +121,16 @@
  }
  
  fn installed_checked_in(versions: &Path) -> Result<Vec<String>, String> {
-@@ -1547,6 +1607,9 @@
+@@ -1575,6 +1635,9 @@
  /// Downloads one build the operation's list offers (or a snapshot named by its tag, signed for
  /// it by the current release keys), checks it and unpacks it; `progress` gets the fraction done.
  pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
 +    if APK_VERSION.is_some() {
 +        return Err("Update the packaged Horizon client through apk.".into());
 +    }
-     let tag = release.tag.as_str();
-     let settings = Settings::load();
-     let assets = game_assets_for(
+     crate::launcher_log::info("Install: resolving the game build");
+     let result = install_release(release, progress);
+     crate::launcher_log::outcome("Install game build", result.is_ok());
 @@ -1619,6 +1682,9 @@
  /// one runs inside the removal's exclusive publication lock, so an install that finishes in
  /// between cannot lose the base it started from.
