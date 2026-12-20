@@ -39,6 +39,7 @@ test "$(wc -l <calls)" -eq 2
 test "$(grep -c "^thin $1 $2 67108864 65536 .*--target $3 " calls)" -eq 2
 test -x "$CARGO_TARGET_DIR/horizon/client/$3/release/horizon-client"
 grep -q -- '--bin horizon-launcher$' calls
+grep -q -- '-p horizon-ctl --bin horizon-ctl ' calls
 grep -q -- '--bin horizon-server .*--bin horizon-official' calls
 MOCK
 for target in powerpc64le-alpine-linux-musl riscv64-alpine-linux-musl; do

@@ -83,6 +83,15 @@ def source_checksum(commit, version):
         if not manifest.isfile():
             raise ValueError(f"{path} is not a regular file")
         package = tomllib.loads(archive.extractfile(manifest).read().decode())["package"]
+        # Cargo package names can change even when the binary names stay stable.
+        for crate, binary in re.findall(r"-p ([\w-]+) --bin ([\w-]+)", RECIPE.read_text()):
+            base = f"horizon-free-{commit}/crates/{crate}"
+            config = tomllib.loads(archive.extractfile(f"{base}/Cargo.toml").read().decode())
+            targets = {entry["name"] for entry in config.get("bin", [])}
+            if config["package"].get("autobins", True) and f"{base}/src/main.rs" in archive.getnames():
+                targets.add(config["package"]["name"])
+            if config["package"]["name"] != crate or binary not in targets:
+                raise ValueError(f"{crate} does not provide the expected {binary} binary")
         check_patches(archive, commit)
     if package.get("name") != "horizon-launcher" or package.get("version") != version:
         raise ValueError(f"{path} does not describe launcher version {version}")
