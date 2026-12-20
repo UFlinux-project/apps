@@ -1,8 +1,8 @@
 # Maintainer: UFLinux Apps <noreply@uflinux.org>
 pkgname=horizonmc
-pkgver=0.2.40
-pkgrel=7
-_commit=bdbaef42bd87b90f554e38d32567404f990e7d6f
+pkgver=0.2.41
+pkgrel=0
+_commit=d912673247d3fb4960bece3397e010a6da5a9e71
 pkgdesc="Horizon launcher for offline profiles and Minecraft worlds"
 url="https://github.com/0CYBER/horizon-free"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -176,7 +176,7 @@ _client() {
 }
 
 sha512sums="
-60beb551b3a5d588050916112e3fa98d8d05561f9ce5ac84b9d2a4717b67afd9b5191aaf336b3c4823846ae19ac5ebde8f8d878278e5908efa4c9fc6f952700c  horizon-free-bdbaef42bd87b90f554e38d32567404f990e7d6f.tar.gz
+acc2dc4c05a84094f7dba9d77932d2e639be3f94ba4a3cded8236569049303020bd755abf68fb73997ebfd0208f8b51e18375faa4ebcf3f9221186dd35ad5e22  horizon-free-d912673247d3fb4960bece3397e010a6da5a9e71.tar.gz
 d4f983b95afbfa28ded7f6f202bd5c6845d000a01db30dd3aa288b6dde76eeb700ffd135e631a5004e097851e93f72d4614745958f4ea218667555c4600e5a51  uflinux-apk-runtime.patch
 4881aa4ce1e49994e4d8f4e176fb94e701c9b34df2f467b6a4fb209ec27e0074e81913a984b97e4faf13e5e83b4afd5b075789c38cd6e6640a4098711831c642  portable-sampler.patch
 bbd039412ad819849c11eafa42e02001db81d9bbd87b826ac5a3b515b92345a74e7d2171042d90fdcdfbc3f152735412adf4f0cf00d18013fb395bb2b18de075  system-hidapi.patch
