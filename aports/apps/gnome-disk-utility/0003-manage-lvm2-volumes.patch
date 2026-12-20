@@ -1,0 +1,1320 @@
+diff --git a/po/POTFILES.in b/po/POTFILES.in
+index de6740f..f70624e 100644
+--- a/po/POTFILES.in
++++ b/po/POTFILES.in
+@@ -65,3 +65,6 @@ src/resources/ui/gdu-take-ownership-dialog.blp
+ src/resources/ui/gdu-unlock-dialog.blp
+ src/resources/ui/gdu-window.blp
+ src/resources/ui/shortcuts-dialog.blp
++src/disks/gdu-lvm-dialog.c
++src/resources/ui/gdu-lvm-dialog.blp
++src/disks/zstd_image.rs
+diff --git a/src/disks/gdu-application.c b/src/disks/gdu-application.c
+index f8663d6..8c119ce 100644
+--- a/src/disks/gdu-application.c
++++ b/src/disks/gdu-application.c
+@@ -8,6 +8,7 @@
+ 
+ #include "config.h"
+ 
++#include "gdu-lvm-dialog.h"
+ #include "gdu-application.h"
+ 
+ #include <errno.h>
+@@ -348,8 +349,19 @@ help_activated (GSimpleAction *action, GVariant *parameter, gpointer user_data)
+     gtk_uri_launcher_launch (launcher, window, NULL, NULL, NULL);
+ }
+ 
++static void
++logical_volumes_activated (GSimpleAction *action, GVariant *parameter, gpointer user_data)
++{
++    GduApplication *app = GDU_APPLICATION (user_data);
++    if (!app->window)
++        g_application_activate (G_APPLICATION (app));
++    if (app->window && app->client)
++        gdu_lvm_dialog_present (GTK_WIDGET (app->window), app->client);
++}
++
+ static GActionEntry app_entries[] = { { "new_disk_image", new_disk_image_activated, NULL, NULL, NULL },
+                                       { "attach_disk_image", attach_disk_image_activated, NULL, NULL, NULL },
++                                      { "logical_volumes", logical_volumes_activated, NULL, NULL, NULL },
+                                       { "help", help_activated, NULL, NULL, NULL },
+                                       { "about", about_activated, NULL, NULL, NULL },
+                                       { "quit", gdu_application_quit, NULL, NULL, NULL } };
+diff --git a/src/disks/gdu-lvm-dialog.c b/src/disks/gdu-lvm-dialog.c
+new file mode 100644
+index 0000000..fe46512
+--- /dev/null
++++ b/src/disks/gdu-lvm-dialog.c
+@@ -0,0 +1,1180 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++
++#include "config.h"
++#include "gdu-lvm-dialog.h"
++
++#include <glib/gi18n.h>
++#include <math.h>
++
++#define MANAGER_PATH "/org/freedesktop/UDisks2/Manager"
++#define IFACE "org.freedesktop.UDisks2."
++#define VG IFACE "VolumeGroup"
++#define LV IFACE "LogicalVolume"
++#define PV IFACE "PhysicalVolume"
++#define BLOCK IFACE "Block"
++
++typedef enum {
++    CREATE_GROUP, RENAME_GROUP, DELETE_GROUP, ADD_DEVICE, MOVE_EXTENTS, REMOVE_DEVICE,
++    REMOVE_MISSING, CREATE_VOLUME, CREATE_POOL, CREATE_THIN, RENAME_VOLUME, GROW_VOLUME,
++    SHRINK_VOLUME, ACTIVATE_VOLUME, DEACTIVATE_VOLUME, SNAPSHOT_VOLUME, DELETE_VOLUME,
++} Operation;
++
++typedef struct {
++    AdwDialog *dialog;
++    AdwNavigationView *navigation;
++    AdwNavigationPage *groups_page;
++    AdwNavigationPage *group_page;
++    AdwNavigationPage *item_page;
++    GtkBox *groups;
++    GtkBox *group;
++    GtkBox *item;
++    AdwBanner *banner;
++    UDisksClient *client;
++    GDBusObjectManager *objects;
++    GDBusConnection *bus;
++    char *group_id;
++    char *item_id;
++    char *owner;
++    gboolean physical;
++    gboolean available;
++    gboolean busy;
++    gboolean closed;
++    guint poll_id;
++} LvmView;
++
++typedef struct {
++    AdwDialog *parent;
++    Operation kind;
++    char *target;
++    char *interface;
++    char *identity;
++    char *affected;
++    const char *method;
++    AdwAlertDialog *dialog;
++    AdwEntryRow *name;
++    AdwEntryRow *size;
++    AdwComboRow *unit;
++    AdwSwitchRow *wipe;
++    GPtrArray *devices;
++    guint64 minimum;
++    guint64 maximum;
++    guint64 extent;
++} Request;
++
++static void refresh (LvmView *view);
++static char *affected_names (LvmView *view, GDBusProxy *target, const char *name);
++static void open_request (LvmView *view, Operation kind, GDBusProxy *target);
++
++typedef GList ObjectList;
++
++static void
++object_list_free (ObjectList *objects)
++{
++    g_list_free_full (objects, g_object_unref);
++}
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (ObjectList, object_list_free)
++
++static GDBusProxy *
++lookup (LvmView *view, const char *path, const char *interface)
++{
++    if (!path || !g_variant_is_object_path (path) || g_str_equal (path, "/"))
++        return NULL;
++    return G_DBUS_PROXY (g_dbus_object_manager_get_interface (view->objects, path, interface));
++}
++
++static char *
++string_property (GDBusProxy *proxy, const char *name)
++{
++    g_autoptr (GVariant) value = proxy ? g_dbus_proxy_get_cached_property (proxy, name) : NULL;
++    return value ? g_variant_dup_string (value, NULL) : g_strdup ("");
++}
++
++static guint64
++size_property (GDBusProxy *proxy, const char *name)
++{
++    g_autoptr (GVariant) value = proxy ? g_dbus_proxy_get_cached_property (proxy, name) : NULL;
++    return value ? g_variant_get_uint64 (value) : 0;
++}
++
++static gboolean
++bool_property (GDBusProxy *proxy, const char *name)
++{
++    g_autoptr (GVariant) value = proxy ? g_dbus_proxy_get_cached_property (proxy, name) : NULL;
++    return value && g_variant_get_boolean (value);
++}
++
++static const char *
++path_of (GDBusProxy *proxy)
++{
++    return g_dbus_proxy_get_object_path (proxy);
++}
++
++static gboolean
++related (GDBusProxy *child, const char *property, GDBusProxy *parent)
++{
++    g_autofree char *path = string_property (child, property);
++    return g_str_equal (path, path_of (parent));
++}
++
++static GDBusProxy *
++find_uuid (LvmView *view, const char *interface, const char *uuid)
++{
++    if (!uuid)
++        return NULL;
++    g_autoptr (ObjectList) objects = g_dbus_object_manager_get_objects (view->objects);
++    for (GList *l = objects; l; l = l->next) {
++        g_autoptr (GDBusInterface) iface = g_dbus_object_get_interface (l->data, interface);
++        if (!iface)
++            continue;
++        g_autofree char *id = string_property (G_DBUS_PROXY (iface), "UUID");
++        if (g_str_equal (uuid, id))
++            return G_DBUS_PROXY (g_steal_pointer (&iface));
++    }
++    return NULL;
++}
++
++static GDBusProxy *
++selected_group (LvmView *view)
++{
++    return find_uuid (view, VG, view->group_id);
++}
++
++static GDBusProxy *
++selected_item (LvmView *view)
++{
++    return view->physical ? lookup (view, view->item_id, PV) : find_uuid (view, LV, view->item_id);
++}
++
++static char *
++size_text (LvmView *view, guint64 size)
++{
++    return udisks_client_get_size_for_display (view->client, size, FALSE, TRUE);
++}
++
++static gboolean
++in_use (LvmView *view, const char *path)
++{
++    if (!g_variant_is_object_path (path) || g_str_equal (path, "/"))
++        return FALSE;
++    g_autoptr (GDBusObject) object = g_dbus_object_manager_get_object (view->objects, path);
++    if (!object)
++        return FALSE;
++    g_autoptr (UDisksFilesystem) fs = udisks_object_get_filesystem (UDISKS_OBJECT (object));
++    g_autoptr (UDisksSwapspace) swap = udisks_object_get_swapspace (UDISKS_OBJECT (object));
++    g_autoptr (UDisksEncrypted) enc = udisks_object_get_encrypted (UDISKS_OBJECT (object));
++    const char *const *mounts = fs ? udisks_filesystem_get_mount_points (fs) : NULL;
++    return (mounts && mounts[0]) ||
++           (swap && udisks_swapspace_get_active (swap)) ||
++           (enc && g_strcmp0 (udisks_encrypted_get_cleartext_device (enc), "/") != 0);
++}
++
++static gboolean
++unused_device (LvmView *view, GDBusObject *object)
++{
++    g_autoptr (UDisksBlock) block = udisks_object_get_block (UDISKS_OBJECT (object));
++    g_autoptr (GDBusInterface) physical = g_dbus_object_get_interface (object, PV);
++    g_autoptr (GDBusInterface) logical = g_dbus_object_get_interface (object, IFACE "Block.LVM2");
++    g_autoptr (UDisksPartitionTable) table = udisks_object_get_partition_table (UDISKS_OBJECT (object));
++    return block && !physical && !logical && !table &&
++        udisks_block_get_size (block) > 0 && !udisks_block_get_read_only (block) &&
++        !udisks_block_get_hint_ignore (block) &&
++        g_strcmp0 (udisks_block_get_id_usage (block), "") == 0 &&
++        g_strcmp0 (udisks_block_get_id_type (block), "") == 0 &&
++        g_strcmp0 (udisks_block_get_crypto_backing_device (block), "/") == 0 &&
++        !in_use (view, g_dbus_object_get_object_path (object));
++}
++
++static gboolean
++volume_busy (LvmView *view, GDBusProxy *volume)
++{
++    g_autofree char *block = string_property (volume, "BlockDevice");
++    return in_use (view, block);
++}
++
++static gboolean
++deletion_affects (GDBusProxy *volume, GDBusProxy *target)
++{
++    if (g_str_equal (g_dbus_proxy_get_interface_name (target), VG))
++        return related (volume, "VolumeGroup", target);
++    if (related (volume, "ThinPool", target))
++        return TRUE;
++    g_autofree char *pool = string_property (target, "ThinPool");
++    return g_str_equal (pool, "/") && related (volume, "Origin", target);
++}
++
++static gboolean
++affected_busy (LvmView *view, GDBusProxy *target)
++{
++    gboolean group = g_str_equal (g_dbus_proxy_get_interface_name (target), VG);
++    if (!group && volume_busy (view, target))
++        return TRUE;
++    g_autoptr (ObjectList) objects = g_dbus_object_manager_get_objects (view->objects);
++    for (GList *l = objects; l; l = l->next) {
++        g_autoptr (GDBusInterface) iface = g_dbus_object_get_interface (l->data, LV);
++        if (!iface)
++            continue;
++        GDBusProxy *volume = G_DBUS_PROXY (iface);
++        if (deletion_affects (volume, target) && volume_busy (view, volume))
++            return TRUE;
++    }
++    return FALSE;
++}
++
++static char *
++identity (GDBusProxy *proxy)
++{
++    return string_property (proxy,
++        g_str_equal (g_dbus_proxy_get_interface_name (proxy), PV) ? "VolumeGroup" : "UUID");
++}
++
++static void
++report (LvmView *view, const char *message)
++{
++    adw_banner_set_title (view->banner, message);
++    adw_banner_set_revealed (view->banner, TRUE);
++}
++
++static void
++request_free (gpointer data, GClosure *closure)
++{
++    Request *request = data;
++    g_object_unref (request->parent);
++    g_free (request->target);
++    g_free (request->interface);
++    g_free (request->identity);
++    g_free (request->affected);
++    g_clear_pointer (&request->devices, g_ptr_array_unref);
++    g_free (request);
++}
++
++static void
++completed (GObject *object, GAsyncResult *result, gpointer data)
++{
++    g_autoptr (AdwDialog) parent = data;
++    LvmView *view = g_object_get_data (G_OBJECT (parent), "lvm");
++    g_autoptr (GError) error = NULL;
++    g_autoptr (GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, &error);
++    view->busy = FALSE;
++    if (view->closed)
++        return;
++    if (error) {
++        g_dbus_error_strip_remote_error (error);
++        report (view, error->message);
++    } else {
++        adw_banner_set_revealed (view->banner, FALSE);
++        AdwToastOverlay *overlay = g_object_get_data (G_OBJECT (parent), "toast-overlay");
++        adw_toast_overlay_add_toast (overlay, adw_toast_new (_("Storage updated")));
++    }
++    refresh (view);
++}
++
++static gboolean
++valid_name (const char *name)
++{
++    return name[0] && name[0] != '-' && strlen (name) <= 127 &&
++        !g_str_equal (name, ".") && !g_str_equal (name, "..") &&
++        strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+_.-") == strlen (name);
++}
++
++static guint64
++read_size (Request *request)
++{
++    static const guint64 units[] = { 1ull << 20, 1ull << 30, 1ull << 40 };
++    guint unit = adw_combo_row_get_selected (request->unit);
++    if (unit >= G_N_ELEMENTS (units))
++        return 0;
++    const char *text = gtk_editable_get_text (GTK_EDITABLE (request->size));
++    char *end;
++    double amount = g_strtod (text, &end);
++    double bytes = amount * units[unit];
++    if (end == text || *end || !isfinite (bytes) || bytes < 1 || bytes >= (double) G_MAXUINT64)
++        return 0;
++    guint64 size = (guint64) bytes;
++    guint64 remainder = size % request->extent;
++    if (remainder && size > G_MAXUINT64 - (request->extent - remainder))
++        return 0;
++    return remainder ? size + request->extent - remainder : size;
++}
++
++static gboolean
++form_valid (Request *request)
++{
++    if (request->name && !valid_name (gtk_editable_get_text (GTK_EDITABLE (request->name))))
++        return FALSE;
++    if (request->size && request->kind == SHRINK_VOLUME &&
++        !gtk_widget_get_sensitive (GTK_WIDGET (request->size)))
++        return FALSE;
++    if (request->size) {
++        guint64 size = read_size (request);
++        if (!size || size < request->minimum || size > request->maximum)
++            return FALSE;
++    }
++    if (request->devices) {
++        for (guint i = 0; i < request->devices->len; i++)
++            if (gtk_check_button_get_active (g_ptr_array_index (request->devices, i)))
++                return TRUE;
++        return FALSE;
++    }
++    return TRUE;
++}
++
++static void
++form_changed (GtkWidget *widget, Request *request)
++{
++    adw_alert_dialog_set_response_enabled (request->dialog, "apply", form_valid (request));
++}
++
++static void
++unit_changed (GtkWidget *widget, GParamSpec *property, Request *request)
++{
++    form_changed (widget, request);
++}
++
++static GVariant *
++parameters (LvmView *view, Request *request, GDBusProxy *target)
++{
++    const char *name = request->name ? gtk_editable_get_text (GTK_EDITABLE (request->name)) : NULL;
++    guint64 size = request->size ? read_size (request) : 0;
++    gboolean wipe = request->wipe && adw_switch_row_get_active (request->wipe);
++    GVariantBuilder opts;
++    g_variant_builder_init (&opts, G_VARIANT_TYPE_VARDICT);
++
++    switch (request->kind) {
++    case CREATE_GROUP:
++    case ADD_DEVICE: {
++        g_autoptr (GPtrArray) paths = g_ptr_array_new ();
++        for (guint i = 0; i < request->devices->len; i++) {
++            GtkCheckButton *button = g_ptr_array_index (request->devices, i);
++            if (!gtk_check_button_get_active (button))
++                continue;
++            const char *path = g_object_get_data (G_OBJECT (button), "path");
++            g_autoptr (GDBusObject) object = g_dbus_object_manager_get_object (view->objects, path);
++            if (!object || !unused_device (view, object))
++                return NULL;
++            g_ptr_array_add (paths, (gpointer) path);
++        }
++        if (!paths->len)
++            return NULL;
++        if (request->kind == ADD_DEVICE)
++            return g_variant_new ("(oa{sv})", (const char *) paths->pdata[0], &opts);
++        return g_variant_new ("(s@aoa{sv})", name,
++                              g_variant_new_objv ((const char *const *) paths->pdata, paths->len), &opts);
++    }
++    case RENAME_GROUP:
++    case RENAME_VOLUME:
++        return g_variant_new ("(sa{sv})", name, &opts);
++    case DELETE_GROUP:
++        return affected_busy (view, target) ? NULL : g_variant_new ("(ba{sv})", wipe, &opts);
++    case DELETE_VOLUME:
++        return affected_busy (view, target) ? NULL : g_variant_new ("(a{sv})", &opts);
++    case CREATE_THIN: {
++        g_autofree char *group = string_property (target, "VolumeGroup");
++        g_autoptr (GDBusProxy) proxy = lookup (view, group, VG);
++        if (!proxy)
++            return NULL;
++        return g_variant_new ("(stoa{sv})", name, size, path_of (target), &opts);
++    }
++    case CREATE_POOL:
++    case CREATE_VOLUME:
++        if (size > size_property (target, "FreeSize"))
++            return NULL;
++        return g_variant_new ("(sta{sv})", name, size, &opts);
++    case SNAPSHOT_VOLUME:
++        return g_variant_new ("(sta{sv})", name, size, &opts);
++    case GROW_VOLUME:
++        if (size <= size_property (target, "Size"))
++            return NULL;
++        return g_variant_new ("(ta{sv})", size, &opts);
++    case SHRINK_VOLUME:
++        g_assert_not_reached ();
++    case MOVE_EXTENTS:
++    case REMOVE_DEVICE:
++        if (request->kind == REMOVE_DEVICE) {
++            if (size_property (target, "FreeSize") < size_property (target, "Size"))
++                return NULL;
++            return g_variant_new ("(oba{sv})", path_of (target), wipe, &opts);
++        }
++        return g_variant_new ("(oa{sv})", path_of (target), &opts);
++    case ACTIVATE_VOLUME:
++    case REMOVE_MISSING:
++        return g_variant_new ("(a{sv})", &opts);
++    case DEACTIVATE_VOLUME:
++        return volume_busy (view, target) ? NULL : g_variant_new ("(a{sv})", &opts);
++    }
++    g_assert_not_reached ();
++}
++
++typedef struct {
++    AdwDialog *parent;
++    char *owner;
++    char *volume;
++    char *uuid;
++    char *block;
++    guint64 old_size;
++    guint64 size;
++} ShrinkRequest;
++
++static void
++shrink_free (ShrinkRequest *request)
++{
++    g_object_unref (request->parent);
++    g_free (request->owner);
++    g_free (request->volume);
++    g_free (request->uuid);
++    g_free (request->block);
++    g_free (request);
++}
++
++static GVariant *
++resize_arguments (guint64 size)
++{
++    return g_variant_new ("(t@a{sv})", size, g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++}
++
++static void
++volume_shrunk (GObject *object, GAsyncResult *result, gpointer data)
++{
++    ShrinkRequest *request = data;
++    LvmView *view = g_object_get_data (G_OBJECT (request->parent), "lvm");
++    g_autoptr (GError) error = NULL;
++    g_autoptr (GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, &error);
++    view->busy = FALSE;
++    if (!view->closed) {
++        if (error) {
++            g_dbus_error_strip_remote_error (error);
++            g_autofree char *message = g_strdup_printf (
++                _("The filesystem was resized. Check the logical volume size before retrying. %s"), error->message);
++            report (view, message);
++        } else {
++            adw_banner_set_revealed (view->banner, FALSE);
++            AdwToastOverlay *overlay = g_object_get_data (G_OBJECT (request->parent), "toast-overlay");
++            adw_toast_overlay_add_toast (overlay, adw_toast_new (_("Storage updated")));
++        }
++        refresh (view);
++    }
++    shrink_free (request);
++}
++
++static void
++filesystem_shrunk (GObject *object, GAsyncResult *result, gpointer data)
++{
++    ShrinkRequest *request = data;
++    LvmView *view = g_object_get_data (G_OBJECT (request->parent), "lvm");
++    g_autoptr (GError) error = NULL;
++    g_autoptr (GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, &error);
++    g_autoptr (GDBusProxy) volume = lookup (view, request->volume, LV);
++    g_autofree char *uuid = identity (volume);
++    g_autofree char *block = string_property (volume, "BlockDevice");
++
++    // Resize the volume only after the filesystem has accepted the new size.
++    // Separate calls also work with LVM versions that reject the combined flags.
++    if (reply && !view->closed && g_strcmp0 (view->owner, request->owner) == 0 &&
++        volume && g_str_equal (uuid, request->uuid) && g_str_equal (block, request->block) &&
++        size_property (volume, "Size") == request->old_size && !in_use (view, block)) {
++        g_dbus_connection_call (view->bus, request->owner, request->volume, LV, "Resize",
++                                resize_arguments (request->size), NULL, G_DBUS_CALL_FLAGS_NONE,
++                                G_MAXINT, NULL, volume_shrunk, request);
++        return;
++    }
++    view->busy = FALSE;
++    if (!view->closed) {
++        if (error) {
++            g_dbus_error_strip_remote_error (error);
++            report (view, error->message);
++        } else {
++            report (view, _("The filesystem was resized. The storage layout changed before the volume could be reduced."));
++        }
++        refresh (view);
++    }
++    shrink_free (request);
++}
++
++static void
++start_shrink (LvmView *view, GDBusProxy *volume, guint64 size)
++{
++    g_autofree char *block = string_property (volume, "BlockDevice");
++    g_autoptr (GDBusProxy) filesystem = lookup (view, block, IFACE "Filesystem");
++    if (!filesystem || volume_busy (view, volume) || !bool_property (volume, "Active") ||
++        size >= size_property (volume, "Size")) {
++        report (view, _("The filesystem is in use, or the volume size changed."));
++        refresh (view);
++        return;
++    }
++    ShrinkRequest *request = g_new0 (ShrinkRequest, 1);
++    request->parent = g_object_ref (view->dialog);
++    request->owner = g_strdup (view->owner);
++    request->volume = g_strdup (path_of (volume));
++    request->uuid = identity (volume);
++    request->block = g_steal_pointer (&block);
++    request->old_size = size_property (volume, "Size");
++    request->size = size;
++
++    view->busy = TRUE;
++    report (view, _("Resizing the filesystem…"));
++    refresh (view);
++    g_dbus_connection_call (view->bus, request->owner, request->block, IFACE "Filesystem",
++                            "Resize", resize_arguments (size), NULL, G_DBUS_CALL_FLAGS_NONE,
++                            G_MAXINT, NULL, filesystem_shrunk, request);
++}
++
++static void
++submitted (AdwAlertDialog *dialog, const char *response, Request *request)
++{
++    if (!g_str_equal (response, "apply"))
++        return;
++    LvmView *view = g_object_get_data (G_OBJECT (request->parent), "lvm");
++    if (view->closed || view->busy || !view->available || !form_valid (request))
++        return;
++    g_autoptr (GDBusProxy) target = lookup (view, request->target, request->interface);
++    g_autofree char *id = identity (target);
++    if (!target || g_strcmp0 (id, request->identity) != 0) {
++        report (view, _("The storage layout changed. Review it and try again."));
++        refresh (view);
++        return;
++    }
++
++    if (request->kind == SHRINK_VOLUME) {
++        start_shrink (view, target, read_size (request));
++        return;
++    }
++    if (request->affected) {
++        g_autofree char *name = string_property (target, "Name");
++        g_autofree char *current = affected_names (view, target, name);
++        if (!g_str_equal (current, request->affected)) {
++            report (view, _("The affected volumes changed. Review them and try again."));
++            refresh (view);
++            return;
++        }
++    }
++    g_autoptr (GVariant) args = parameters (view, request, target);
++    if (!args) {
++        report (view, _("The selected storage is in use, or its available space changed."));
++        refresh (view);
++        return;
++    }
++
++    g_autofree char *group = NULL;
++    const char *path = request->target;
++    const char *interface = request->interface;
++    if (request->kind == MOVE_EXTENTS || request->kind == REMOVE_DEVICE ||
++        request->kind == CREATE_THIN) {
++        group = string_property (target, "VolumeGroup");
++        path = group;
++        interface = VG;
++    }
++    g_variant_ref_sink (args);
++    view->busy = TRUE;
++    report (view, _("Updating storage…"));
++    refresh (view);
++    g_dbus_connection_call (view->bus, view->owner, path, interface, request->method,
++                            args, NULL, G_DBUS_CALL_FLAGS_NONE, G_MAXINT, NULL,
++                            completed, g_object_ref (request->parent));
++}
++
++typedef struct {
++    const char *title;
++    const char *method;
++    gboolean destructive;
++} Action;
++
++static const Action actions[] = {
++    [CREATE_GROUP] = { N_("Create Volume Group"), "VolumeGroupCreate", TRUE },
++    [RENAME_GROUP] = { N_("Rename Volume Group"), "Rename", FALSE },
++    [DELETE_GROUP] = { N_("Delete Volume Group"), "Delete", TRUE },
++    [ADD_DEVICE] = { N_("Add Physical Volume"), "AddDevice", TRUE },
++    [MOVE_EXTENTS] = { N_("Move Data Off Device"), "EmptyDevice", FALSE },
++    [REMOVE_DEVICE] = { N_("Remove Physical Volume"), "RemoveDevice", TRUE },
++    [REMOVE_MISSING] = { N_("Remove Missing Physical Volumes"), "RemoveMissingPhysicalVolumes", TRUE },
++    [CREATE_VOLUME] = { N_("Create Logical Volume"), "CreatePlainVolume", FALSE },
++    [CREATE_POOL] = { N_("Create Thin Pool"), "CreateThinPoolVolume", FALSE },
++    [CREATE_THIN] = { N_("Create Thin Volume"), "CreateThinVolume", FALSE },
++    [RENAME_VOLUME] = { N_("Rename"), "Rename", FALSE },
++    [GROW_VOLUME] = { N_("Increase Size"), "Resize", FALSE },
++    [SHRINK_VOLUME] = { N_("Reduce Size"), "Resize", TRUE },
++    [ACTIVATE_VOLUME] = { N_("Activate"), "Activate", FALSE },
++    [DEACTIVATE_VOLUME] = { N_("Deactivate"), "Deactivate", FALSE },
++    [SNAPSHOT_VOLUME] = { N_("Create Snapshot"), "CreateSnapshot", FALSE },
++    [DELETE_VOLUME] = { N_("Delete"), "Delete", TRUE },
++};
++
++static AdwActionRow *
++new_row (const char *title, const char *subtitle)
++{
++    AdwActionRow *row = ADW_ACTION_ROW (adw_action_row_new ());
++    adw_preferences_row_set_use_markup (ADW_PREFERENCES_ROW (row), FALSE);
++    adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), title);
++    if (subtitle)
++        adw_action_row_set_subtitle (row, subtitle);
++    return row;
++}
++
++static AdwPreferencesGroup *
++section (GtkBox *box, const char *title)
++{
++    AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP (adw_preferences_group_new ());
++    if (title)
++        adw_preferences_group_set_title (group, title);
++    gtk_box_append (box, GTK_WIDGET (group));
++    return group;
++}
++
++static void
++request_action (AdwActionRow *row, gpointer data)
++{
++    LvmView *view = data;
++    if (view->busy || !view->available)
++        return;
++    Operation kind = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (row), "operation"));
++    const char *path = g_object_get_data (G_OBJECT (row), "path");
++    const char *interface = g_object_get_data (G_OBJECT (row), "interface");
++    g_autoptr (GDBusProxy) proxy = lookup (view, path, interface);
++    if (proxy)
++        open_request (view, kind, proxy);
++    else
++        report (view, _("This device is no longer available."));
++}
++
++static void
++add_action (LvmView *view, AdwPreferencesGroup *section, Operation kind, GDBusProxy *target, gboolean enabled)
++{
++    AdwActionRow *row = new_row (_(actions[kind].title), NULL);
++    gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), TRUE);
++    adw_action_row_add_suffix (row, gtk_image_new_from_icon_name ("go-next-symbolic"));
++    gtk_widget_set_sensitive (GTK_WIDGET (row), enabled && !view->busy);
++    if (actions[kind].destructive)
++        gtk_widget_add_css_class (GTK_WIDGET (row), "error");
++    g_object_set_data (G_OBJECT (row), "operation", GUINT_TO_POINTER (kind));
++    g_object_set_data_full (G_OBJECT (row), "path", g_strdup (path_of (target)), g_free);
++    g_object_set_data_full (G_OBJECT (row), "interface", g_strdup (g_dbus_proxy_get_interface_name (target)), g_free);
++    g_signal_connect (row, "activated", G_CALLBACK (request_action), view);
++    adw_preferences_group_add (section, GTK_WIDGET (row));
++}
++
++static char *
++affected_names (LvmView *view, GDBusProxy *target, const char *name)
++{
++    g_autoptr (ObjectList) objects = g_dbus_object_manager_get_objects (view->objects);
++    GString *text = g_string_new (name);
++    for (GList *l = objects; l; l = l->next) {
++        g_autoptr (GDBusInterface) iface = g_dbus_object_get_interface (l->data, LV);
++        if (!iface)
++            continue;
++        GDBusProxy *volume = G_DBUS_PROXY (iface);
++        if (deletion_affects (volume, target)) {
++            g_autofree char *child = string_property (volume, "Name");
++            g_string_append_printf (text, "\n%s", child);
++        }
++    }
++    return g_string_free (text, FALSE);
++}
++
++static GtkWidget *
++chooser (LvmView *view, Request *request)
++{
++    GtkWidget *list = gtk_list_box_new ();
++    gtk_list_box_set_selection_mode (GTK_LIST_BOX (list), GTK_SELECTION_NONE);
++    gtk_widget_add_css_class (list, "boxed-list");
++    request->devices = g_ptr_array_new ();
++    GtkCheckButton *first = NULL;
++    g_autoptr (ObjectList) objects = g_dbus_object_manager_get_objects (view->objects);
++    for (GList *l = objects; l; l = l->next) {
++        if (!unused_device (view, l->data))
++            continue;
++        g_autoptr (UDisksBlock) block = udisks_object_get_block (l->data);
++        g_autofree char *size = size_text (view, udisks_block_get_size (block));
++        AdwActionRow *row = new_row (udisks_block_get_preferred_device (block), size);
++        GtkCheckButton *check = GTK_CHECK_BUTTON (gtk_check_button_new ());
++        gtk_widget_set_valign (GTK_WIDGET (check), GTK_ALIGN_CENTER);
++        gtk_accessible_update_property (GTK_ACCESSIBLE (check), GTK_ACCESSIBLE_PROPERTY_LABEL,
++                                       udisks_block_get_preferred_device (block), -1);
++        if (first && request->kind == ADD_DEVICE)
++            gtk_check_button_set_group (check, first);
++        if (!first)
++            first = check;
++        adw_action_row_add_prefix (row, GTK_WIDGET (check));
++        adw_action_row_set_activatable_widget (row, GTK_WIDGET (check));
++        gtk_list_box_append (GTK_LIST_BOX (list), GTK_WIDGET (row));
++        g_object_set_data_full (G_OBJECT (check), "path",
++                                g_strdup (g_dbus_object_get_object_path (l->data)), g_free);
++        g_ptr_array_add (request->devices, check);
++        g_signal_connect (check, "toggled", G_CALLBACK (form_changed), request);
++    }
++    if (!first)
++        gtk_list_box_append (GTK_LIST_BOX (list), gtk_label_new (_("No unused devices available")));
++    GtkWidget *scroll = gtk_scrolled_window_new ();
++    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++    gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (scroll), 210);
++    gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (scroll), TRUE);
++    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroll), list);
++    return scroll;
++}
++
++static void
++resize_capability (GObject *object, GAsyncResult *result, gpointer data)
++{
++    g_autoptr (AdwAlertDialog) dialog = data;
++    Request *request = g_object_get_data (G_OBJECT (dialog), "request");
++    g_autoptr (GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, NULL);
++    gboolean available = FALSE;
++    guint64 modes = 0;
++    const char *missing;
++    if (reply)
++        g_variant_get (reply, "((bt&s))", &available, &modes, &missing);
++    if (available && (modes & 2)) {
++        gtk_widget_set_sensitive (GTK_WIDGET (request->size), TRUE);
++        form_changed (GTK_WIDGET (request->size), request);
++    } else {
++        request->maximum = 0;
++        adw_alert_dialog_set_body (dialog, _("This filesystem does not support reducing its size while unmounted."));
++    }
++}
++
++static void
++open_request (LvmView *view, Operation kind, GDBusProxy *target)
++{
++    g_autofree char *name = string_property (target, "Name");
++    g_autofree char *pool = string_property (target, "ThinPool");
++    g_autofree char *body = NULL;
++    Request *request = g_new0 (Request, 1);
++    request->parent = g_object_ref (view->dialog);
++    request->kind = kind;
++    request->target = g_strdup (path_of (target));
++    request->interface = g_strdup (g_dbus_proxy_get_interface_name (target));
++    request->identity = identity (target);
++    request->method = actions[kind].method;
++
++    gboolean choose_device = kind == CREATE_GROUP || kind == ADD_DEVICE;
++    gboolean enter_name = kind == CREATE_GROUP || kind == RENAME_GROUP || kind == RENAME_VOLUME ||
++        kind == CREATE_VOLUME || kind == CREATE_POOL || kind == CREATE_THIN || kind == SNAPSHOT_VOLUME;
++    gboolean enter_size = kind == CREATE_VOLUME || kind == CREATE_POOL || kind == CREATE_THIN ||
++        kind == GROW_VOLUME || kind == SHRINK_VOLUME || (kind == SNAPSHOT_VOLUME && g_str_equal (pool, "/"));
++    if (choose_device)
++        body = g_strdup (_("The selected devices will be erased."));
++    else if (kind == DELETE_GROUP || kind == DELETE_VOLUME) {
++        request->affected = affected_names (view, target, name);
++        body = g_strdup_printf (_("All data on these volumes will be lost:\n%s"), request->affected);
++    } else if (kind == REMOVE_MISSING) {
++        g_autoptr (GVariant) missing = g_dbus_proxy_get_cached_property (target, "MissingPhysicalVolumes");
++        g_auto (GStrv) ids = missing ? g_variant_dup_strv (missing, NULL) : NULL;
++        g_autofree char *listed = ids ? g_strjoinv ("\n", ids) : g_strdup ("");
++        body = g_strdup_printf (_("Remove these missing devices from the group? Data stored on them can become inaccessible.\n%s"), listed);
++    } else
++        body = g_strdup (name[0] ? name : path_of (target));
++
++    request->dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (_(actions[kind].title), body));
++    adw_alert_dialog_add_responses (request->dialog, "cancel", _("Cancel"), "apply", _(actions[kind].title), NULL);
++    adw_alert_dialog_set_close_response (request->dialog, "cancel");
++    adw_alert_dialog_set_default_response (request->dialog, actions[kind].destructive ? "cancel" : "apply");
++    adw_alert_dialog_set_response_appearance (request->dialog, "apply",
++        actions[kind].destructive ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
++    GtkWidget *form = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
++    AdwPreferencesGroup *fields = section (GTK_BOX (form), NULL);
++
++    if (enter_name) {
++        request->name = ADW_ENTRY_ROW (adw_entry_row_new ());
++        adw_preferences_row_set_title (ADW_PREFERENCES_ROW (request->name), _("Name"));
++        if (kind == RENAME_VOLUME || kind == RENAME_GROUP)
++            gtk_editable_set_text (GTK_EDITABLE (request->name), name);
++        adw_preferences_group_add (fields, GTK_WIDGET (request->name));
++        g_signal_connect (request->name, "changed", G_CALLBACK (form_changed), request);
++    }
++    if (enter_size) {
++        const char *units[] = { "MiB", "GiB", "TiB", NULL };
++        g_autoptr (GtkStringList) model = gtk_string_list_new (units);
++        g_autoptr (GDBusProxy) group = selected_group (view);
++        guint64 group_free = size_property (group, "FreeSize");
++        guint64 current = size_property (target, "Size");
++        request->extent = MAX (size_property (group, "ExtentSize"), 1);
++        request->minimum = request->extent;
++        request->maximum = group_free;
++        if (kind == CREATE_THIN || (kind == GROW_VOLUME && !g_str_equal (pool, "/")))
++            request->maximum = G_MAXUINT64;
++        if (kind == GROW_VOLUME) {
++            request->minimum = current + 1;
++            if (request->maximum != G_MAXUINT64)
++                request->maximum = group_free <= G_MAXUINT64 - current ? group_free + current : G_MAXUINT64;
++        }
++        if (kind == SHRINK_VOLUME)
++            request->maximum = current ? current - 1 : 0;
++        request->size = ADW_ENTRY_ROW (adw_entry_row_new ());
++        adw_preferences_row_set_title (ADW_PREFERENCES_ROW (request->size),
++            kind == CREATE_THIN ? _("Virtual size") : _("Size"));
++        request->unit = ADW_COMBO_ROW (adw_combo_row_new ());
++        adw_preferences_row_set_title (ADW_PREFERENCES_ROW (request->unit), _("Unit"));
++        adw_combo_row_set_model (request->unit, G_LIST_MODEL (model));
++        adw_combo_row_set_selected (request->unit, 1);
++        adw_preferences_group_add (fields, GTK_WIDGET (request->size));
++        adw_preferences_group_add (fields, GTK_WIDGET (request->unit));
++        if (kind == CREATE_THIN)
++            adw_preferences_group_set_description (fields,
++                _("Virtual size can exceed pool capacity. Monitor pool usage before it fills."));
++        else if (request->maximum < G_MAXUINT64) {
++            g_autofree char *max = size_text (view, request->maximum);
++            g_autofree char *description = g_strdup_printf (_("Available limit: %s"), max);
++            adw_preferences_group_set_description (fields, description);
++        }
++        g_signal_connect (request->size, "changed", G_CALLBACK (form_changed), request);
++        g_signal_connect (request->unit, "notify::selected", G_CALLBACK (unit_changed), request);
++    }
++    if (kind == DELETE_GROUP || kind == REMOVE_DEVICE) {
++        request->wipe = ADW_SWITCH_ROW (adw_switch_row_new ());
++        adw_preferences_row_set_title (ADW_PREFERENCES_ROW (request->wipe), _("Wipe physical-volume signatures"));
++        adw_preferences_group_add (fields, GTK_WIDGET (request->wipe));
++    }
++    if (choose_device)
++        gtk_box_append (GTK_BOX (form), chooser (view, request));
++    if (enter_name || enter_size || choose_device || request->wipe)
++        adw_alert_dialog_set_extra_child (request->dialog, form);
++    else {
++        g_object_ref_sink (form);
++        g_object_unref (form);
++    }
++    g_object_set_data (G_OBJECT (request->dialog), "request", request);
++    g_signal_connect_data (request->dialog, "response", G_CALLBACK (submitted), request, request_free, 0);
++    form_changed (NULL, request);
++
++    if (kind == SHRINK_VOLUME) {
++        g_autofree char *path = string_property (target, "BlockDevice");
++        g_autoptr (GDBusProxy) block = lookup (view, path, BLOCK);
++        g_autofree char *type = string_property (block, "IdType");
++        gtk_widget_set_sensitive (GTK_WIDGET (request->size), FALSE);
++        adw_alert_dialog_set_response_enabled (request->dialog, "apply", FALSE);
++        g_dbus_connection_call (view->bus, view->owner, MANAGER_PATH, IFACE "Manager",
++                                "CanResize", g_variant_new ("(s)", type), G_VARIANT_TYPE ("((bts))"),
++                                G_DBUS_CALL_FLAGS_NONE, -1, NULL, resize_capability, g_object_ref (request->dialog));
++    }
++    adw_dialog_present (ADW_DIALOG (request->dialog), GTK_WIDGET (view->dialog));
++}
++
++static void
++clear (GtkBox *box)
++{
++    GtkWidget *child;
++    while ((child = gtk_widget_get_first_child (GTK_WIDGET (box))))
++        gtk_box_remove (box, child);
++}
++
++static void
++show_group (AdwActionRow *row, gpointer data)
++{
++    LvmView *view = data;
++    g_free (view->group_id);
++    view->group_id = g_strdup (g_object_get_data (G_OBJECT (row), "id"));
++    g_clear_pointer (&view->item_id, g_free);
++    refresh (view);
++    adw_navigation_view_push (view->navigation, view->group_page);
++}
++
++static void
++show_item (AdwActionRow *row, gpointer data)
++{
++    LvmView *view = data;
++    g_free (view->item_id);
++    view->item_id = g_strdup (g_object_get_data (G_OBJECT (row), "id"));
++    view->physical = g_object_get_data (G_OBJECT (row), "physical") != NULL;
++    refresh (view);
++    adw_navigation_view_push (view->navigation, view->item_page);
++}
++
++static void
++link_row (LvmView *view, AdwPreferencesGroup *group, const char *title, const char *subtitle,
++          const char *id, gboolean physical, GCallback callback)
++{
++    AdwActionRow *row = new_row (title, subtitle);
++    adw_action_row_add_suffix (row, gtk_image_new_from_icon_name ("go-next-symbolic"));
++    gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), TRUE);
++    g_object_set_data_full (G_OBJECT (row), "id", g_strdup (id), g_free);
++    g_object_set_data (G_OBJECT (row), "physical", GINT_TO_POINTER (physical));
++    g_signal_connect (row, "activated", callback, view);
++    adw_preferences_group_add (group, GTK_WIDGET (row));
++}
++
++static void
++add_usage (AdwPreferencesGroup *group, GDBusProxy *pool, const char *label, const char *property)
++{
++    g_autoptr (GVariant) value = g_dbus_proxy_get_cached_property (pool, property);
++    double ratio = value ? g_variant_get_double (value) : -1;
++    g_autofree char *description = ratio >= 0 && isfinite (ratio)
++        ? g_strdup_printf (_("%.1f%% used"), ratio * 100) : g_strdup (_("Usage unavailable"));
++    AdwActionRow *row = new_row (label, description);
++    if (ratio >= 0 && isfinite (ratio)) {
++        GtkWidget *bar = gtk_level_bar_new_for_interval (0, 1);
++        gtk_level_bar_set_value (GTK_LEVEL_BAR (bar), CLAMP (ratio, 0, 1));
++        gtk_widget_set_size_request (bar, 75, -1);
++        gtk_widget_set_valign (bar, GTK_ALIGN_CENTER);
++        adw_action_row_add_suffix (row, bar);
++    }
++    adw_preferences_group_add (group, GTK_WIDGET (row));
++}
++
++static void
++render_item (LvmView *view, GDBusProxy *item)
++{
++    clear (view->item);
++    if (!item)
++        return;
++    g_autofree char *name = string_property (item, "Name");
++    g_autofree char *type = string_property (item, "Type");
++    g_autofree char *size = size_text (view, size_property (item, "Size"));
++    gboolean pool = g_str_equal (type, "pool");
++    gboolean active = bool_property (item, "Active");
++    if (view->physical) {
++        g_autoptr (GDBusObject) object = g_dbus_object_manager_get_object (view->objects, path_of (item));
++        g_autoptr (UDisksBlock) block = object ? udisks_object_get_block (UDISKS_OBJECT (object)) : NULL;
++        g_free (name);
++        name = g_strdup (block ? udisks_block_get_preferred_device (block) : path_of (item));
++    }
++    const char *title = name[0] ? name : _("Physical Volume");
++    adw_navigation_page_set_title (view->item_page, title);
++    AdwPreferencesGroup *info = section (view->item, _("Details"));
++    adw_preferences_group_add (info, GTK_WIDGET (new_row (_("Size"), size)));
++    if (view->physical) {
++        g_autofree char *free = size_text (view, size_property (item, "FreeSize"));
++        adw_preferences_group_add (info, GTK_WIDGET (new_row (_("Free space"), free)));
++        AdwPreferencesGroup *operations = section (view->item, _("Physical Volume"));
++        gboolean empty = size_property (item, "FreeSize") >= size_property (item, "Size");
++        add_action (view, operations, MOVE_EXTENTS, item, !empty);
++        add_action (view, operations, REMOVE_DEVICE, item, empty);
++    } else if (pool) {
++        add_usage (info, item, _("Data"), "DataAllocatedRatio");
++        add_usage (info, item, _("Metadata"), "MetadataAllocatedRatio");
++        AdwPreferencesGroup *operations = section (view->item, _("Thin Pool"));
++        add_action (view, operations, CREATE_THIN, item, TRUE);
++        add_action (view, operations, RENAME_VOLUME, item, TRUE);
++        add_action (view, operations, GROW_VOLUME, item, TRUE);
++        add_action (view, operations, DELETE_VOLUME, item, !affected_busy (view, item));
++    } else if (g_str_equal (type, "block")) {
++        gboolean busy = volume_busy (view, item);
++        adw_preferences_group_add (info, GTK_WIDGET (new_row (_("State"), active ? _("Active") : _("Inactive"))));
++        AdwPreferencesGroup *operations = section (view->item, _("Logical Volume"));
++        add_action (view, operations, active ? DEACTIVATE_VOLUME : ACTIVATE_VOLUME, item, !busy);
++        add_action (view, operations, RENAME_VOLUME, item, TRUE);
++        add_action (view, operations, GROW_VOLUME, item, TRUE);
++        add_action (view, operations, SHRINK_VOLUME, item, active && !busy);
++        add_action (view, operations, SNAPSHOT_VOLUME, item, TRUE);
++        add_action (view, operations, DELETE_VOLUME, item, !affected_busy (view, item));
++    }
++}
++
++static void
++refresh (LvmView *view)
++{
++    clear (view->groups);
++    if (!view->available) {
++        gtk_box_append (view->groups, gtk_label_new (_("LVM service unavailable")));
++        adw_navigation_view_pop_to_page (view->navigation, view->groups_page);
++        return;
++    }
++    g_autoptr (ObjectList) objects = g_dbus_object_manager_get_objects (view->objects);
++    g_autoptr (GDBusProxy) manager = lookup (view, MANAGER_PATH, IFACE "Manager.LVM2");
++    g_autoptr (GDBusProxy) selected = selected_group (view);
++    g_autoptr (GDBusProxy) item = selected_item (view);
++    AdwPreferencesGroup *groups = section (view->groups, _("Volume Groups"));
++    gboolean any = FALSE;
++    for (GList *l = objects; l; l = l->next) {
++        g_autoptr (GDBusInterface) iface = g_dbus_object_get_interface (l->data, VG);
++        if (!iface)
++            continue;
++        GDBusProxy *proxy = G_DBUS_PROXY (iface);
++        g_autofree char *name = string_property (proxy, "Name");
++        g_autofree char *id = string_property (proxy, "UUID");
++        g_autofree char *free = size_text (view, size_property (proxy, "FreeSize"));
++        g_autofree char *description = g_strdup_printf (_("%s free"), free);
++        link_row (view, groups, name, description, id, FALSE, G_CALLBACK (show_group));
++        any = TRUE;
++    }
++    if (!any)
++        adw_preferences_group_set_description (groups, _("No volume groups"));
++    if (manager)
++        add_action (view, groups, CREATE_GROUP, manager, TRUE);
++    if (!selected) {
++        adw_navigation_view_pop_to_page (view->navigation, view->groups_page);
++        return;
++    }
++
++    clear (view->group);
++    g_autofree char *name = string_property (selected, "Name");
++    g_autofree char *free = size_text (view, size_property (selected, "FreeSize"));
++    g_autofree char *total = size_text (view, size_property (selected, "Size"));
++    g_autofree char *space = g_strdup_printf (_("%s free of %s"), free, total);
++    adw_navigation_page_set_title (view->group_page, name);
++    AdwPreferencesGroup *summary = section (view->group, _("Volume Group"));
++    adw_preferences_group_set_description (summary, space);
++    add_action (view, summary, RENAME_GROUP, selected, TRUE);
++    add_action (view, summary, DELETE_GROUP, selected, !affected_busy (view, selected));
++
++    AdwPreferencesGroup *logical = section (view->group, _("Logical Volumes and Thin Pools"));
++    AdwPreferencesGroup *physical = section (view->group, _("Physical Volumes"));
++    for (GList *l = objects; l; l = l->next) {
++        g_autoptr (GDBusInterface) iface = g_dbus_object_get_interface (l->data, LV);
++        if (iface && related (G_DBUS_PROXY (iface), "VolumeGroup", selected)) {
++            GDBusProxy *proxy = G_DBUS_PROXY (iface);
++            g_autofree char *title = string_property (proxy, "Name");
++            g_autofree char *id = string_property (proxy, "UUID");
++            g_autofree char *type = string_property (proxy, "Type");
++            g_autofree char *pool = string_property (proxy, "ThinPool");
++            g_autofree char *size = size_text (view, size_property (proxy, "Size"));
++            const char *label = g_str_equal (type, "pool") ? _("Thin pool") :
++                g_str_equal (type, "block") && !g_str_equal (pool, "/") ? _("Thin volume") : _("Logical volume");
++            g_autofree char *description = g_strdup_printf (_("%s · %s"), label, size);
++            link_row (view, logical, title, description, id, FALSE, G_CALLBACK (show_item));
++        }
++        g_autoptr (GDBusInterface) pv = g_dbus_object_get_interface (l->data, PV);
++        if (pv && related (G_DBUS_PROXY (pv), "VolumeGroup", selected)) {
++            GDBusProxy *proxy = G_DBUS_PROXY (pv);
++            g_autoptr (UDisksBlock) block = udisks_object_get_block (l->data);
++            g_autofree char *size = size_text (view, size_property (proxy, "Size"));
++            link_row (view, physical, block ? udisks_block_get_preferred_device (block) : path_of (proxy),
++                      size, path_of (proxy), TRUE, G_CALLBACK (show_item));
++        }
++    }
++    add_action (view, logical, CREATE_VOLUME, selected, size_property (selected, "FreeSize") > 0);
++    add_action (view, logical, CREATE_POOL, selected, size_property (selected, "FreeSize") > 0);
++    add_action (view, physical, ADD_DEVICE, selected, TRUE);
++    g_autoptr (GVariant) missing = g_dbus_proxy_get_cached_property (selected, "MissingPhysicalVolumes");
++    if (missing && g_variant_n_children (missing))
++        add_action (view, physical, REMOVE_MISSING, selected, !affected_busy (view, selected));
++    if (!item && adw_navigation_view_get_visible_page (view->navigation) == view->item_page)
++        adw_navigation_view_pop_to_page (view->navigation, view->group_page);
++    render_item (view, item);
++}
++
++static AdwNavigationPage *
++new_page (const char *title, GtkBox **content)
++{
++    AdwToolbarView *toolbar = ADW_TOOLBAR_VIEW (adw_toolbar_view_new ());
++    adw_toolbar_view_add_top_bar (toolbar, adw_header_bar_new ());
++    GtkWidget *scroll = gtk_scrolled_window_new ();
++    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++    AdwClamp *clamp = ADW_CLAMP (adw_clamp_new ());
++    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 18);
++    gtk_widget_set_margin_start (box, 14);
++    gtk_widget_set_margin_end (box, 14);
++    gtk_widget_set_margin_top (box, 14);
++    gtk_widget_set_margin_bottom (box, 14);
++    adw_clamp_set_child (clamp, box);
++    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroll), GTK_WIDGET (clamp));
++    adw_toolbar_view_set_content (toolbar, scroll);
++    *content = GTK_BOX (box);
++    return adw_navigation_page_new (GTK_WIDGET (toolbar), title);
++}
++
++static void
++module_loaded (GObject *object, GAsyncResult *result, gpointer data)
++{
++    g_autoptr (AdwDialog) dialog = data;
++    LvmView *view = g_object_get_data (G_OBJECT (dialog), "lvm");
++    g_autoptr (GError) error = NULL;
++    g_autoptr (GVariant) reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (object), result, &error);
++    if (view->closed)
++        return;
++    if (!reply) {
++        report (view, _("Could not load LVM support. The storage service or its LVM module is unavailable."));
++        adw_banner_set_button_label (view->banner, _("Retry"));
++    } else {
++        view->available = TRUE;
++        adw_banner_set_revealed (view->banner, FALSE);
++        adw_banner_set_button_label (view->banner, _("Dismiss"));
++    }
++    refresh (view);
++}
++
++static void
++enable_module (LvmView *view)
++{
++    if (!view->owner) {
++        report (view, _("Waiting for the storage service…"));
++        adw_banner_set_button_label (view->banner, _("Retry"));
++    }
++    // A call to the well-known name also starts a D-Bus-activated daemon.
++    g_dbus_connection_call (view->bus, view->owner ? view->owner : "org.freedesktop.UDisks2",
++                            MANAGER_PATH, IFACE "Manager", "EnableModule",
++                            g_variant_new ("(sb)", "lvm2", TRUE), NULL, G_DBUS_CALL_FLAGS_NONE,
++                            -1, NULL, module_loaded, g_object_ref (view->dialog));
++}
++
++static void
++owner_changed (GDBusObjectManagerClient *manager, GParamSpec *property, LvmView *view)
++{
++    g_free (view->owner);
++    view->owner = g_dbus_object_manager_client_get_name_owner (manager);
++    view->available = FALSE;
++    refresh (view);
++    enable_module (view);
++}
++
++static void
++banner_clicked (AdwBanner *banner, LvmView *view)
++{
++    if (!view->available)
++        enable_module (view);
++    else if (!view->busy)
++        adw_banner_set_revealed (banner, FALSE);
++}
++
++static gboolean
++poll_group (gpointer data)
++{
++    LvmView *view = data;
++    if (!view->available || !view->owner || !gtk_widget_get_mapped (GTK_WIDGET (view->dialog)))
++        return G_SOURCE_CONTINUE;
++    if (adw_navigation_view_get_visible_page (view->navigation) != view->groups_page) {
++        g_autoptr (GDBusProxy) group = selected_group (view);
++        if (group && bool_property (group, "NeedsPolling"))
++            g_dbus_proxy_call (group, "Poll", NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
++    }
++    return G_SOURCE_CONTINUE;
++}
++
++static void
++view_closed (AdwDialog *dialog, LvmView *view)
++{
++    view->closed = TRUE;
++    g_signal_handlers_disconnect_by_data (view->client, view);
++    g_signal_handlers_disconnect_by_data (view->objects, view);
++    g_clear_handle_id (&view->poll_id, g_source_remove);
++}
++
++static void
++view_free (gpointer data)
++{
++    LvmView *view = data;
++    view_closed (view->dialog, view);
++    g_object_unref (view->client);
++    g_clear_pointer (&view->group_id, g_free);
++    g_clear_pointer (&view->item_id, g_free);
++    g_clear_pointer (&view->owner, g_free);
++    g_free (view);
++}
++
++void
++gdu_lvm_dialog_present (GtkWidget *parent, UDisksClient *client)
++{
++    g_autoptr (GtkBuilder) builder = gtk_builder_new_from_resource ("/org/gnome/DiskUtility/ui/gdu-lvm-dialog.ui");
++    LvmView *view = g_new0 (LvmView, 1);
++    view->client = g_object_ref (client);
++    view->objects = udisks_client_get_object_manager (client);
++    view->bus = g_dbus_object_manager_client_get_connection (G_DBUS_OBJECT_MANAGER_CLIENT (view->objects));
++    view->owner = g_dbus_object_manager_client_get_name_owner (G_DBUS_OBJECT_MANAGER_CLIENT (view->objects));
++    view->dialog = ADW_DIALOG (gtk_builder_get_object (builder, "lvm_dialog"));
++    view->navigation = ADW_NAVIGATION_VIEW (gtk_builder_get_object (builder, "navigation"));
++    view->banner = ADW_BANNER (gtk_builder_get_object (builder, "banner"));
++    g_object_set_data (G_OBJECT (view->dialog), "toast-overlay", gtk_builder_get_object (builder, "toast_overlay"));
++    g_object_set_data_full (G_OBJECT (view->dialog), "lvm", view, view_free);
++
++    view->groups_page = new_page (_("Logical Volumes"), &view->groups);
++    view->group_page = new_page (_("Volume Group"), &view->group);
++    view->item_page = new_page (_("Volume"), &view->item);
++    adw_navigation_view_add (view->navigation, view->groups_page);
++    adw_navigation_view_add (view->navigation, view->group_page);
++    adw_navigation_view_add (view->navigation, view->item_page);
++
++
++    g_signal_connect (view->banner, "button-clicked", G_CALLBACK (banner_clicked), view);
++    g_signal_connect (view->dialog, "closed", G_CALLBACK (view_closed), view);
++    g_signal_connect_swapped (client, "changed", G_CALLBACK (refresh), view);
++    g_signal_connect (view->objects, "notify::name-owner", G_CALLBACK (owner_changed), view);
++    view->poll_id = g_timeout_add_seconds (5, poll_group, view);
++    adw_dialog_present (view->dialog, parent);
++    enable_module (view);
++}
+diff --git a/src/disks/gdu-lvm-dialog.h b/src/disks/gdu-lvm-dialog.h
+new file mode 100644
+index 0000000..7b8fdf6
+--- /dev/null
++++ b/src/disks/gdu-lvm-dialog.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#pragma once
++
++#include <adwaita.h>
++#include <udisks/udisks.h>
++
++void gdu_lvm_dialog_present (GtkWidget *parent, UDisksClient *client);
+diff --git a/src/disks/meson.build b/src/disks/meson.build
+index 0520cdd..974a596 100644
+--- a/src/disks/meson.build
++++ b/src/disks/meson.build
+@@ -116,6 +116,7 @@ sources = files(
+   'gdu-unlock-dialog.c',
+   'gduxzdecompressor.c',
+   'gdu-log.c',
++  'gdu-lvm-dialog.c',
+   'main.c',
+ )
+ 
+diff --git a/src/resources/gnome-disks.gresource.xml b/src/resources/gnome-disks.gresource.xml
+index 52ff58c..4ff871c 100644
+--- a/src/resources/gnome-disks.gresource.xml
++++ b/src/resources/gnome-disks.gresource.xml
+@@ -19,6 +19,7 @@
+     <file preprocess="xml-stripblanks">ui/gdu-drive-row.ui</file>
+     <file preprocess="xml-stripblanks">ui/gdu-drive-view.ui</file>
+     <file preprocess="xml-stripblanks">ui/gdu-job-row.ui</file>
++    <file preprocess="xml-stripblanks">ui/gdu-lvm-dialog.ui</file>
+     <file preprocess="xml-stripblanks">ui/gdu-encryption-options-dialog.ui</file>
+     <file preprocess="xml-stripblanks">ui/gdu-edit-filesystem-dialog.ui</file>
+     <file preprocess="xml-stripblanks">ui/gdu-mount-options-dialog.ui</file>
+diff --git a/src/resources/meson.build b/src/resources/meson.build
+index d882908..8f67f9c 100644
+--- a/src/resources/meson.build
++++ b/src/resources/meson.build
+@@ -22,6 +22,7 @@ ui_sources = files(
+   'ui/gdu-format-volume-dialog.blp',
+   'ui/gdu-image-mounter-window.blp',
+   'ui/gdu-job-row.blp',
++  'ui/gdu-lvm-dialog.blp',
+   'ui/gdu-mount-options-dialog.blp',
+   'ui/gdu-new-disk-image-dialog.blp',
+   'ui/gdu-resize-volume-dialog.blp',
+diff --git a/src/resources/ui/gdu-lvm-dialog.blp b/src/resources/ui/gdu-lvm-dialog.blp
+new file mode 100644
+index 0000000..4f69cff
+--- /dev/null
++++ b/src/resources/ui/gdu-lvm-dialog.blp
+@@ -0,0 +1,24 @@
++using Gtk 4.0;
++using Adw 1;
++
++Adw.Dialog lvm_dialog {
++  title: _("Logical Volumes");
++  content-width: 600;
++  content-height: 640;
++
++  Adw.ToastOverlay toast_overlay {
++    child: Box {
++      orientation: vertical;
++
++      Adw.Banner banner {
++        title: _("Loading LVM…");
++        button-label: _("Dismiss");
++        revealed: true;
++      }
++
++      Adw.NavigationView navigation {
++        vexpand: true;
++      }
++    };
++  }
++}
+diff --git a/src/resources/ui/gdu-window.blp b/src/resources/ui/gdu-window.blp
+index 7fcb297..45db0a9 100644
+--- a/src/resources/ui/gdu-window.blp
++++ b/src/resources/ui/gdu-window.blp
+@@ -104,6 +104,7 @@ menu main_menu {
+   section {
+     item (_("_New Disk Image…"), "app.new_disk_image")
+     item (_("_Attach Disk Image…"), "app.attach_disk_image")
++    item (_("_Logical Volumes…"), "app.logical_volumes")
+   }
+ 
+   section {

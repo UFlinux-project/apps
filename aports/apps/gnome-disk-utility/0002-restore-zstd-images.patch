@@ -1,0 +1,696 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index bc39038..eb0ac39 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -953,7 +953,9 @@ dependencies = [
+  "liblzma",
+  "log",
+  "nix 0.30.1",
++ "tempfile",
+  "udisks2",
++ "zstd",
+ ]
+ 
+ [[package]]
+@@ -2461,6 +2463,34 @@ dependencies = [
+  "syn",
+ ]
+ 
++[[package]]
++name = "zstd"
++version = "0.13.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
++dependencies = [
++ "zstd-safe",
++]
++
++[[package]]
++name = "zstd-safe"
++version = "7.4.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
++dependencies = [
++ "zstd-sys",
++]
++
++[[package]]
++name = "zstd-sys"
++version = "2.2.0+zstd.1.6.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
++dependencies = [
++ "cc",
++ "pkg-config",
++]
++
+ [[package]]
+ name = "zvariant"
+ version = "4.2.0"
+diff --git a/data/gnome-disk-image-mounter.desktop.in b/data/gnome-disk-image-mounter.desktop.in
+index 0277e34..da2dfbd 100644
+--- a/data/gnome-disk-image-mounter.desktop.in
++++ b/data/gnome-disk-image-mounter.desktop.in
+@@ -4,7 +4,7 @@ Comment=Mount/Write Disk Images
+ Exec=gnome-disk-image-mounter %U
+ # Translators: Do NOT translate or transliterate this text (this is an icon file name)!
+ Icon=drive-removable-media
+-MimeType=application/x-cd-image;application/x-raw-disk-image;application/x-raw-disk-image-xz-compressed;
++MimeType=application/x-cd-image;application/x-raw-disk-image;application/x-raw-disk-image-xz-compressed;application/x-raw-disk-image-zstd-compressed;
+ Terminal=false
+ StartupNotify=false
+ Type=Application
+diff --git a/data/meson.build b/data/meson.build
+index c9e713d..dc0db72 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -52,3 +52,5 @@ if (appstreamcli.found())
+     workdir: meson.current_build_dir()
+   )
+ endif
++
++install_data('org.gnome.DiskUtility.xml', install_dir: gdu_datadir / 'mime/packages')
+diff --git a/data/org.gnome.DiskUtility.xml b/data/org.gnome.DiskUtility.xml
+new file mode 100644
+index 0000000..fd139cf
+--- /dev/null
++++ b/data/org.gnome.DiskUtility.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
++  <mime-type type="application/x-raw-disk-image-zstd-compressed">
++    <comment>Disk image (Zstandard compressed)</comment>
++    <sub-class-of type="application/zstd"/>
++    <glob pattern="*.img.zst" weight="60"/>
++    <glob pattern="*.iso.zst" weight="60"/>
++  </mime-type>
++</mime-info>
+diff --git a/src/disk-image-mounter/window.rs b/src/disk-image-mounter/window.rs
+index ffb1a19..e6ac30e 100644
+--- a/src/disk-image-mounter/window.rs
++++ b/src/disk-image-mounter/window.rs
+@@ -190,6 +190,7 @@ impl ImageMounterWindow {
+         // explicitly deny mime types, rather than allowing them, as some may be reported wrong
+         // and we want to allow mounting obfuscated VeraCrypt images
+         content_type != "application/x-raw-disk-image-xz-compressed"
++            && !gnome_disks::is_zstd_image(file)
+     }
+ 
+     /// Returns the [`udisks::Object`] corresponding to [`Self::file`].
+diff --git a/src/disks/Cargo.toml b/src/disks/Cargo.toml
+index 4439f35..da3d1f4 100644
+--- a/src/disks/Cargo.toml
++++ b/src/disks/Cargo.toml
+@@ -25,3 +25,5 @@ liblzma = "0.4"
+ async-std = "1.13.0"
+ futures = "0.3.31"
+ nix = { version = "0.30", default-features = false, features = ["ioctl"] }
++zstd = { version = "0.13.3", default-features = false, features = ["pkg-config"] }
++tempfile = "3"
+diff --git a/src/disks/lib.rs b/src/disks/lib.rs
+index 0c067f9..a9d849e 100644
+--- a/src/disks/lib.rs
++++ b/src/disks/lib.rs
+@@ -7,3 +7,5 @@ mod localjob;
+ mod page_aligned_buffer;
+ mod restore_disk_image_dialog;
+ pub use restore_disk_image_dialog::GduRestoreDiskImageDialog;
++mod zstd_image;
++pub use zstd_image::is_zstd_image;
+diff --git a/src/disks/restore_disk_image_dialog.rs b/src/disks/restore_disk_image_dialog.rs
+index 4e176fd..1af7503 100644
+--- a/src/disks/restore_disk_image_dialog.rs
++++ b/src/disks/restore_disk_image_dialog.rs
+@@ -2,6 +2,11 @@ use std::collections::HashMap;
+ use std::io::{ErrorKind, Read};
+ use std::ops::Sub;
+ use std::os::fd::{AsRawFd, OwnedFd};
++use std::sync::{
++    Arc,
++    atomic::{AtomicBool, AtomicU64, Ordering},
++};
++use std::time::Duration;
+ 
+ use adw::prelude::*;
+ use async_std::io::{ReadExt, WriteExt};
+@@ -15,6 +20,7 @@ use libgdu::gettext::gettext_f;
+ use crate::estimator::{self, Estimator};
+ use crate::ffi;
+ use crate::page_aligned_buffer::PageAlignedBuffer;
++use crate::zstd_image::{VerifiedImage, is_zstd_image};
+ 
+ /// Device size in bytes of the block device from `fd`.
+ ///
+@@ -61,6 +67,9 @@ mod imp {
+         pub(super) destination_drives: RefCell<Vec<udisks::Object>>,
+         pub(super) local_job: RefCell<Option<Rc<LocalJob>>>,
+ 
++        pub(super) zstd_cancel: RefCell<Option<Arc<AtomicBool>>>,
++        #[template_child]
++        pub(super) progress_banner: TemplateChild<adw::Banner>,
+         #[template_child]
+         pub(super) size_row: TemplateChild<adw::ActionRow>,
+         #[template_child]
+@@ -164,6 +173,7 @@ impl GduRestoreDiskImageDialog {
+             dialog.populate_destination_combobox().await;
+         }
+ 
++        dialog.connect_closed(|dialog| dialog.cancel_zstd());
+         dialog.display_size_warning();
+         dialog.present(parent_window);
+         dialog
+@@ -205,6 +215,17 @@ impl GduRestoreDiskImageDialog {
+             return None;
+         };
+ 
++        if is_zstd_image(file) {
++            imp.image_row
++                .set_subtitle(&file.basename()?.to_string_lossy());
++            imp.size_row
++                .set_subtitle(&gettext("Verified before restoring"));
++            imp.error_banner.set_revealed(false);
++            imp.warning_banner.set_revealed(false);
++            imp.start_restore_button
++                .set_sensitive(imp.block_size.get() > 0);
++            return Some(());
++        }
+         let info = file
+             .query_info(
+                 &format!(
+@@ -309,8 +330,12 @@ impl GduRestoreDiskImageDialog {
+         }
+ 
+         //TODO: names are truncated
+-        self.imp().destination_row.set_model(Some(&drive_names));
++        let first = drives.first().cloned();
+         self.imp().destination_drives.replace(drives);
++        self.imp().destination_row.set_model(Some(&drive_names));
++        if let Some(first) = first {
++            self.set_destination_object(first).await;
++        }
+     }
+ 
+     //NOTE: this should be kept in sync with `src/disks/gdu-manager.c`
+@@ -362,8 +387,15 @@ impl GduRestoreDiskImageDialog {
+         _param: &glib::ParamSpec,
+         combo_row: &adw::ComboRow,
+     ) {
+-        let selected_drive =
+-            self.imp().destination_drives.borrow()[combo_row.selected() as usize].clone();
++        let Some(selected_drive) = self
++            .imp()
++            .destination_drives
++            .borrow()
++            .get(combo_row.selected() as usize)
++            .cloned()
++        else {
++            return;
++        };
+         self.set_destination_object(selected_drive).await;
+         self.display_size_warning();
+     }
+@@ -387,9 +419,22 @@ impl GduRestoreDiskImageDialog {
+     #[template_callback]
+     async fn on_start_restore_button_clicked_cb(&self, _button: &gtk::Button) {
+         let imp = self.imp();
+-        let object = imp.object.borrow().clone().unwrap();
++        let Some(object) = imp.object.borrow().clone() else {
++            return;
++        };
++        let file = imp.restore_file.borrow().clone();
++        if let Some(file) = file.filter(is_zstd_image) {
++            self.restore_zstd(file, &object).await;
++            return;
++        }
++        if self.confirm_restore(&object).await {
++            self.restore_disk_image(&object).await;
++        }
++    }
++
++    async fn confirm_restore(&self, object: &udisks::Object) -> bool {
+         let affected_devices_widget =
+-            libgdu::create_widget_from_objects(&self.client(), &[&object]).await;
++            libgdu::create_widget_from_objects(&self.client(), &[object]).await;
+ 
+         let confirmation_dialog = libgdu::ConfirmationDialog {
+             message: gettext("Are you sure you want to write the disk image to the device?"),
+@@ -402,11 +447,168 @@ impl GduRestoreDiskImageDialog {
+             .show(self, Some(&affected_devices_widget))
+             .await;
+ 
+-        if response == ConfirmationDialogResponse::Cancel {
++        response != ConfirmationDialogResponse::Cancel
++    }
++
++    #[template_callback]
++    fn cancel_restore(&self) {
++        if self.imp().zstd_cancel.borrow().is_some() {
++            self.cancel_zstd();
++        } else {
++            self.close();
++        }
++    }
++
++    #[template_callback]
++    fn cancel_zstd(&self) {
++        if let Some(cancelled) = self.imp().zstd_cancel.borrow().as_ref() {
++            cancelled.store(true, Ordering::Relaxed);
++        }
++    }
++
++    async fn restore_zstd(&self, file: gio::File, object: &udisks::Object) {
++        let imp = self.imp();
++        if imp.zstd_cancel.borrow().is_some() {
+             return;
+         }
++        let cancelled = Arc::new(AtomicBool::new(false));
++        imp.zstd_cancel.replace(Some(cancelled.clone()));
++        imp.start_restore_button.set_sensitive(false);
++        imp.file_chooser_button.set_sensitive(false);
++        imp.destination_row.set_sensitive(false);
++        imp.error_banner.set_revealed(false);
++        imp.progress_banner.set_title(&gettext("Verifying image…"));
++        imp.progress_banner.set_revealed(true);
++        let limit = imp.block_size.get();
++        let uri = file.uri().to_string();
++        let path = file.path();
++        let verify_cancelled = cancelled.clone();
++        let verified = async_std::task::spawn_blocking(move || {
++            VerifiedImage::open(path.as_deref(), &uri, limit, &verify_cancelled)
++        })
++        .await;
++        imp.progress_banner.set_revealed(false);
++
++        match verified {
++            Ok(verified) if !cancelled.load(Ordering::Relaxed) => {
++                let size = self.client().size_for_display(verified.size, false, true);
++                imp.size_row
++                    .set_subtitle(&gettext_f("{} when decompressed", [size]));
++                let slack = limit.saturating_sub(verified.size);
++                if slack > 1_000_000 {
++                    imp.warning_banner.set_title(&gettext_f(
++                        "The disk image is {} smaller than the target device",
++                        [self.client().size_for_display(slack, false, false)],
++                    ));
++                    imp.warning_banner.set_revealed(true);
++                }
++                if self.confirm_restore(object).await && !cancelled.load(Ordering::Relaxed) {
++                    if let Err(error) = self.write_zstd(verified, object, cancelled.clone()).await {
++                        imp.error_banner.set_title(&error.to_string());
++                        imp.error_banner.set_revealed(true);
++                    } else {
++                        self.play_complete_sound();
++                        self.close();
++                    }
++                }
++            }
++            Err(error) if !cancelled.load(Ordering::Relaxed) => {
++                imp.error_banner.set_title(&gettext_f(
++                    "Could not verify the disk image: {}",
++                    [error.to_string()],
++                ));
++                imp.error_banner.set_revealed(true);
++            }
++            _ => {}
++        }
++        imp.zstd_cancel.take();
++        imp.file_chooser_button.set_sensitive(true);
++        imp.destination_row.set_sensitive(true);
++        imp.start_restore_button.set_sensitive(true);
++    }
+ 
+-        self.restore_disk_image(&object).await;
++    async fn write_zstd(
++        &self,
++        mut verified: VerifiedImage,
++        object: &udisks::Object,
++        cancelled: Arc<AtomicBool>,
++    ) -> Result<(), Box<dyn std::error::Error>> {
++        let imp = self.imp();
++        verified.rewind()?;
++        let window = self
++            .window()
++            .ok_or_else(|| std::io::Error::from(ErrorKind::Interrupted))?;
++        let application = window
++            .application()
++            .ok_or_else(|| std::io::Error::from(ErrorKind::Interrupted))?;
++        libgdu::ensure_unused(&self.client(), &window, object).await?;
++        if cancelled.load(Ordering::Relaxed) {
++            return Err(std::io::Error::from(ErrorKind::Interrupted).into());
++        }
++        let block = object.block().await?;
++        let fd: OwnedFd = block
++            .open_for_restore(udisks::standard_options(false))
++            .await?
++            .into();
++        if device_size(&fd)? < verified.size {
++            return Err(std::io::Error::other(gettext(
++                "The destination is too small for the verified image",
++            ))
++            .into());
++        }
++        let size = verified.size;
++        let job = ffi::create_local_job(object);
++        job.set_operation("x-gdu-restore-disk-image");
++        job.set_description(gettext("Restoring Disk Image"));
++        job.set_progress_valid(true);
++        job.set_cancelable(true);
++        let job_cancelled = cancelled.clone();
++        job.connect_local("canceled", false, move |_| {
++            job_cancelled.store(true, Ordering::Relaxed);
++            None
++        });
++        imp.local_job.replace(Some(job));
++        let cookie = application.inhibit(
++            Some(&window),
++            gtk::ApplicationInhibitFlags::SUSPEND | gtk::ApplicationInhibitFlags::LOGOUT,
++            Some(&gettext("Copying disk image to device")),
++        );
++        imp.progress_banner.set_title(&gettext("Restoring image…"));
++        imp.progress_banner.set_revealed(true);
++        let count = Arc::new(AtomicU64::new(0));
++        let progress = count.clone();
++        let dialog = self.clone();
++        let estimator = Estimator::new(size);
++        let timer = glib::timeout_add_local(Duration::from_millis(200), move || {
++            estimator.add_sample(progress.load(Ordering::Relaxed));
++            dialog.update_job(Some(&estimator), false);
++            glib::ControlFlow::Continue
++        });
++        let result = async_std::task::spawn_blocking(move || {
++            verified.write_to(fd.into(), &cancelled, |bytes| {
++                count.store(bytes, Ordering::Relaxed)
++            })
++        })
++        .await;
++        timer.remove();
++        if result.is_ok() {
++            self.update_job(None, true);
++        }
++        application.uninhibit(cookie);
++        imp.progress_banner.set_revealed(false);
++        if let Some(job) = imp.local_job.take() {
++            ffi::destroy_local_job(job);
++        }
++        if let Err(error) = block.rescan(HashMap::new()).await {
++            log::error!("Error rescanning the device: {error}");
++        }
++        result.map_err(|error| {
++            std::io::Error::other(gettext_f(
++                "Restore did not complete. The destination may contain a partial image: {}",
++                [error.to_string()],
++            ))
++        })?;
++        Ok(())
+     }
+ 
+     /// Restores the disk image to the selected destination drive.
+@@ -620,8 +822,20 @@ impl GduRestoreDiskImageDialog {
+ 
+     #[template_callback]
+     async fn on_file_chooser_button_clicked_cb(&self, _button: &gtk::Button) {
++        let images = gtk::FileFilter::new();
++        images.set_name(Some(&gettext("Disk Images")));
++        for pattern in ["*.img", "*.iso", "*.img.xz", "*.img.zst", "*.iso.zst"] {
++            images.add_pattern(pattern);
++        }
++        let all = gtk::FileFilter::new();
++        all.set_name(Some(&gettext("All Files")));
++        all.add_pattern("*");
++        let filters = gio::ListStore::new::<gtk::FileFilter>();
++        filters.append(&images);
++        filters.append(&all);
+         let file_dialog = gtk::FileDialog::builder()
+             .title(gettext("Choose a disk image to restore."))
++            .filters(&filters)
+             .build();
+         if let Ok(file) = file_dialog.open_future(self.window().as_ref()).await {
+             self.imp().restore_file.set(Some(file));
+diff --git a/src/disks/zstd_image.rs b/src/disks/zstd_image.rs
+new file mode 100644
+index 0000000..232f7e9
+--- /dev/null
++++ b/src/disks/zstd_image.rs
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++use std::fs::{File, Metadata};
++use std::io::{self, Read, Seek, Write};
++use std::os::unix::fs::MetadataExt;
++use std::path::Path;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use gettextrs::gettext;
++use gtk::{gio, prelude::*};
++
++pub fn is_zstd_image(file: &gio::File) -> bool {
++    file.basename().is_some_and(|name| {
++        name.extension()
++            .is_some_and(|ext| ext.eq_ignore_ascii_case("zst"))
++    })
++}
++
++pub struct VerifiedImage {
++    source: File,
++    original: Metadata,
++    pub size: u64,
++}
++
++fn unchanged(a: &Metadata, b: &Metadata) -> bool {
++    (
++        a.dev(),
++        a.ino(),
++        a.len(),
++        a.mtime(),
++        a.mtime_nsec(),
++        a.ctime(),
++        a.ctime_nsec(),
++    ) == (
++        b.dev(),
++        b.ino(),
++        b.len(),
++        b.mtime(),
++        b.mtime_nsec(),
++        b.ctime(),
++        b.ctime_nsec(),
++    )
++}
++
++fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
++    if cancelled.load(Ordering::Relaxed) {
++        return Err(io::Error::from(io::ErrorKind::Interrupted));
++    }
++    Ok(())
++}
++
++fn decode(
++    source: &mut File,
++    mut output: impl Write,
++    limit: u64,
++    cancelled: &AtomicBool,
++    progress: impl Fn(u64),
++) -> io::Result<u64> {
++    let mut decoder = zstd::stream::read::Decoder::new(source)?;
++    let mut buffer = vec![0; 128 * 1024];
++    let mut written = 0u64;
++    loop {
++        check_cancelled(cancelled)?;
++        let count = decoder.read(&mut buffer)?;
++        if count == 0 {
++            return Ok(written);
++        }
++        let next = written
++            .checked_add(count as u64)
++            .filter(|n| *n <= limit)
++            .ok_or_else(|| {
++                io::Error::new(
++                    io::ErrorKind::InvalidData,
++                    gettext("Expanded image exceeds destination capacity"),
++                )
++            })?;
++        output.write_all(&buffer[..count])?;
++        written = next;
++        progress(written);
++    }
++}
++
++impl VerifiedImage {
++    pub fn open(
++        path: Option<&Path>,
++        uri: &str,
++        limit: u64,
++        cancelled: &AtomicBool,
++    ) -> io::Result<Self> {
++        let mut source = if let Some(path) = path {
++            let file = File::open(path)?;
++            if !file.metadata()?.is_file() {
++                return Err(io::Error::new(
++                    io::ErrorKind::InvalidInput,
++                    gettext("Select a regular disk image file"),
++                ));
++            }
++            file
++        } else {
++            // Cache only the compressed bytes for a source without a local file descriptor.
++            let mut input = gio::File::for_uri(uri)
++                .read(gio::Cancellable::NONE)
++                .map_err(io::Error::other)?
++                .into_read();
++            let mut staging = tempfile::tempfile()?;
++            let mut buffer = vec![0; 128 * 1024];
++            loop {
++                check_cancelled(cancelled)?;
++                let count = input.read(&mut buffer)?;
++                if count == 0 {
++                    break;
++                }
++                staging.write_all(&buffer[..count])?;
++            }
++            staging.rewind()?;
++            staging
++        };
++        let original = source.metadata()?;
++        let size = decode(&mut source, io::sink(), limit, cancelled, |_| {})?;
++        if size == 0 {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                gettext("The expanded disk image is empty"),
++            ));
++        }
++        let mut verified = Self {
++            source,
++            original,
++            size,
++        };
++        verified.rewind()?;
++        Ok(verified)
++    }
++
++    pub fn rewind(&mut self) -> io::Result<()> {
++        if !unchanged(&self.original, &self.source.metadata()?) {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                gettext("The disk image changed during verification"),
++            ));
++        }
++        self.source.rewind()
++    }
++
++    pub fn write_to(
++        mut self,
++        mut destination: File,
++        cancelled: &AtomicBool,
++        progress: impl Fn(u64),
++    ) -> io::Result<()> {
++        self.rewind()?;
++        let written = decode(
++            &mut self.source,
++            &mut destination,
++            self.size,
++            cancelled,
++            progress,
++        )?;
++        if written != self.size {
++            return Err(io::Error::new(
++                io::ErrorKind::UnexpectedEof,
++                gettext("The expanded disk image size changed"),
++            ));
++        }
++        destination.sync_all()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn fixture(data: &[u8]) -> File {
++        let mut file = tempfile::tempfile().unwrap();
++        file.write_all(data).unwrap();
++        file.rewind().unwrap();
++        file
++    }
++
++    #[test]
++    fn concatenated_frames_without_sizes_and_capacity_limit() {
++        let one = zstd::stream::encode_all(&b"abc"[..], 1).unwrap();
++        let data = [one.as_slice(), one.as_slice()].concat();
++        let cancelled = AtomicBool::new(false);
++        let mut out = Vec::new();
++        assert_eq!(
++            decode(&mut fixture(&data), &mut out, 6, &cancelled, |_| {}).unwrap(),
++            6
++        );
++        assert_eq!(out, b"abcabc");
++        assert!(decode(&mut fixture(&data), io::sink(), 5, &cancelled, |_| {}).is_err());
++    }
++
++    #[test]
++    fn truncated_frame_and_cancel_are_errors() {
++        let mut data = zstd::stream::encode_all(&b"abc"[..], 1).unwrap();
++        data.pop();
++        let cancelled = AtomicBool::new(false);
++        assert!(decode(&mut fixture(&data), io::sink(), 6, &cancelled, |_| {}).is_err());
++        cancelled.store(true, Ordering::Relaxed);
++        assert_eq!(
++            decode(&mut fixture(&data), io::sink(), 6, &cancelled, |_| {})
++                .unwrap_err()
++                .kind(),
++            io::ErrorKind::Interrupted
++        );
++    }
++
++    #[test]
++    fn preflight_leaves_the_destination_untouched() {
++        let dir = tempfile::tempdir().unwrap();
++        let image = dir.path().join("test.img.zst");
++        let target = dir.path().join("target");
++        std::fs::write(&target, b"old data").unwrap();
++        let cancelled = AtomicBool::new(false);
++        let mut encoder = zstd::stream::Encoder::new(Vec::new(), 1).unwrap();
++        encoder.include_checksum(true).unwrap();
++        encoder.set_pledged_src_size(Some(3)).unwrap();
++        encoder.write_all(b"abc").unwrap();
++        let compressed = encoder.finish().unwrap();
++        std::fs::write(&image, &compressed).unwrap();
++        assert!(VerifiedImage::open(Some(&image), "", 2, &cancelled).is_err());
++        let mut damaged = compressed.clone();
++        *damaged.last_mut().unwrap() ^= 1;
++        std::fs::write(&image, damaged).unwrap();
++        assert!(VerifiedImage::open(Some(&image), "", 8, &cancelled).is_err());
++        assert_eq!(std::fs::read(&target).unwrap(), b"old data");
++        std::fs::write(&image, compressed).unwrap();
++        let verified = VerifiedImage::open(Some(&image), "", 8, &cancelled).unwrap();
++        let writable = std::fs::OpenOptions::new()
++            .write(true)
++            .open(&target)
++            .unwrap();
++        verified.write_to(writable, &cancelled, |_| {}).unwrap();
++        assert_eq!(std::fs::read(&target).unwrap(), b"abc data");
++    }
++}
+diff --git a/src/resources/ui/gdu-restore-disk-image-dialog.blp b/src/resources/ui/gdu-restore-disk-image-dialog.blp
+index 404fa14..166c0cf 100644
+--- a/src/resources/ui/gdu-restore-disk-image-dialog.blp
++++ b/src/resources/ui/gdu-restore-disk-image-dialog.blp
+@@ -15,7 +15,7 @@ template $GduRestoreDiskImageDialog: Adw.Dialog {
+       Button {
+         label: _("_Cancel");
+         use-underline: true;
+-        action-name: "window.close";
++        clicked => $cancel_restore(template);
+       }
+ 
+       [end]
+@@ -38,6 +38,11 @@ template $GduRestoreDiskImageDialog: Adw.Dialog {
+ 
+       Adw.Banner warning_banner {}
+ 
++      Adw.Banner progress_banner {
++        button-label: _("Cancel");
++        button-clicked => $cancel_zstd(template);
++      }
++
+       Adw.PreferencesPage {
+         Adw.PreferencesGroup {
+           Adw.ActionRow image_row {

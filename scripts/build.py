@@ -41,8 +41,8 @@ BROWSER = json.loads((PROJECT / "config/webbrowser.json").read_text())
 # Every package built here, one directory and one hand-written recipe each. There
 # is no lockfile: each recipe carries its own pin and has a pinner script that
 # keeps it current, except linux-firmware-nouveau, whose pin is frozen on purpose.
-# The list is short enough to write out.
-PACKAGES = sorted(["ffmpeg", "horizonmc", "hylki", "linux-firmware-nouveau", "mission-center", "uflinux-files",
+# GNOME Disks is a local-build target until the repository publisher accepts its origin.
+PACKAGES = sorted(["ffmpeg", "gnome-disk-utility", "horizonmc", "hylki", "linux-firmware-nouveau", "mission-center", "uflinux-files",
                    "uflinux-hardinfo2", "uflinux-rds", "uflinux-rds-moonlight", "uflinux-software"])
 # Free space a Rust release build plus an Alpine toolchain comfortably needs.
 MINIMUM_FREE_BYTES = 10 * 1024**3
@@ -839,8 +839,10 @@ class Build:
                     shutil.copy2(apk, target / apk.name)
                 relative = "/" + str(target.relative_to(self.root))
                 self.chroot("apk", "verify", *[relative + "/" + apk.name for apk in apks])
+                # This directory also carries noarch subpackages for this target.
                 self.chroot("apk", "mkndx", "--compression", "zstd:9", "--sign-key",
                             self.env["PACKAGER_PRIVKEY"], "--output", relative + "/Packages.adb",
+                            "--pkgname-spec", directory.name + "/${name}-${version}.apk",
                             *[relative + "/" + apk.name for apk in apks])
                 self.chroot("apk", "verify", relative + "/Packages.adb")
                 final = self.repository / directory.name

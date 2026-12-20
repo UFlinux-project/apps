@@ -1,0 +1,92 @@
+# Maintainer: UFLinux Apps contributors <noreply@uflinux.org>
+pkgname=gnome-disk-utility
+pkgver=51_beta
+pkgrel=0
+_commit=500db77cbe2cbc31d92572a65491a50f8739841a
+pkgdesc="GNOME Disks for managing drives, disk images and logical volumes"
+url="https://apps.gnome.org/DiskUtility/"
+arch="x86_64 aarch64 ppc64le riscv64"
+license="GPL-2.0-or-later"
+depends="
+	adwaita-icon-theme
+	dosfstools
+	gptfdisk
+	lvm2
+	lvm2-extra
+	parted
+	shared-mime-info
+	thin-provisioning-tools
+	udisks2>=2.11
+	wipefs
+	"
+makedepends="
+	blueprint-compiler
+	cargo
+	clang23
+	desktop-file-utils
+	docbook-xsl
+	elogind-dev
+	gettext-dev
+	git
+	glib-dev
+	gtk4.0-dev
+	libadwaita-dev>=1.8
+	libdvdread-dev
+	libnotify-dev
+	libpwquality-dev
+	libsecret-dev
+	libxslt
+	lld23
+	llvm23
+	meson
+	pkgconf
+	samurai
+	udisks2-dev>=2.11
+	xz-dev>=5.8.0
+	zstd-dev
+	"
+checkdepends="appstream"
+subpackages="${pkgname}-doc ${pkgname}-lang"
+source="https://gitlab.gnome.org/GNOME/gnome-disk-utility/-/archive/${_commit}/${pkgname}-${_commit}.tar.gz
+	0001-alpine-cargo-build.patch
+	0002-restore-zstd-images.patch
+	0003-manage-lvm2-volumes.patch
+	"
+builddir="${srcdir}/${pkgname}-${_commit}"
+
+export CC=clang-23
+export AR=/usr/lib/llvm23/bin/llvm-ar
+export CFLAGS="${CFLAGS} -Os -flto=full"
+export LDFLAGS="${LDFLAGS} -Os -flto=full -fuse-ld=lld"
+export RUSTFLAGS="${RUSTFLAGS} -Clinker=clang-23 -Clink-arg=-fuse-ld=lld -Ctarget-feature=-crt-static"
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+export CARGO_PROFILE_RELEASE_LTO=fat
+export PKG_CONFIG_ALL_DYNAMIC=1
+
+prepare() {
+	default_prepare
+	cargo fetch --locked
+}
+
+build() {
+	pkg-config --exists 'liblzma >= 5.8.0' libzstd
+	export CARGO_NET_OFFLINE=true
+	abuild-meson build -Dlogind=libelogind -Dprefer_static=false
+	meson compile -C build
+}
+
+check() {
+	CARGO_NET_OFFLINE=true meson test -C build --no-rebuild --print-errorlogs
+}
+
+package() {
+	DESTDIR="${pkgdir}" meson install -C build --no-rebuild
+	install -Dm644 COPYING "${pkgdir}/usr/share/licenses/${pkgname}/COPYING"
+}
+
+sha512sums="
+5d742626d4fcb0825bb2d51a25c01a1d3b4d341e63663a3d3c2648ee07a46f2301721212f0fc849b7d789f733b3e32c258a8822bfa66e4437a44442b2b9ad931  gnome-disk-utility-500db77cbe2cbc31d92572a65491a50f8739841a.tar.gz
+1f8515886addbaa995504b7ef814e1c563044f6fdfd3139a96b1065b8959b7bd2f45609b9a752fc1e7ba6f16a847e7e3671de60ae6cf2268f67c6db57f768881  0001-alpine-cargo-build.patch
+7e065b42863a4515a5c6f94c8c03210136cccf94fc8257b766dd884148316be17595bfce3dbb5544bc177e00f49c631a18455f0b2bc8103a21964a034f9fa9f4  0002-restore-zstd-images.patch
+09505f088e945c5bee17a028223897ad58697705dff3dbce82b1904ce4f87265180e2e854c6b553d624b95ece9d102f7151ba95659252519aa8f3fb01f8d7e3b  0003-manage-lvm2-volumes.patch
+"

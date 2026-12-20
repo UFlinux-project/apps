@@ -31,6 +31,7 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 | `horizonmc`, `horizonmc-client` | [Horizon Free](https://github.com/0CYBER/horizon-free) | Launcher and native game client. See [build profiles](#horizonmc-build-profiles). |
 | `uflinux-files` | [UFLinux Files](https://github.com/UFlinux-project/uflinux-files) | Rust, GTK4 file manager; pinned to the head of upstream's default branch, since upstream has no releases |
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
+| `gnome-disk-utility` | [GNOME Disks](https://apps.gnome.org/DiskUtility/) | Local GTK 4 and libadwaita build with Zstandard restore and UDisks2 LVM management. Clang, LLD and full LTO at `-Os`. |
 | `hylki` | [Hylki](https://github.com/hyprlab/hylki) | Rust, GTK4 email client built from upstream's stable releases |
 | `uflinux-hardinfo2` | [uflinux-hardinfo2-gtk4](https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4) | UFlinux System Information, a C fork of HardInfo2 for GTK 4.24 and libadwaita 1.10. Pinned to the head of upstream's default branch, since upstream has no releases. Built with clang and full LTO at `-Os` |
 | `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
@@ -127,6 +128,22 @@ rmdir "$(dirname "$wasm")"
 # Index and sign whatever is already in out/packages/, for local testing
 sudo scripts/build.sh --stage index
 ```
+
+Build GNOME Disks locally with the same four architecture targets.
+
+```sh
+sudo scripts/build.sh --arch x86_64 --package gnome-disk-utility --stage packages
+python3 scripts/update-gnome-disk-utility.py --check
+```
+
+The GNOME Disks updater checks that the three local patches apply before
+changing the `main` commit pin. GNOME Disks is a local APK target. The
+publishing workflow uses its existing package list.
+
+Use **Restore Disk Image** for `.img.zst` and `.iso.zst` images. Disks
+verifies the expanded image before opening the destination for writing. Open
+**Logical Volumes** from the main menu to manage volume groups, physical
+volumes, logical volumes, and thin pools.
 
 Useful details:
 
