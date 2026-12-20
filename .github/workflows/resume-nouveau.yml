@@ -1,0 +1,38 @@
+name: Resume signed Nouveau firmware publication
+on: workflow_dispatch
+permissions:
+  actions: read
+  contents: read
+jobs:
+  restore:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Require original source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/UFlinux-project/apps/actions/runs/50543641738 --jq .head_sha)" = 88faeb91cd07a50c7dc306453d04de996ec82745
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50543641738
+          name: repository-input
+          path: recovered
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: repository-input
+          path: recovered
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+  publish:
+    needs: restore
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@0e2d6f5a585386773b84e2003db38f8561c9b2c3 # uflinux@0e2d6f5 Nouveau firmware ownership
+    with:
+      publisher_sha: "0e2d6f5a585386773b84e2003db38f8561c9b2c3"
+      epoch: '1797716281'
+      revision: 88faeb91cd07a50c7dc306453d04de996ec82745
+    # Explicit SFTP-only mapping hides the protected signing key in the called workflow.
+    secrets: inherit
