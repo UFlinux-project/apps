@@ -21,12 +21,13 @@
 pkgname=uflinux-hardinfo2
 _commit="cbb45b91f1b1047a676c93e42657896170991715"
 pkgver=2.3.5
-pkgrel=3
+pkgrel=4
 pkgdesc="UFlinux System Information and hardware benchmarks"
 url="https://github.com/UFlinux-project/uflinux-hardinfo2-gtk4"
 arch="x86_64 aarch64 ppc64le riscv64"
 license="GPL-3.0-or-later"
-source="uflinux-hardinfo2-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="uflinux-hardinfo2-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	prefer-system-os-release.patch"
 builddir="$srcdir/uflinux-hardinfo2-gtk4-$_commit"
 
 # Full LTO. Alpine's own flags already carry -Os (CFLAGS in its default abuild
@@ -173,4 +174,5 @@ doc() {
 # already installed the program, and abuild warns (but does not fail) about it.
 sha512sums="
 d3e0dfd6d529ae16ca072f69c6c8b7ef3d6416719cb27d0107f052e2cee322425b3d1720d1eb1c3913cbebc63b78d007ac757faae3d96fec03462f71add09abc  uflinux-hardinfo2-cbb45b91f1b1047a676c93e42657896170991715.tar.gz
+f73e85ea718e3abd2279680da884a65e11c8e7f94603be569f2cf9a562f5264b88b682f42e23643b20ab13f1c6728650b429057e1518ad671483b2fe7fb51ddf  prefer-system-os-release.patch
 "

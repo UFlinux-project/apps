@@ -48,6 +48,18 @@ index c626ee9..2779723 100644
  FetchContent_MakeAvailable(mdns_cpp)
  target_link_libraries_system(wolf_runner PUBLIC mdns_cpp::mdns_cpp)
  
+diff --git a/src/moonlight-protocol/crypto/src/x509.cpp b/src/moonlight-protocol/crypto/src/x509.cpp
+--- a/src/moonlight-protocol/crypto/src/x509.cpp
++++ b/src/moonlight-protocol/crypto/src/x509.cpp
+@@ -149,5 +149,5 @@
+ bool cert_exists(std::string_view pkey_filename, std::string_view cert_filename) {
+-  std::fstream pkey_fs(pkey_filename.data());
+-  std::fstream cert_fs(cert_filename.data());
+-  return pkey_fs.good() && cert_fs.good();
++  std::ifstream pkey_fs(pkey_filename.data());
++  std::ifstream cert_fs(cert_filename.data());
++  return pkey_fs.peek() != std::char_traits<char>::eof() && cert_fs.peek() != std::char_traits<char>::eof();
+ }
 diff --git a/src/moonlight-server/api/endpoints.cpp b/src/moonlight-server/api/endpoints.cpp
 index e6750af..5dcd0f2 100644
 --- a/src/moonlight-server/api/endpoints.cpp

@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=46
+pkgrel=47
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -54,7 +54,8 @@ _commit="1ae936f695cff4adf72b1e1eec471869b089c85c"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	files-usb-search.patch"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -195,4 +196,5 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 e0434b6b0f0fb5b179dca374e076b84cef8ebce56d94c84389b4b5ae629813f03abf6324fc65b4acbea99680cad89a11d32fdc4ee543548a19d89f7ff77bf645  uflinux-files-1ae936f695cff4adf72b1e1eec471869b089c85c.tar.gz
+96cf05c52755dd7e0ed0746eeecb5cb3113a83ec336545f7ca0ec7108b934cc8dd7024bec961b62eea9654713e60f0fa429feec42b6bb0258d3d2dc69eeaac3b  files-usb-search.patch
 "

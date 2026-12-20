@@ -1,0 +1,30 @@
+diff --git a/modules/computer/os.c b/modules/computer/os.c
+index 7e0782ab..e6bd3fa5 100644
+--- a/modules/computer/os.c
++++ b/modules/computer/os.c
+@@ -475,21 +475,14 @@ static Distro parse_os_release(void)
+     gchar *id = NULL;
+     gchar *version = NULL;
+     gchar *codename = NULL;
+-    gchar **split, *contents=NULL, *content2=NULL, **line;
++    gchar **split, *contents=NULL, **line;
+     gchar *orig_id=NULL, *orig_name=NULL;
+ 
+-    //some overrides the /etc/os-release, so we use usr/lib first and fixes distro via Apt, OLD DISTRO fallback to /etc/os.
+-    if (!g_file_get_contents("/usr/lib/os-release", &contents, NULL, NULL))
+-        if (!g_file_get_contents("/etc/os-release", &contents, NULL, NULL))
++    // The local release file takes precedence over the vendor fallback.
++    if (!g_file_get_contents("/etc/os-release", &contents, NULL, NULL))
++        if (!g_file_get_contents("/usr/lib/os-release", &contents, NULL, NULL))
+             return (Distro) {};
+ 
+-    //force /etc/os-release for some distros
+-    if (!g_file_get_contents("/etc/os-release", &content2, NULL, NULL)) return (Distro) {};
+-    if(content2 && strstr(content2,"CachyOS")) {
+-        g_free(contents);
+-	contents=content2;
+-    } else g_free(content2);
+-
+     split = g_strsplit(contents, "\n", 0);
+     g_free(contents);
+     if (!split)

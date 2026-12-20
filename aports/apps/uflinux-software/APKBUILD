@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=26
+pkgrel=27
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -94,6 +94,7 @@ esac
 _commit="8175c390d01196764f85c1786980260ed49b1ae8"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	flatpak-install-scope-and-size.patch
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
@@ -272,6 +273,7 @@ data() {
 # the first line when that pin moves.
 sha512sums="
 edc7a92a8ef396432ad01320b3ae744ab3af904b951d065d3e49b2e2859754adb8a9a5eeaef2874f92fc87bbd7d78a127ae45b4fa80927dceb2a4d0b5757eb18  uflinux-software-8175c390d01196764f85c1786980260ed49b1ae8.tar.gz
+f9c8e143597cdc9cabe637a9588ca94f60205bd49a35ea307cb4dcf10dc0f517bc28c35f9d6804e18098414122e0180b91dcfa26cf75d7da2da037a12c2581c6  flatpak-install-scope-and-size.patch
 1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
 4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
 5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py

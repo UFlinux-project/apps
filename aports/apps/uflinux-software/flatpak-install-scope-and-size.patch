@@ -1,0 +1,401 @@
+diff --git a/crates/uflinux-software-system/src/progress.rs b/crates/uflinux-software-system/src/progress.rs
+index 703ab0c..db19639 100644
+--- a/crates/uflinux-software-system/src/progress.rs
++++ b/crates/uflinux-software-system/src/progress.rs
+@@ -28,6 +28,8 @@ pub struct Progress {
+     pub percent: Option<u8>,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub message: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub download_bytes: Option<u64>,
+ }
+ 
+ impl Progress {
+@@ -37,6 +39,7 @@ impl Progress {
+             package: None,
+             percent: None,
+             message: None,
++            download_bytes: None,
+         }
+     }
+ 
+@@ -152,6 +155,11 @@ fn step_line(trimmed: &str) -> Option<Progress> {
+ /// only number that is true.
+ pub fn flatpak(step: &Step) -> Progress {
+     match step {
++        Step::Estimate { bytes } => {
++            let mut event = Progress::new("resolved");
++            event.download_bytes = Some(*bytes);
++            event
++        }
+         Step::Queued { what } => named("queued", what),
+         Step::Done { what } => named("finished", what),
+         Step::Operation { what, fraction } => {
+diff --git a/crates/uflinux-software/src/ui/jobs.rs b/crates/uflinux-software/src/ui/jobs.rs
+index fd85f9b..80fa19b 100644
+--- a/crates/uflinux-software/src/ui/jobs.rs
++++ b/crates/uflinux-software/src/ui/jobs.rs
+@@ -14,6 +14,7 @@ use crate::ui::queue;
+ pub enum Event {
+     Words(String),
+     Step(String, Option<f64>),
++    Estimate(u64),
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -24,6 +25,16 @@ pub struct Operation {
+     pub title: String,
+     pub step: String,
+     pub fraction: Option<f64>,
++    pub download_bytes: Option<u64>,
++}
++
++impl Operation {
++    pub fn download_estimate(&self) -> Option<String> {
++        self.download_bytes.map(|bytes| {
++            crate::tr("Estimated download including dependencies: {size}")
++                .replace("{size}", &ufstore_catalog::entry::human_bytes(bytes))
++        })
++    }
+ }
+ 
+ type Done = Box<dyn FnOnce(bool, String)>;
+@@ -142,6 +153,8 @@ impl Jobs {
+         step.add_css_class("dim-label");
+         step.set_xalign(0.0);
+         step.set_wrap(true);
++        let estimate = gtk::Label::builder().xalign(0.0).wrap(true).build();
++        estimate.add_css_class("dim-label");
+         let bar = gtk::ProgressBar::new();
+         bar.set_show_text(true);
+         let loading = gtk::Label::new(Some(&crate::tr("Loading catalogue")));
+@@ -149,6 +162,7 @@ impl Jobs {
+         for child in [
+             title.upcast_ref::<gtk::Widget>(),
+             step.upcast_ref(),
++            estimate.upcast_ref(),
+             bar.upcast_ref(),
+             loading.upcast_ref(),
+         ] {
+@@ -199,6 +213,9 @@ impl Jobs {
+             ));
+             step.set_text(operation.map_or("", |job| &job.step));
+             step.set_visible(!step.text().is_empty());
++            let download = operation.and_then(Operation::download_estimate);
++            estimate.set_text(download.as_deref().unwrap_or_default());
++            estimate.set_visible(download.is_some());
+             loading.set_visible(state.loading.get());
+         };
+         update();
+@@ -210,9 +227,13 @@ impl Jobs {
+         self.state.system.set(self.busy());
+     }
+ 
+-    pub fn system_progress(&self, words: String, fraction: Option<f64>) {
++    pub fn system_progress(&self, progress: super::system::Progress) {
+         if self.state.system.get() {
+-            apply(&self.state, Event::Step(words, fraction));
++            let event = match progress.download_bytes {
++                Some(bytes) => Event::Estimate(bytes),
++                None => Event::Step(progress.words, progress.fraction),
++            };
++            apply(&self.state, event);
+         }
+     }
+ 
+@@ -264,6 +285,7 @@ impl Jobs {
+             title: crate::tr(words),
+             step: String::new(),
+             fraction: None,
++            download_bytes: None,
+         }));
+         self.state.callback.replace(Some(Box::new(done)));
+         self.state.notify();
+@@ -312,6 +334,13 @@ fn apply(state: &State, event: Event) {
+         let (words, fraction) = match event {
+             Event::Words(words) => (words, None),
+             Event::Step(words, fraction) => (words, fraction),
++            Event::Estimate(bytes) => {
++                if operation.download_bytes.replace(bytes) != Some(bytes) {
++                    drop(current);
++                    state.notify();
++                }
++                return;
++            }
+         };
+         let fraction = fraction
+             .filter(|f| f.is_finite())
+@@ -338,6 +367,7 @@ mod tests {
+             title: "Update".into(),
+             step: String::new(),
+             fraction: None,
++            download_bytes: None,
+         }));
+         let changes = Rc::new(Cell::new(0));
+         let count = changes.clone();
+diff --git a/crates/uflinux-software/src/ui/mod.rs b/crates/uflinux-software/src/ui/mod.rs
+index 455dd7e..6b1a201 100644
+--- a/crates/uflinux-software/src/ui/mod.rs
++++ b/crates/uflinux-software/src/ui/mod.rs
+@@ -483,7 +483,7 @@ impl Store {
+                 if let Some(store) = weak.upgrade() {
+                     store
+                         .jobs
+-                        .system_progress(progress.words, progress.fraction);
++                        .system_progress(progress);
+                 }
+             });
+             *store.system.borrow_mut() = system;
+@@ -1097,6 +1097,18 @@ impl Store {
+         dialog.present(Some(&self.window));
+     }
+ 
++    fn install_target(&self, offering: &Offering) -> Offering {
++        let mut target = offering.clone();
++        if target.kind == ufstore_core::SourceKind::Flatpak
++            && official_offering(&target)
++            && !target.is_installed()
++            && self.prefs.borrow().flatpak_scope == Scope::User
++        {
++            target.scope = Some(Scope::User);
++        }
++        target
++    }
++
+     /// One application, one offering, one of the three things a person can mean by the button, and
+     /// the installation a flatpak change writes to. The three are kept apart rather than collapsed
+     /// into "add or take away" because the helper distinguishes them: `Update` refuses when nothing
+@@ -1107,6 +1119,21 @@ impl Store {
+             self.toast(&crate::tr("Another change is still running."));
+             return;
+         }
++        let target = self.install_target(offering);
++        let prepare_user_remote = matches!(action, Action::Install)
++            && offering.scope == Some(Scope::System)
++            && target.scope == Some(Scope::User);
++        if matches!(action, Action::Install)
++            && target.kind == ufstore_core::SourceKind::Flatpak
++            && target.scope == Some(Scope::System)
++            && self.prefs.borrow().flatpak_scope == Scope::User
++        {
++            self.toast(&crate::tr(
++                "Add this Flatpak source for your user account before installing.",
++            ));
++            return;
++        }
++        let offering = &target;
+         let name = entry.name.clone();
+         let id = entry.id.clone();
+         // apk has one installation, the machine's; a flatpak's is the offering's unless the page
+@@ -1141,6 +1168,9 @@ impl Store {
+                 if let Some(call) = call {
+                     helper_said(system.call(&call))?;
+                 } else if let Some(triple) = triple {
++                    if prepare_user_remote {
++                        ufstore_flatpak::transaction::ensure_user_official_remote(&remote)?;
++                    }
+                     forward_flatpak(&sink, |progress| match action {
+                         Action::Install => ufstore_flatpak::transaction::install(
+                             Scope::User,
+@@ -1984,6 +2014,7 @@ fn forward_flatpak<T>(
+ ) -> Result<T> {
+     let mut sink = sink.clone();
+     let progress = Box::new(move |step: ufstore_flatpak::Progress| match step {
++        ufstore_flatpak::Progress::Estimate { bytes } => sink.send(Event::Estimate(bytes)),
+         // Queued and Done are one line each and say the same kind of thing: what the
+         // transaction is about. Only the middle step carries a fraction.
+         ufstore_flatpak::Progress::Queued { what } | ufstore_flatpak::Progress::Done { what } => {
+diff --git a/crates/uflinux-software/src/ui/pages/application.rs b/crates/uflinux-software/src/ui/pages/application.rs
+index 8d9b9cd..1c229f7 100644
+--- a/crates/uflinux-software/src/ui/pages/application.rs
++++ b/crates/uflinux-software/src/ui/pages/application.rs
+@@ -331,6 +331,15 @@ impl ApplicationPage {
+         let Some(store) = self.store.upgrade() else {
+             return;
+         };
++        let mut visible = entry.clone();
++        visible.offerings.retain(|offer| {
++            let target = store.install_target(offer);
++            target.scope == offer.scope
++                || !entry.offerings.iter().any(|other| {
++                    other.origin == target.origin && target.same_installation(other)
++                })
++        });
++        let entry = &visible;
+         let same = self.showing(entry.id.as_str());
+         if !same {
+             self.widget.vadjustment().set_value(0.0);
+@@ -377,17 +386,27 @@ impl ApplicationPage {
+             })
+             .unwrap_or(0);
+         self.settling.set(true);
+-        if !same
+-            || old
+-                .as_ref()
+-                .is_none_or(|old| old.offerings != entry.offerings)
++        let labels: Vec<_> = entry
++            .offerings
++            .iter()
++            .map(|offer| source_label(&store.install_target(offer)))
++            .collect();
++        if self.labels.n_items() as usize != labels.len()
++            || labels.iter().enumerate().any(|(i, label)| {
++                self.labels.string(i as u32).as_deref() != Some(label.as_str())
++            })
+         {
+-            let labels: Vec<_> = entry.offerings.iter().map(source_label).collect();
+             self.labels.splice(
+                 0,
+                 self.labels.n_items(),
+                 &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+             );
++        }
++        if !same
++            || old
++                .as_ref()
++                .is_none_or(|old| old.offerings != entry.offerings)
++        {
+             let copies = entry.installed_copies();
+             self.copies.set_visible(copies.len() > 1);
+             refill(
+@@ -457,6 +476,8 @@ impl ApplicationPage {
+         let Some(offer) = entry.offerings.get(self.sources.selected() as usize) else {
+             return;
+         };
++        let target = store.install_target(offer);
++        let offer = &target;
+         let installed = offer.is_installed();
+         let other_remote = !installed
+             && entry
+@@ -498,11 +519,13 @@ impl ApplicationPage {
+         self.operation_progress.set_visible(app_job.is_some());
+         self.operation_progress
+             .set_fraction(app_job.and_then(|job| job.fraction).unwrap_or(0.0));
+-        self.operation_progress.set_text(
+-            app_job
+-                .map(|job| job.step.as_str())
+-                .filter(|step| !step.is_empty()),
+-        );
++        let progress = app_job.map(|job| match job.download_estimate() {
++            Some(estimate) if !job.step.is_empty() => format!("{estimate} · {}", job.step),
++            Some(estimate) => estimate,
++            None => job.step.clone(),
++        });
++        self.operation_progress
++            .set_text(progress.as_deref().filter(|step| !step.is_empty()));
+         let caption = if installed {
+             crate::ui::mark("Update")
+         } else if entry.is_installed() {
+diff --git a/crates/uflinux-software/src/ui/row.rs b/crates/uflinux-software/src/ui/row.rs
+index 367b47e..a5f15aa 100644
+--- a/crates/uflinux-software/src/ui/row.rs
++++ b/crates/uflinux-software/src/ui/row.rs
+@@ -211,7 +211,7 @@ pub fn version_line(offering: &Offering) -> String {
+             .replace("{size}", &size)
+             .replace("{origin}", &offering.origin_label()),
+         SourceKind::Flatpak => {
+-            crate::tr("version {version} · {size} to download · {origin} · {scope}")
++            crate::tr("version {version} · {size} for the app · {origin} · {scope}. Runtimes may add to the download.")
+                 .replace("{version}", &offering.version.to_string())
+                 .replace("{size}", &size)
+                 .replace("{origin}", &crate::tr(offering.origin_label()))
+diff --git a/crates/uflinux-software/src/ui/system.rs b/crates/uflinux-software/src/ui/system.rs
+index 4028198..c6fdff4 100644
+--- a/crates/uflinux-software/src/ui/system.rs
++++ b/crates/uflinux-software/src/ui/system.rs
+@@ -221,6 +221,7 @@ pub struct Progress {
+     /// `None` when the helper does not know how far along it is, which is most of the time
+     /// during a dependency resolution.
+     pub fraction: Option<f64>,
++    pub download_bytes: Option<u64>,
+ }
+ 
+ impl Progress {
+@@ -233,6 +234,7 @@ impl Progress {
+             return Self {
+                 words: body.to_string(),
+                 fraction: None,
++                download_bytes: None,
+             };
+         };
+         let stage = value
+@@ -265,6 +267,7 @@ impl Progress {
+         }
+         Self {
+             words,
++            download_bytes: value.get("download_bytes").and_then(Value::as_u64),
+             // A percentage past 100 is a tool having a bad day; a bar off the end of the
+             // strip is a worse answer than a bar that stops.
+             fraction: value
+diff --git a/crates/ufstore-flatpak/src/transaction.rs b/crates/ufstore-flatpak/src/transaction.rs
+index bf7d311..8ff7a93 100644
+--- a/crates/ufstore-flatpak/src/transaction.rs
++++ b/crates/ufstore-flatpak/src/transaction.rs
+@@ -30,6 +30,8 @@ pub type ProgressFn = Box<dyn FnMut(Progress)>;
+ /// What a running transaction says about itself, once per step.
+ #[derive(Clone, Debug)]
+ pub enum Progress {
++    /// Estimated download for the resolved refs, including runtimes and extensions.
++    Estimate { bytes: u64 },
+     /// A step was queued: an application, a runtime, an extension. The store counts these to
+     /// fill a progress bar and shows the name in the job row.
+     Queued { what: String },
+@@ -102,6 +104,38 @@ pub fn install_official(remote: &str, triple: &str, progress: ProgressFn) -> Res
+     result
+ }
+ 
++/// Prepare the shipped remote for an explicit installation into the user's
++/// Flatpak installation, using the shipped descriptor and its trust settings.
++pub fn ensure_user_official_remote(name: &str) -> Result<()> {
++    if !matches!(name, "flathub" | "flatpark") {
++        return Err(Error::unsupported(ufstore_core::mark("Unknown built-in Flatpak source.")));
++    }
++    let installation = open(Scope::User)?;
++    if !installation
++        .list_remotes(Cancellable::NONE)
++        .map_err(|error| Error::parse("Flatpak sources", error.message()))?
++        .iter()
++        .any(|remote| remote.name().as_deref() == Some(name))
++    {
++        let bytes = std::fs::read(format!("/usr/share/flatpak/remotes.d/{name}.flatpakrepo"))
++            .map_err(|error| Error::parse("Flatpak repository", &error.to_string()))?;
++        let remote = libflatpak::Remote::from_file(name, &glib::Bytes::from_owned(bytes))
++            .map_err(|error| Error::parse("Flatpak repository", error.message()))?;
++        // Loading a descriptor imports its key, but add_remote needs this flag
++        // to enable verification of the signed commits and repository summary.
++        remote.set_gpg_verify(true);
++        installation
++            .add_remote(&remote, true, Cancellable::NONE)
++            .map_err(|error| Error::parse("Flatpak source", error.message()))?;
++    }
++    if official_remote(&installation, name) != Some(true) {
++        return Err(Error::unsupported(ufstore_core::mark(
++            "The personal Flatpak source is disabled or differs from the shipped source.",
++        )));
++    }
++    Ok(())
++}
++
+ fn official_remote(installation: &Installation, name: &str) -> Option<bool> {
+     use gio::prelude::*;
+ 
+@@ -248,6 +282,19 @@ fn new_transaction(installation: &Installation) -> Result<Transaction> {
+ /// Runs a transaction, forwarding its signals.
+ fn run(transaction: Transaction, progress: ProgressFn) -> Result<()> {
+     let sink = std::rc::Rc::new(std::cell::RefCell::new(progress));
++    let estimate = sink.clone();
++    transaction.connect_ready(move |transaction| {
++        let bytes = transaction
++            .operations()
++            .iter()
++            .filter(|op| op.operation_type() != libflatpak::TransactionOperationType::Uninstall)
++            .map(|op| op.download_size())
++            .fold(0_u64, u64::saturating_add);
++        if bytes > 0 {
++            (estimate.borrow_mut())(Progress::Estimate { bytes });
++        }
++        true
++    });
+     let operations = sink.clone();
+     transaction.connect_new_operation(move |_, operation, progress| {
+         let what = operation
