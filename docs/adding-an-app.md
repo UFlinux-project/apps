@@ -130,6 +130,14 @@ a checksum. The rules that apply to any recipe here:
   APKBUILD" check for every remote entry, so a `::` URL turns the file into a
   stray-file warning even though it is listed. Keep the upstream URL as a
   comment instead.
+- A new recipe is named in two lists: `PACKAGES` in `scripts/build.py`, which is what
+  `--package` accepts and what a local build runs, and `PACKAGES` in `scripts/ci-matrix.py`,
+  which is what CI builds and therefore what reaches the published repository. Both are
+  written out rather than read from `aports/apps/` so that the two can differ while a package
+  is being introduced: one that the shared publisher's application origin list does not
+  accept yet — `gnome-disk-utility` today — is built locally only, and joins the matrix in the
+  same change that adds it to the origin list and to the image builder, so no run ever
+  publishes an APK the publisher would reject as an unexpected owner.
 - Use `arch="x86_64 aarch64 ppc64le riscv64"` for apps built for every target.
   `config/architectures.json` defines the CI matrix. The recipe's `arch=` also
   applies when abuild runs outside the project builder.
