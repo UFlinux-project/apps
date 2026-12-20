@@ -183,7 +183,7 @@ jobs:
         if: steps.bump.outputs.changed == 'true' && steps.bump.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGES: ${{ steps.bump.outputs.packages }}
+          UPDATED_PACKAGES: ${{ steps.bump.outputs.packages }}
         run: |
           # An authenticated remote for every write: checkout was told not to
           # persist credentials, so `origin` carries no token, and this works on
@@ -257,7 +257,7 @@ jobs:
           gh api --silent \
             "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/dispatches" \
             -f ref="$tag" \
-            -f "inputs[packages]=${PACKAGES}"
+            -f "inputs[packages]=${UPDATED_PACKAGES}"
           {
             echo
             echo "Tagged \`$tag\` and started **Build and publish apps** for it."

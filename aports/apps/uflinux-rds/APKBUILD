@@ -36,7 +36,7 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
 _commit="85c4cc0599796d772d47cf978e1d8d10bab14a99"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz lockscreen.diff"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
 # so the vaapi feature costs nothing at build time and the runtime packages live in the
@@ -80,10 +80,6 @@ export LIBCLANG_PATH=/usr/lib/llvm23/lib
 
 prepare() {
 	default_prepare
-	# Temporary for the pinned broker until the next upstream source refresh.
-	if grep -q /usr/bin/regreet server/src/moonlight.rs; then
-		patch -p1 < "$srcdir/lockscreen.diff"
-	fi
 	# The wasm client is a second target, so fetch both target graphs.
 	cargo fetch --locked --target="$CTARGET" --target wasm32-unknown-unknown
 	# The gateway embeds the client with include_bytes!, so it has to exist before
@@ -219,6 +215,5 @@ vaapi() {
 }
 
 sha512sums="
-e0141bf3c845d98a13d12d3ce62e2b67c0e720d921dd17522f7cf3cfcc4f2316ec534d47dee91d0d7ec804351d50d0482eeb56217191d44f53c72009a749b477  lockscreen.diff
 6b591c79b40a994eb425105e927ce1d46300f99dcecd27d387ad968c58c1fd809d95d5944194149395b642ddd811daf63b3b013451b65cae4c46ca25237c9d47  uflinux-rds-85c4cc0599796d772d47cf978e1d8d10bab14a99.tar.gz
 "
