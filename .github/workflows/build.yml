@@ -171,7 +171,6 @@ jobs:
     if: ${{ !cancelled() && needs.checks.result == 'success' }}
     strategy:
       fail-fast: false
-      max-parallel: 12
       matrix: ${{ fromJSON(needs.checks.outputs.packages) }}
     continue-on-error: >-
       ${{ matrix.package == 'horizonmc' && needs.checks.outputs.publish == 'true' &&
