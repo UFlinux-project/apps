@@ -114,8 +114,12 @@ build() {
 		cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/launcher" \
 		--manifest-path launcher/Cargo.toml --bin horizon-launcher || return 1
 
+	# Upstream split horizon-ctl out of horizon-client-lib into a package of its own in
+	# 0.2.41. Cargo only reports a bin it cannot find once the workspace has finished
+	# compiling, so a stale package name here fails a quarter of an hour into the build,
+	# on every architecture.
 	cargo build --release --frozen --target "$_horizon_target" --target-dir "$targets/client" \
-		-p horizon-client-lib --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
+		-p horizon-ctl --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
 		-p horizon-server --bin horizon-server -p horizon-official --bin horizon-official || return 1
 	local release="$targets/client/$_horizon_target/release"
 	install -m755 "$release/horizon-official" "$release/horizon-client"
