@@ -54,8 +54,7 @@ _commit="ca8fb040d79173a7b523edf260deefc995ccc4de"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	index-worker-process-name.patch"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -192,5 +191,4 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 ad84e80fab9a27fad84c20fd6c229b3fa5a5cfdeca8e566883d57e30155ef63e7b8de54d1ec20771a71454a1cb529a725cb0270ebb7c16e3a27e8b1fd1d0697d  uflinux-files-ca8fb040d79173a7b523edf260deefc995ccc4de.tar.gz
-98ac6f21a9f4c22d12e1ecd085699b036dae532bf22a8ae13da5ae46f7e9c316b5cc93fd788722a9f39724df36384d95b2433c664bf1fdfe39276e2ced24e084  index-worker-process-name.patch
 "

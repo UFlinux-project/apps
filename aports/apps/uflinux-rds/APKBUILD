@@ -36,8 +36,7 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
 _commit="c3b414692ce539263d52de0bdf23b8dcb53df3c5"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	vaapi-encoder-process-name.patch"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
 # so the vaapi feature costs nothing at build time and the runtime packages live in the
@@ -217,5 +216,4 @@ vaapi() {
 
 sha512sums="
 499b942f7709d9eca9a0eaeed20ac50477a4bc0f1b1971befac0a42ff32c5bad094f220f5fb131374c6df7cc689227e708d163c87004c8468b27347b56a02ab5  uflinux-rds-c3b414692ce539263d52de0bdf23b8dcb53df3c5.tar.gz
-ddd3e9809a918d45d0be62bae950632beb0ade6907ce8dcf2e8eddef5d5dd80c0b44f9291c30817edbf86f1ad1b34517b0e6b07f43c6632052abc667062c16e2  vaapi-encoder-process-name.patch
 "
