@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=47
+pkgrel=49
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -50,26 +50,22 @@ options="net"
 # Upstream has no tags and no releases, so a commit is the only addressable pin.
 # scripts/update-files.py rewrites this, pkgver, pkgrel and the checksum below
 # when the default branch moves.
-_commit="1ae936f695cff4adf72b1e1eec471869b089c85c"
+_commit="c0c3223ddc28d49639ccf2d3d06a481d3b407748"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	files-usb-search.patch"
+	index-worker-process-name.patch"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
-# Upstream forces the distro's release profile with plain assignments, which
-# would override the values scripts/build.py injects for emulated builds.
-# Assign these only when unset so the environment wins.
-: "${CARGO_PROFILE_RELEASE_OPT_LEVEL:=3}"
+# Keep builder overrides for LTO and panic strategy.
 : "${CARGO_PROFILE_RELEASE_LTO:=fat}"
-: "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:=8}"
 : "${CARGO_PROFILE_RELEASE_PANIC:=abort}"
-export CARGO_PROFILE_RELEASE_OPT_LEVEL
 export CARGO_PROFILE_RELEASE_LTO
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 export CARGO_PROFILE_RELEASE_PANIC
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 
 prepare() {
 	default_prepare
@@ -195,6 +191,6 @@ mount_helper() {
 # Written by scripts/update-files.py. The distfile name includes the commit so
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
-e0434b6b0f0fb5b179dca374e076b84cef8ebce56d94c84389b4b5ae629813f03abf6324fc65b4acbea99680cad89a11d32fdc4ee543548a19d89f7ff77bf645  uflinux-files-1ae936f695cff4adf72b1e1eec471869b089c85c.tar.gz
-96cf05c52755dd7e0ed0746eeecb5cb3113a83ec336545f7ca0ec7108b934cc8dd7024bec961b62eea9654713e60f0fa429feec42b6bb0258d3d2dc69eeaac3b  files-usb-search.patch
+98ac6f21a9f4c22d12e1ecd085699b036dae532bf22a8ae13da5ae46f7e9c316b5cc93fd788722a9f39724df36384d95b2433c664bf1fdfe39276e2ced24e084  index-worker-process-name.patch
+6e386b0a97f1b9de2088b1752f6185e412527fe5e3de1b134618a54952b5bea586987703c1fd033d27dca5ec5097b3688d540d7d343032a542e4409437ebfbb2  uflinux-files-c0c3223ddc28d49639ccf2d3d06a481d3b407748.tar.gz
 "

@@ -15,11 +15,8 @@
 # file against non-remote $source entries, and the .noauto extension is what
 # keeps it out of the unpack phase.
 #
-# meson drives the build, but it only wraps cargo in a custom_target.  On native
-# x86_64 and aarch64 both cargo workspaces are built with -O3 plus PGO and BOLT
-# through cargo-pgo (mission-center-pgo-build.sh and mission-center-pgo-driver.py
-# next to this file, the same mechanism as ../uflinux-files); everywhere else the
-# target cannot be executed, so they are built with -Os.
+# Meson wraps Cargo in a custom_target. Both Rust workspaces use -Os, with
+# PGO and BOLT through cargo-pgo on native x86_64 and aarch64 builds.
 pkgname=mission-center
 pkgver=1.2.0
 pkgrel=5
@@ -108,22 +105,8 @@ case "$CARCH:${MISSION_CENTER_PGO:-1}" in
 		;;
 esac
 
-# Both workspaces' [profile.release] already ask for opt-level 3 with
-# codegen-units 1 and no LTO, so this recipe overrides nothing for a native
-# build - and leaving LTO alone matters here, since fat LTO over these
-# dependency trees is what the aarch64 runner has already died from elsewhere in
-# this repository.  scripts/build.py does widen codegen-units on that
-# architecture, which reaches these workspaces through the environment; that is
-# the split link, not a change of optimisation.
-if ! $_pgo; then
-	# No profile can be collected there, and -O3 makes both binaries much
-	# bigger, so cross and emulated builds are size-optimised instead.  The
-	# assignment is conditional because scripts/build.py exports opt-level 3
-	# and a wide codegen-unit count of its own for an emulated build, and
-	# only the level is worth changing here.
-	: "${CARGO_PROFILE_RELEASE_OPT_LEVEL:=z}"
-	export CARGO_PROFILE_RELEASE_OPT_LEVEL
-fi
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 
 prepare() {
 	default_prepare

@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=27
+pkgrel=28
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -91,10 +91,9 @@ esac
 # and the archive's hash in the sha512sums at the foot of this file, when the
 # store's default branch moves. The other hashes cover files shipped by this
 # repository.
-_commit="8175c390d01196764f85c1786980260ed49b1ae8"
+_commit="28f763a593e4e6fd609c8c22acd2bb3cc13bb299"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	flatpak-install-scope-and-size.patch
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
@@ -104,18 +103,13 @@ source="
 builddir="$srcdir/store-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
-# The workspace's [profile.release] asks for these, and abuild exports an
-# opt-level and a codegen-unit count of its own for emulated builds. Assign only
-# when unset, so the environment from scripts/build.py wins and the profile here
-# cannot be quietly widened.
-: "${CARGO_PROFILE_RELEASE_OPT_LEVEL:=s}"
+# Keep builder overrides for LTO and panic strategy.
 : "${CARGO_PROFILE_RELEASE_LTO:=fat}"
-: "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:=8}"
 : "${CARGO_PROFILE_RELEASE_PANIC:=abort}"
-export CARGO_PROFILE_RELEASE_OPT_LEVEL
 export CARGO_PROFILE_RELEASE_LTO
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 export CARGO_PROFILE_RELEASE_PANIC
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 
 prepare() {
 	default_prepare
@@ -272,8 +266,7 @@ data() {
 # an older pin, and scripts/update-software.py rewrites the first line and only
 # the first line when that pin moves.
 sha512sums="
-edc7a92a8ef396432ad01320b3ae744ab3af904b951d065d3e49b2e2859754adb8a9a5eeaef2874f92fc87bbd7d78a127ae45b4fa80927dceb2a4d0b5757eb18  uflinux-software-8175c390d01196764f85c1786980260ed49b1ae8.tar.gz
-f9c8e143597cdc9cabe637a9588ca94f60205bd49a35ea307cb4dcf10dc0f517bc28c35f9d6804e18098414122e0180b91dcfa26cf75d7da2da037a12c2581c6  flatpak-install-scope-and-size.patch
+2356cb76666fedec9d99e3f92f889c3770a30869e0e75472ff7599d6eaa061f8a64faadbe9bd39a9d7399945f62b0aad00e6d1760d1ee6db8c9d30d98b3793fd  uflinux-software-28f763a593e4e6fd609c8c22acd2bb3cc13bb299.tar.gz
 1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
 4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
 5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py
