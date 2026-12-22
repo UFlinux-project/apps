@@ -11,7 +11,8 @@ on:
         description: >-
           Comma-separated package names to rebuild (empty = every package). A
           scoped list still publishes a complete repository: everything not
-          listed is carried over from the deployed site.
+          listed is carried over from the deployed site. Use uflinux-webbrowser
+          alone to import the pinned browser release without compiling other apps.
         required: false
         default: ''
       publish:
@@ -160,7 +161,7 @@ jobs:
 
   compile:
     needs: checks
-    if: ${{ !cancelled() && needs.checks.result == 'success' }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.expect != 'uflinux-webbrowser' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.checks.outputs.packages) }}
@@ -313,10 +314,12 @@ jobs:
       # merge-multiple stays off, so every artifact keeps its own directory and
       # collect-packages.py can read the architecture back out of its name.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.checks.outputs.expect != 'uflinux-webbrowser'
         with:
           pattern: apk-*
           path: .spool
       - name: Sort packages into their architecture
+        if: needs.checks.outputs.expect != 'uflinux-webbrowser'
         env:
           EXPECTED_PACKAGES: ${{ needs.checks.outputs.expect }}
         run: |
@@ -326,6 +329,18 @@ jobs:
             *,ffmpeg,*) args+=(--optional-ffmpeg) ;;
           esac
           python3 scripts/collect-packages.py "${args[@]}"
+      - name: Prepare every architecture for a browser-only update
+        if: needs.checks.outputs.expect == 'uflinux-webbrowser'
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          arches = set(json.loads(Path("config/architectures.json").read_text()))
+          browser = json.loads(Path("config/webbrowser.json").read_text())
+          if not browser["packages"] or any(set(p["arches"]) != arches for p in browser["packages"].values()):
+              raise SystemExit("Browser-only updates require a complete release for every architecture")
+          for arch in arches:
+              Path("out/packages", arch).mkdir(parents=True, exist_ok=True)
       - name: Verify the browser release
         env:
           GITHUB_TOKEN: ${{ github.token }}
