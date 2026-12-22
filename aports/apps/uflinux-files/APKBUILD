@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=50
+pkgrel=51
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -50,7 +50,7 @@ options="net"
 # Upstream has no tags and no releases, so a commit is the only addressable pin.
 # scripts/update-files.py rewrites this, pkgver, pkgrel and the checksum below
 # when the default branch moves.
-_commit="ca8fb040d79173a7b523edf260deefc995ccc4de"
+_commit="4a61c94c5d756f73e6638d96a15699643e0196c1"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
@@ -190,5 +190,5 @@ mount_helper() {
 # Written by scripts/update-files.py. The distfile name includes the commit so
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
-ad84e80fab9a27fad84c20fd6c229b3fa5a5cfdeca8e566883d57e30155ef63e7b8de54d1ec20771a71454a1cb529a725cb0270ebb7c16e3a27e8b1fd1d0697d  uflinux-files-ca8fb040d79173a7b523edf260deefc995ccc4de.tar.gz
+4f774652fd5452b07e4c55c90686b3b01047658a577b897668a992695cb757307954d74aac60876cd97f3681906d55a34f36f8cf0301be10d67e24abdcd7c5d0  uflinux-files-4a61c94c5d756f73e6638d96a15699643e0196c1.tar.gz
 "
