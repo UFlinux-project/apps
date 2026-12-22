@@ -28,7 +28,6 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 
 | Package | Upstream | Notes |
 | --- | --- | --- |
-| `horizonmc`, `horizonmc-client` | [Horizon Free](https://github.com/0CYBER/horizon-free) | Launcher and native game client. See [build profiles](#horizonmc-build-profiles). |
 | `uflinux-files` | [UFLinux Files](https://github.com/UFlinux-project/uflinux-files) | Rust, GTK4 file manager; pinned to the head of upstream's default branch, since upstream has no releases |
 | `mission-center` | [mission-center](https://gitlab.com/mission-center-devs/mission-center) | Rust, GTK4 system monitor (UI plus the `missioncenter-magpie` gatherer); tracks upstream's releases |
 | `gnome-disk-utility` | [GNOME Disks](https://apps.gnome.org/DiskUtility/) | Local GTK 4 and libadwaita build with Zstandard restore and UDisks2 LVM management. Clang, LLD and full LTO at `-Os`. |
@@ -40,9 +39,9 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 | `uflinux-webbrowser`, `-intl`, `-ublock`, `-codec-filter` | [Firefox ESR](https://www.mozilla.org/firefox/enterprise/) | Republished from [UFlinux-project/uflinux-webbrowser](https://github.com/UFlinux-project/uflinux-webbrowser)'s releases, pinned in `config/webbrowser.json` and signed with the shared UFLinux P-384 key. Covers all four architectures. |
 | `linux-firmware-nouveau` | [NVIDIA 340.108](https://www.nvidia.com/Download/index.aspx), [envytools](https://github.com/envytools/firmware) | Video Processor firmware for the in-kernel nouveau driver, cut out of NVIDIA's own driver by the recipe because the licence keeps it out of linux-firmware: GeForce 8 through GeForce 700, ION included. `noarch`, frozen on purpose, and the images install it |
 
-The Craft apps were built and indexed here up to and including `v2026.12.05`.
-Their generated recipes, their lockfile and the scripts that maintained both are
-in the history, which is where to look if they come back.
+The Craft apps and HorizonMC are maintained in
+[UFLinux Apps Extra](https://github.com/UFlinux-project/apps-extra) and publish to
+the same APK feed.
 
 The full build targets `x86_64`, `aarch64`, `ppc64le` and `riscv64`.
 The pinned browser release in `config/webbrowser.json` provides packages for
@@ -75,15 +74,13 @@ scripts/update-rds.py            re-pins uflinux-rds to upstream's default branc
 scripts/update-software.py       re-pins uflinux-software to upstream's default branch
 scripts/update-mission-center.py re-pins mission-center to its newest upstream release
 scripts/update-hylki.py          re-pins hylki to its newest stable upstream release
-scripts/update-horizonmc.py      re-pins horizonmc to Horizon Free's newest stable launcher release
-scripts/test-horizon-build.sh    checks Horizon release profiles on all four targets
 scripts/collect-packages.py      turns workflow artifacts back into out/packages/<arch>/
 .github/workflows/build.yml      build every package, then publish the repository
 .github/workflows/update.yml     daily: bump pinned recipes, release if upstream moved
 ```
 
 Every recipe here is hand-written, with its pin in the recipe itself and a pinner
-script that keeps it current: `aports/apps/horizonmc/APKBUILD`,
+script that keeps it current, including
 `aports/apps/uflinux-files/APKBUILD`,
 `aports/apps/uflinux-hardinfo2/APKBUILD`, `aports/apps/hylki/APKBUILD`,
 `aports/apps/mission-center/APKBUILD`,
@@ -114,16 +111,8 @@ does not need Alpine on it.
 # One package, native architecture: unpacks .state/x86_64/root, writes out/packages/x86_64/
 sudo scripts/build.sh --arch x86_64 --package mission-center --stage packages
 
-# Build the matching WASM library before compiling HorizonMC
-wasm="$(mktemp -d)/horizon-wasm-std.wasm"
-sh scripts/horizon-wasm.sh "$wasm"
-sudo scripts/build.sh --arch x86_64 --package horizonmc --stage packages \
-    --horizon-wasm "$wasm"
-
 # Everything for one architecture, then index it
-sudo scripts/build.sh --arch x86_64 --horizon-wasm "$wasm"
-rm -f "$wasm"
-rmdir "$(dirname "$wasm")"
+sudo scripts/build.sh --arch x86_64
 
 # Index and sign whatever is already in out/packages/, for local testing
 sudo scripts/build.sh --stage index
@@ -194,7 +183,6 @@ Before pushing, the checks CI runs are all local: `python3 scripts/update-files.
 `python3 scripts/update-software.py --check`,
 `python3 scripts/update-mission-center.py --check`,
 `python3 scripts/update-hylki.py --check`,
-`python3 scripts/update-horizonmc.py --check`,
 `python3 scripts/check-distfiles.py` (the files a recipe ships rather than
 downloads still match their sums),
 `python3 scripts/webbrowser-release.py check` (the pinned browser release is still
@@ -217,17 +205,3 @@ The weekly schedule, manual runs and release tags publish packages using the
 shared UFLinux SFTP workflow. Scoped rebuilds replace only the origins supplied
 for each architecture. The signed browser APKs retain their original signatures.
 See [the publisher guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/github-setup.md).
-
-### HorizonMC build profiles
-
-Horizon uses ThinLTO for the launcher, game and command-line tools. On x86_64
-and aarch64, Cargo uses optimization level 3 and 4 codegen units. On ppc64le
-and riscv64, it optimizes for size with 128 codegen units. Cross-builds use
-host Cargo, Clang and LLD with the target Alpine sysroot. QEMU runs the
-target package checks and installation smoke tests with a 256 MiB stack.
-
-The launcher uses system FreeType and the controller backend uses Alpine's
-shared HIDAPI. The build prepares the matching WASM standard library and
-checks the launch API without downloading gameplay assets.
-
-A mixed release carries the existing Horizon version forward if the new pair fails.

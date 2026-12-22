@@ -28,7 +28,8 @@ license="GPL-3.0-only"
 # icon has not been downloaded yet. The library dependencies (libgtk-4,
 # libadwaita-1, libflatpak) come from abuild's soname scan, not from this line.
 depends="uflinux-software-system=$pkgver-r$pkgrel uflinux-software-data=$pkgver-r$pkgrel
-	desktop-file-utils hicolor-icon-theme adwaita-icon-theme gsettings-desktop-schemas"
+	desktop-file-utils hicolor-icon-theme adwaita-icon-theme gsettings-desktop-schemas
+	gcompat fuse squashfs-tools"
 # cargo and rust: the recipe runs cargo itself. There is no meson and no samurai
 # here, unlike mission-center: this workspace has no meson.build at all, so
 # meson would be a build dependency that nothing calls.

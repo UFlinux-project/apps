@@ -37,7 +37,6 @@ jobs:
     outputs:
       packages: ${{ steps.matrix.outputs.packages }}
       full: ${{ steps.matrix.outputs.full }}
-      horizon: ${{ steps.matrix.outputs.horizon }}
       publish: ${{ steps.matrix.outputs.full == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
       scoped: ${{ steps.matrix.outputs.scoped }}
       expect: ${{ steps.matrix.outputs.expect }}
@@ -101,8 +100,6 @@ jobs:
           "$(go env GOPATH)/bin/actionlint" -config-file .github/actionlint.yaml .github/workflows/*.yml
       - name: Check that shipped distfiles match their checksums
         run: python3 scripts/check-distfiles.py
-      - name: Check Horizon release profiles
-        run: sh scripts/test-horizon-build.sh
       - name: Check that uflinux-files tracks upstream
         # Informational, and deliberately not fatal: a release published yesterday
         # is not a defect in the change being built, and it must not hold up
@@ -136,11 +133,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/update-hylki.py --check ||
           echo "::warning::Hylki's release pin could not be verified, see update-hylki.py output"
-      - name: Check that Horizon Free tracks upstream
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/update-horizonmc.py --check ||
-          echo "::warning::Horizon Free's release pin could not be verified, see update-horizonmc.py output"
       - name: Check that uflinux-rds tracks upstream
         # Same rule as the steps above: Remote Desktop Services has no releases, so
         # being behind the broker's default branch is normal and only the daily
@@ -152,7 +144,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PACKAGES: ${{ github.event.inputs.packages }}
-          HORIZON_DEDICATED_RUNNER: ${{ vars.HORIZON_DEDICATED_RUNNER }}
         run: python3 scripts/ci-matrix.py
       - name: Check that the web browser release can be downloaded
         if: steps.matrix.outputs.full == 'true'
@@ -173,9 +164,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.checks.outputs.packages) }}
-    continue-on-error: >-
-      ${{ matrix.package == 'horizonmc' && needs.checks.outputs.publish == 'true' &&
-          needs.checks.outputs.expect != 'horizonmc' }}
     runs-on: ${{ matrix.runner }}
     # Six hours, which is not a choice: GitHub stops a job on a hosted runner at
     # 360 minutes whatever a workflow asks for, and the last full run proved it by
@@ -183,7 +171,7 @@ jobs:
     # widened to 480. The ceiling is therefore a fact the build has to fit under
     # rather than a number to raise, which is what scripts/build.py's emulated
     # profile is for.
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: 360
     env:
       SOURCE_DATE_EPOCH: ${{ needs.checks.outputs.epoch }}
       # No CARGO_BUILD_JOBS here: build.py compares the target architecture
@@ -273,11 +261,6 @@ jobs:
           fi
           free -m
           df -h "$disk"
-      - name: Build the Horizon WASM standard library
-        if: matrix.package == 'horizonmc'
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: sh scripts/horizon-wasm.sh "$RUNNER_TEMP/horizon-input/horizon-wasm-std.wasm"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
@@ -287,19 +270,12 @@ jobs:
             apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
       - name: Build
         run: |
-          args=()
-          if [ '${{ matrix.package }}' = horizonmc ]; then
-            args+=(--horizon-wasm "$RUNNER_TEMP/horizon-input/horizon-wasm-std.wasm")
-          fi
           # Keep chroot mounts and compiler processes scoped to the build.
           # If the runner stops unshare, the PID namespace stops its children.
           sudo --preserve-env=SOURCE_DATE_EPOCH,CARGO_BUILD_JOBS \
             unshare --mount --pid --fork --kill-child \
             python3 scripts/build.py --arch '${{ matrix.arch }}' \
-              --package '${{ matrix.package }}' --stage packages "${args[@]}"
-      - name: Remove Horizon WASM input
-        if: always() && matrix.package == 'horizonmc'
-        run: rm -rf "$RUNNER_TEMP/horizon-input"
+              --package '${{ matrix.package }}' --stage packages
       - name: Make the cache readable
         # build.py widens the cache permissions on the way out so the upload
         # below can read what root wrote. An interrupted shard may never get
@@ -345,11 +321,6 @@ jobs:
           EXPECTED_PACKAGES: ${{ needs.checks.outputs.expect }}
         run: |
           args=()
-          if [ "$EXPECTED_PACKAGES" = horizonmc ]; then
-            args+=(--require-horizon)
-          elif [ '${{ needs.checks.outputs.horizon }}' = true ]; then
-            args+=(--optional-horizon)
-          fi
           case ",$EXPECTED_PACKAGES," in
             ,ffmpeg,) args+=(--require-ffmpeg) ;;
             *,ffmpeg,*) args+=(--optional-ffmpeg) ;;

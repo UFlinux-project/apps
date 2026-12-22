@@ -33,14 +33,7 @@ or `set(HARDINFO2_VERSION ...)` in `CMakeLists.txt`) and refuses to record an
 archive whose version disagrees with the pin - that cross-check is what keeps a
 mis-tagged release from producing a package whose `pkgver` lies. A script writes
 nothing until its source has been verified. A failed check usually blocks the
-update run. A failed Horizon Free check leaves its pin in place and lets the
-workflow release updates for other apps.
-
-`scripts/update-horizonmc.py` follows Horizon Free's stable `launcher@X.Y.Z`
-releases. It resolves the release tag to a commit and checks
-`launcher/Cargo.toml` before updating the recipe and its SHA-512 checksum.
-When the release version matches the recipe, it verifies the current archive
-without changing the pinned commit.
+update run.
 
 `--check` makes the comparison without writing. The build workflow runs it for
 every package on every run and turns a stale pin into a warning annotation rather

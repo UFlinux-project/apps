@@ -28,8 +28,6 @@ PROJECT = Path(__file__).resolve().parents[1]
 ARCHES = sorted(json.loads((PROJECT / "config/architectures.json").read_text()),
                 key=len, reverse=True)
 PREFIX = "apk-"
-HORIZON_PACKAGES = ("horizonmc", "horizonmc-client")
-HORIZON_SHARDS = {f"{PREFIX}{arch}-horizonmc" for arch in ARCHES}
 FFMPEG_PACKAGES = (
     "ffmpeg", "ffmpeg-dbg", "ffmpeg-dev", "ffmpeg-doc", "ffplay", "ffmpeg-libs",
     "ffmpeg-libavcodec", "ffmpeg-libavdevice", "ffmpeg-libavfilter", "ffmpeg-libavformat",
@@ -80,23 +78,6 @@ def collect(spool, spooled, omitted=()):
     return found, architectures
 
 
-def horizon_error(spool):
-    versions = set()
-    for arch in ARCHES:
-        shard = spool / f"apk-{arch}-horizonmc"
-        apks = list(shard.rglob("*.apk"))
-        if len(apks) != len(HORIZON_PACKAGES):
-            return f"{arch}: expected a Horizon launcher and client APK from this run"
-        for package in HORIZON_PACKAGES:
-            files = list(shard.glob(f"{package}-[0-9]*.apk"))
-            if len(files) != 1:
-                return f"{arch}: expected one {package} APK from this run"
-            versions.add(files[0].stem.removeprefix(package + "-"))
-    if len(versions) != 1:
-        return "Horizon launcher and client versions differ across build shards"
-    return None
-
-
 def ffmpeg_error(spool):
     versions = set()
     for arch in ARCHES:
@@ -117,9 +98,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--from", dest="spool", default=str(PROJECT / ".spool"))
     parser.add_argument("--to", dest="spooled", default=str(PROJECT / "out" / "packages"))
-    horizon = parser.add_mutually_exclusive_group()
-    horizon.add_argument("--require-horizon", action="store_true")
-    horizon.add_argument("--optional-horizon", action="store_true")
     ffmpeg = parser.add_mutually_exclusive_group()
     ffmpeg.add_argument("--require-ffmpeg", action="store_true")
     ffmpeg.add_argument("--optional-ffmpeg", action="store_true")
@@ -129,16 +107,12 @@ def main(argv=None):
     if not spool.is_dir():
         raise SystemExit("no spool directory: " + str(spool))
     omitted = set()
-    for name, shards, verify, required, optional in (
-        ("Horizon", HORIZON_SHARDS, horizon_error, args.require_horizon, args.optional_horizon),
-        ("FFmpeg", FFMPEG_SHARDS, ffmpeg_error, args.require_ffmpeg, args.optional_ffmpeg),
-    ):
-        if required or optional or any((spool / shard).is_dir() for shard in shards):
-            if error := verify(spool):
-                if required:
-                    raise SystemExit(error)
-                print(f"::warning::{name} update omitted. {error}", file=sys.stderr)
-                omitted.update(shards)
+    if args.require_ffmpeg or args.optional_ffmpeg or any((spool / shard).is_dir() for shard in FFMPEG_SHARDS):
+        if error := ffmpeg_error(spool):
+            if args.require_ffmpeg:
+                raise SystemExit(error)
+            print(f"::warning::FFmpeg update omitted. {error}", file=sys.stderr)
+            omitted.update(FFMPEG_SHARDS)
     stray = [str(p.relative_to(spool)) for p in spool.rglob("*.apk")
              if architecture(p.parent.name) is None and p.relative_to(spool).parts[0] not in omitted]
     if stray:

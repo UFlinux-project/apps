@@ -15,7 +15,7 @@ name: Check for upstream updates
 # list, a recipe's helper script - releases a full build instead.
 #
 # Packages with a pinner script are checked in one run and get one commit, tag
-# and matrix run. Hylki, Horizon Free and Mission Center track stable tagged
+# and matrix run. Hylki and Mission Center track stable tagged
 # releases. The other pinners follow the head of each upstream default branch.
 #
 # The tag names a repository release, not an app version: the apps move
@@ -87,15 +87,6 @@ jobs:
           python3 scripts/update-software.py >>"$log" 2>&1 || status=$?
           python3 scripts/update-mission-center.py >>"$log" 2>&1 || status=$?
           python3 scripts/update-hylki.py >>"$log" 2>&1 || status=$?
-          horizon_log="$RUNNER_TEMP/update-horizonmc.log"
-          if python3 scripts/update-horizonmc.py >"$horizon_log" 2>&1; then
-            cat "$horizon_log" >>"$log"
-          else
-            cat "$horizon_log"
-            echo "::warning::Could not check the Horizon Free release. Keeping the current horizonmc pin."
-            echo "Horizon Free could not be checked. The existing horizonmc pin was kept." \
-              >> "$GITHUB_STEP_SUMMARY"
-          fi
           cat "$log"
 
           if [ "$status" -ne 0 ]; then
