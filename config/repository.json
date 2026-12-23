@@ -9,6 +9,7 @@
       "community"
     ]
   },
+  "distribution_url": "https://repo.uflinux.org/apk/v3.25/uflinux",
   "origin": "uflinux-apps",
   "repository_path": "apk/v3.25/uflinux",
   "signing_key_id": "uflinux-2026.ec384.pub",

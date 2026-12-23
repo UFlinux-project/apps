@@ -100,8 +100,8 @@ train_gui() {
 	export UFLINUX_SOFTWARE_REFRESH_HELPER="$helper"
 
 	# shellcheck disable=SC1091
-	. /usr/libexec/pila-headless.sh
-	pila_headless_start "" "$scratch/compositor.log"
+	. /usr/libexec/uflinux-headless.sh
+	uflinux_headless_start "" "$scratch/compositor.log"
 
 	app_path=/org/uflinux/Software
 	path=$app_path/window/1

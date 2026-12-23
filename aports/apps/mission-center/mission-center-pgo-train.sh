@@ -211,8 +211,8 @@ if [ "$train_ui" = 1 ]; then
     gset performance-show-gpus true
 
     # shellcheck disable=SC1091
-    . /usr/libexec/pila-headless.sh
-    pila_headless_start "" "$scratch/compositor.log"
+    . /usr/libexec/uflinux-headless.sh
+    uflinux_headless_start "" "$scratch/compositor.log"
 
     "$binary" >"$scratch/app.log" 2>&1 &
     app=$!

@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=22
+pkgrel=25
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -35,7 +35,7 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 	$pkgname-system:system $pkgname-vaapi:vaapi"
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
-_commit="c3b414692ce539263d52de0bdf23b8dcb53df3c5"
+_commit="6e2547b6aeae932f62ebd4878866289420b9dc4b"
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
@@ -186,8 +186,8 @@ package() {
 
 server() {
 	pkgdesc="Per-user RDP session process for UFLinux Remote Desktop Services"
-	# Match the Pila launcher, configuration migration and audio policy.
-	depends="$pkgname=$pkgver-r$pkgrel wayland pila>=0.15.0-r1 xkbcli wl-clipboard pulseaudio-utils uflinux-defaults>=0.1.0-r59 uflinux-desktop>=0.1.0-r44 dbus pipewire pipewire-pulse wireplumber wireplumber-logind"
+	# Match the Mutter launcher, capture and audio policy.
+	depends="$pkgname=$pkgver-r$pkgrel wayland uflinux-compositor gst-plugin-pipewire gst-plugins-base xkbcli wl-clipboard pulseaudio-utils uflinux-defaults>=0.1.0-r112 uflinux-desktop>=0.1.0-r101 dbus pipewire pipewire-pulse wireplumber wireplumber-logind"
 	amove usr/libexec/uflinux-rdp-session
 	if [ -f "$pkgdir/usr/libexec/uflinux-moonlight-session" ]; then
 		provides="$pkgname-moonlight-session=$pkgver-r$pkgrel"
@@ -215,5 +215,5 @@ vaapi() {
 }
 
 sha512sums="
-499b942f7709d9eca9a0eaeed20ac50477a4bc0f1b1971befac0a42ff32c5bad094f220f5fb131374c6df7cc689227e708d163c87004c8468b27347b56a02ab5  uflinux-rds-c3b414692ce539263d52de0bdf23b8dcb53df3c5.tar.gz
+32a2d22a9f3229ee13baae8673fb6a0f730d361b298a747ab877df20c80a171640281eaf56b5376aa415f659a8f4d2a7782beb383ad7042e75b06a0ec415c4e4  uflinux-rds-6e2547b6aeae932f62ebd4878866289420b9dc4b.tar.gz
 "

@@ -140,8 +140,10 @@ Useful details:
   `uflinux-rds` and
   `uflinux-software` train their executables with a PGO and BOLT pipeline. The build first compiles
   the pinned `llvm23-bolt` build-tool recipe locally; it is not published as an
-  app. Training uses a headless compositor and private D-Bus sessions, and
-  checks the optimized executables before packaging. Mission Center builds the
+  app. GTK training uses the signed `uflinux-compositor` package built by
+  the UFlinux distribution. Until that package is published for the target,
+  the GTK apps use regular release builds. Training uses private D-Bus
+  sessions and checks the optimized executables before packaging. Mission Center builds the
   gatherer first and trains it on its own, then trains the UI, which spawns that
   gatherer. Remote Desktop trains all five daemons and the control client by
   starting the broker, logging in through the web gateway and opening a headless

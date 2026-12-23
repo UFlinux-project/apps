@@ -6,14 +6,14 @@ exception is `uflinux-webbrowser`: it has no recipe, it is pinned in
 bumping it is one command rather than a recipe change - see
 [webbrowser.md](webbrowser.md).
 
-## Transition to Pila
+## Headless training
 
-The pinned Files, Software and Remote Desktop sources need the local
-`uflinux-pila.patch` files. When a new pin includes the corresponding change,
-remove that recipe's patch from disk, `source` and `sha512sums` together.
-Run `python3 scripts/check-distfiles.py` and test the build against the new pin.
-Keep the private Pila training package in `aports/build-tools/pila` aligned
-with the distribution's source, patches and headless helper.
+The distribution builds `uflinux-compositor` from its own
+`aports/uflinux-compositor` recipe. GTK applications that need it for
+training should declare it in their PGO build dependencies. The Apps
+builder fetches the signed package from the distribution feed. Until the
+package is available for the target architecture, those GTK applications
+use their regular release builds. Remote Desktop training is independent.
 
 ## Bumping a version
 
@@ -148,7 +148,7 @@ a checksum. The rules that apply to any recipe here:
   home directory bind mount).
 - A Rust package may take profile-guided optimization followed by a BOLT layout
   rewrite, and the three GTK ones do. The gate is a `case "$CARCH:${PKGNAME_PGO:-1}"`
-  on `x86_64:1|aarch64:1`, which adds `llvm23 llvm23-bolt pila font-dejavu
+  on `x86_64:1|aarch64:1`, which adds `llvm23 llvm23-bolt uflinux-compositor font-dejavu
   coreutils` to `makedepends`: collecting a profile means running the instrumented
   binary, and the two emulated architectures build under qemu-user, where neither
   `perf record` nor BOLT follows the program. `scripts/build.py` computes the same

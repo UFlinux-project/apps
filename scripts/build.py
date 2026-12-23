@@ -495,6 +495,25 @@ class Build:
 
     # -- stages -------------------------------------------------------------
 
+    def install_training_compositor(self):
+        # Only the compositor comes from UFlinux. Keep the main dependency
+        # resolver on Alpine, even when the distribution publishes overrides.
+        feed = "/tmp/uflinux-training.repositories"
+        self.write(feed, f"v3 {CONFIG['distribution_url']}\n")
+        apk = ("apk", "--repositories-file", feed, "--keys-dir", "/project/keys", "--no-cache")
+        available = self.chroot(*apk, "list", "--available", "uflinux-compositor",
+                                stdout=subprocess.PIPE)
+        if not available.stdout.strip():
+            print("uflinux-compositor is not published for this architecture. "
+                  "Building GTK applications without PGO and BOLT.", flush=True)
+            return False
+        key = CONFIG["signing_key_id"]
+        shutil.copy2(PROJECT / "keys" / key, self.root / "etc/apk/keys" / key)
+        self.chroot(*apk, "fetch", "--output", "/project", "uflinux-compositor")
+        package, = (self.root / "project").glob("uflinux-compositor-[0-9]*.apk")
+        self.chroot("apk", "add", "/project/" + package.name)
+        return True
+
     def stage_packages(self):
         self.unpack()
         with self.mounted():
@@ -585,34 +604,26 @@ class Build:
             # repositories, and every hand-written recipe that uses it - Files,
             # Mission Center, the software centre, Remote Desktop - installs it.
             pgo = not emulated and self.arch in {"x86_64", "aarch64"}
-            if pgo and "uflinux-files" in self.args.selected():
+            selected = set(self.args.selected())
+            gtk_pgo = (pgo and bool(selected & {"uflinux-files", "mission-center", "uflinux-software"})
+                       and self.install_training_compositor())
+            rds_pgo = pgo and "uflinux-rds" in selected
+            if gtk_pgo and "uflinux-files" in selected:
                 # The chroot has no login session to create the builder's runtime directory.
                 self.chroot("install", "-d", "-m", "0700", "-o", "builder", "-g", "builder",
                             "/run/user/1000")
             pgo_env = {
-                "UFLINUX_FILES_PGO": "1" if pgo else "0",
-                "MISSION_CENTER_PGO": "1" if pgo else "0",
-                "UFLINUX_RDS_PGO": "1" if pgo else "0",
-                "UFLINUX_SOFTWARE_PGO": "1" if pgo else "0",
+                "UFLINUX_FILES_PGO": "1" if gtk_pgo else "0",
+                "MISSION_CENTER_PGO": "1" if gtk_pgo else "0",
+                "UFLINUX_RDS_PGO": "1" if rds_pgo else "0",
+                "UFLINUX_SOFTWARE_PGO": "1" if gtk_pgo else "0",
             }
-            if pgo and ({"uflinux-files", "mission-center", "uflinux-rds",
-                         "uflinux-software"} & set(self.args.selected())):
+            if gtk_pgo or rds_pgo:
                 directory = "cd /project/aports/build-tools/llvm23-bolt && "
                 self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
                 try:
                     self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild")
                     self.chroot("sh", "-ec", "apk add /home/builder/packages/build-tools/*/llvm23-bolt-*.apk")
-                finally:
-                    self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
-            # This private compositor package supplies the same headless
-            # backend and launcher as the desktop before its index is available.
-            if pgo and ({"uflinux-files", "mission-center", "uflinux-software"}
-                        & set(self.args.selected())):
-                directory = "cd /project/aports/build-tools/pila && "
-                self.chroot("sh", "-ec", directory + "abuild -F deps", extra_env={"SUDO_APK": "apk"})
-                try:
-                    self.chroot("su", "-s", "/bin/sh", "builder", "-c", directory + "abuild")
-                    self.chroot("sh", "-ec", "apk add /home/builder/packages/build-tools/*/pila-[0-9]*.apk")
                 finally:
                     self.chroot("sh", "-ec", directory + "abuild -F undeps", extra_env={"SUDO_APK": "apk"})
             try:
@@ -692,6 +703,8 @@ class Build:
             smoke=$(mktemp -d)
             trap 'rm -rf "$smoke"; apk del .ffmpeg-smoke' EXIT
             ffmpeg -hide_banner -buildconf
+            ffmpeg -hide_banner -decoders | grep -w vp9_v4l2m2m
+            ffmpeg -hide_banner -encoders | grep -w hevc_v4l2m2m
             case $(apk --print-arch) in
                 x86_64)
                     ffmpeg -hide_banner -encoders | grep -w h264_nvenc

@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=30
+pkgrel=32
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -79,11 +79,11 @@ case "$CARCH:${UFLINUX_SOFTWARE_PGO:-1}" in
 	x86_64:1 | aarch64:1)
 		# llvm23 and llvm23-bolt: the instrumented build is LLVM's, and the layout
 		# rewrite is llvm-bolt's, both from the same release so the profiles agree.
-		# pila, font-dejavu: the headless compositor and the font the GUI training
+		# uflinux-compositor, font-dejavu: the headless compositor and the font the GUI training
 		# run paints with. coreutils: `realpath` and `timeout`, which busybox's
 		# applets do not cover. dbus: dbus-run-session and gdbus, the bus the window
 		# is driven over.
-		makedepends="$makedepends llvm23 llvm23-bolt pila font-dejavu coreutils dbus"
+		makedepends="$makedepends llvm23 llvm23-bolt uflinux-compositor font-dejavu coreutils dbus"
 		_pgo=true
 		;;
 esac
@@ -92,7 +92,7 @@ esac
 # and the archive's hash in the sha512sums at the foot of this file, when the
 # store's default branch moves. The other hashes cover files shipped by this
 # repository.
-_commit="4aa1107acd0a03d516f192582d24ed28a8ea1cd1"
+_commit="0c70dbec4c7a0ae760f9104f645b6d9c1ba61697"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
@@ -267,8 +267,8 @@ data() {
 # an older pin, and scripts/update-software.py rewrites the first line and only
 # the first line when that pin moves.
 sha512sums="
-07a54bad12bb7bbc87a3afb14abd85ad8ce3ab706b6e3556e10955b4c8782a5c082512d5b941ef9b86a3be7e803e3640ac7099daf0e58e2fbad0a7c23509d6db  uflinux-software-4aa1107acd0a03d516f192582d24ed28a8ea1cd1.tar.gz
-1ad549ffed3bfd83c32754fc60d979646b5f70fe270a500c98bfddb2216c036191c1ed3e039698f6989475d3121e9ceeb63b45658aa5d5ae64afbb1376f96dd7  uflinux-software-pgo-build.sh
-4609c7029488ca0661093fed69acbd64015517be78242c1101b3402f713302ff90d65ddb0c3d6dbcac933b620bf370a63cbd6672b34cad6bbdb97213a832a937  uflinux-software-pgo-train.sh
-5ce64a1f693b218558b41d4e35c3f8905fb7fc6cc7ae8593cc60d0648889f63005956f6c93314802023e32d5c5749526047efc33e86baf0feaa90014aa41cc5c  uflinux-software-pgo-driver.py
+02a5f222d248e086d301e628a58463459e1a8b891ef6e13f912efb11e22a57e6d2b8db3acb5856acc8926c24250f2a534bf0d19d926e69434b33698e70d626ab  uflinux-software-0c70dbec4c7a0ae760f9104f645b6d9c1ba61697.tar.gz
+e5b238cc79294924c3930483897e2031cdd3b97b464d21f276d0320290f6326c204080ee356354a8319e7c7507f5dba89e519eab86bd7fbda5251b1eb1006f75  uflinux-software-pgo-build.sh
+ea598ffb48fb2a95fdbd5c0ab5ea75bb76773437c31638694cb170172eea1bff28d0d1a4c08606afeaaa2771fce18d8a0ceecd1137e270feda3eeb71e292482c  uflinux-software-pgo-train.sh
+ce9403aded34516aeedeb33d2a25124fa620339f2a5c8fdc1cc01f529b2c2ef7853012ee5c5d3133eaddc4cc2c94fa4249042fca1e27b98c842c3c1ce9f22e86  uflinux-software-pgo-driver.py
 "

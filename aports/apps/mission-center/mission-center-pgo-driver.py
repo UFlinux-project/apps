@@ -16,7 +16,7 @@ NVTOP = '3d4a953da02bc18886734613bb9f60ff80669de7.tar.gz'
 BINARIES = [('magpie', 'magpie', 'missioncenter-magpie', 'magpie'),
             ('missioncenter', 'missioncenter', 'missioncenter', 'ui')]
 TOOLS = ['id', 'rustc', 'cargo', 'cargo-pgo', 'cargo-auditable', 'llvm-bolt', 'merge-fdata',
-         'pila', 'dbus-run-session', 'gdbus', 'timeout', 'python3']
+         'uflinux-compositor', 'dbus-run-session', 'gdbus', 'timeout', 'python3']
 MOCK = '''#!/usr/bin/env python3
 import os, pathlib, subprocess, sys
 p = pathlib.Path

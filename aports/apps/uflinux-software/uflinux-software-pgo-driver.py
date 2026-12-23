@@ -24,7 +24,7 @@ DRIVER = HERE / 'uflinux-software-pgo-build.sh'
 BINARIES = ['uflinux-software-refresh', 'uflinux-software']
 # python3 is deliberately absent: the mocks are python, and they resolve their interpreter from
 # PATH, so mocking it would mean a tool that runs itself and does nothing.
-TOOLS = ['cargo', 'cargo-pgo', 'llvm-bolt', 'merge-fdata', 'pila', 'dbus-run-session',
+TOOLS = ['cargo', 'cargo-pgo', 'llvm-bolt', 'merge-fdata', 'uflinux-compositor', 'dbus-run-session',
          'gdbus', 'timeout', 'rustc', 'id']
 
 # One file, installed under each tool's name, answering only what the build script asks it.
