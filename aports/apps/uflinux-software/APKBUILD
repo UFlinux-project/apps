@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=34
+pkgrel=35
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -92,7 +92,7 @@ esac
 # and the archive's hash in the sha512sums at the foot of this file, when the
 # store's default branch moves. The other hashes cover files shipped by this
 # repository.
-_commit="c675a37c502b7635c816c02e299744bd60df2972"
+_commit="986261d9ac46cb7058b428b963589369ba7b5631"
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	uflinux-software-pgo-build.sh
@@ -267,7 +267,7 @@ data() {
 # an older pin, and scripts/update-software.py rewrites the first line and only
 # the first line when that pin moves.
 sha512sums="
-a12eee38239d3f8770a1dba4a265e68dcd8688fe4ae1da59185adad4844fb1061604ef1335eae96b44cf0f7b9cf3eb96767fba16a3a939cb4b965192a718e966  uflinux-software-c675a37c502b7635c816c02e299744bd60df2972.tar.gz
+37515d95b939c86034860cbe00c91eaf3ed8def475112d7eedd5fde13386c2c23bb74e8bf52e251c0e62770f47d77818a3e145a85ba811451c6a4d76d7335666  uflinux-software-986261d9ac46cb7058b428b963589369ba7b5631.tar.gz
 e5b238cc79294924c3930483897e2031cdd3b97b464d21f276d0320290f6326c204080ee356354a8319e7c7507f5dba89e519eab86bd7fbda5251b1eb1006f75  uflinux-software-pgo-build.sh
 ea598ffb48fb2a95fdbd5c0ab5ea75bb76773437c31638694cb170172eea1bff28d0d1a4c08606afeaaa2771fce18d8a0ceecd1137e270feda3eeb71e292482c  uflinux-software-pgo-train.sh
 ce9403aded34516aeedeb33d2a25124fa620339f2a5c8fdc1cc01f529b2c2ef7853012ee5c5d3133eaddc4cc2c94fa4249042fca1e27b98c842c3c1ce9f22e86  uflinux-software-pgo-driver.py
