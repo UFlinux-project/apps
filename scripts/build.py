@@ -616,6 +616,7 @@ class Build:
                 "UFLINUX_FILES_PGO": "1" if gtk_pgo else "0",
                 "MISSION_CENTER_PGO": "1" if gtk_pgo else "0",
                 "UFLINUX_RDS_PGO": "1" if rds_pgo else "0",
+                "UFLINUX_RDS_SKIP_EMULATED_TESTS": "1" if emulated and self.arch == "riscv64" else "0",
                 "UFLINUX_SOFTWARE_PGO": "1" if gtk_pgo else "0",
             }
             if gtk_pgo or rds_pgo:

@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=26
+pkgrel=27
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -46,20 +46,6 @@ case "$CARCH:${UFLINUX_RDS_PGO:-1}" in
 	x86_64:1|aarch64:1)
 		makedepends="$makedepends llvm23 llvm23-bolt dbus coreutils"
 		_pgo=true ;;
-	riscv64:*)
-		# Emulated, and the largest workspace here: the last release took six hours
-		# and one minute and GitHub ends a job at six hours. Size optimisation with no
-		# cross-crate LTO is what scripts/build.py already exports for an emulated
-		# shard and what this workspace's own [profile.release] asks for today, so
-		# those two lines are assigned rather than trusted: every instruction this
-		# compiler emits is interpreted again by qemu, which means the cost of an
-		# optimization pass is paid twice and the second copy is the slow one. An
-		# upstream manifest that later asks for opt-level 3 must not be able to put
-		# this architecture over the limit, and riscv64 is where an image is built
-		# rather than where one is measured.
-		CARGO_PROFILE_RELEASE_OPT_LEVEL=s
-		CARGO_PROFILE_RELEASE_LTO=thin
-		_pgo=false ;;
 	*) _pgo=false ;;
 esac
 export CARGO_INCREMENTAL=0
@@ -84,7 +70,7 @@ prepare() {
 	cargo fetch --locked --target="$CTARGET" --target wasm32-unknown-unknown
 	# The gateway embeds the client with include_bytes!, so it has to exist before
 	# anything is compiled.
-	sh scripts/build-wasm.sh
+	CARGO_PROFILE_RELEASE_DEBUG=0 sh scripts/build-wasm.sh || return 1
 	if $_pgo; then
 		# cargo-pgo is not packaged for Alpine, so it is built per build, and the
 		# BOLT tools it wants are llvm23-bolt's, already installed by the build
@@ -147,6 +133,12 @@ build() {
 }
 
 check() {
+	if [ "${UFLINUX_RDS_SKIP_EMULATED_TESTS:-0}" = 1 ]; then
+		# The release compiled in five hours under RISC-V emulation, then
+		# recompiling the workspace for tests exhausted the hosted runner limit.
+		# Native shards still run the workspace test suite.
+		return 0
+	fi
 	cargo test --workspace --frozen --features "$_rds_features"
 }
 

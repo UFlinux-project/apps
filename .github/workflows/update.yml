@@ -24,11 +24,8 @@ name: Check for upstream updates
 # build.yml's `v[0-9]+.[0-9]+.[0-9]+` rule accepts, what sorts correctly, and
 # what cannot collide with an earlier tag of its own.
 #
-# The release is not gated on a human, so a bump that fails to build lands on
-# main and turns the matrix run red. Publication no longer waits for every
-# shard: the packages that built are published, and a package whose shard failed
-# keeps the version already published. That is the trade for an update reaching
-# clients without anyone shepherding it.
+# The update commit lands on main before the build. The published feed advances
+# only after every selected package builds on all four architectures.
 
 on:
   schedule:
@@ -253,8 +250,8 @@ jobs:
             echo
             echo "Tagged \`$tag\` and started **Build and publish apps** for it."
             echo
-            if [ -n "$packages" ]; then
-              echo "Rebuilding: \`$(echo "$packages" | tr ',' ' ')\`. The rest of the" \
+            if [ -n "$UPDATED_PACKAGES" ]; then
+              echo "Rebuilding: \`${UPDATED_PACKAGES//,/ }\`. The rest of the" \
                 "repository is carried over from the current deployment."
               echo
             fi

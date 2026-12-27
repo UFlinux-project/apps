@@ -28,9 +28,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}
-  # Scheduled refreshes and scoped repairs must let active builds finish.
-  cancel-in-progress: ${{ github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.packages != '') }}
+  group: build-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && 'smoke' || 'release') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) }}
 
 jobs:
   checks:
@@ -269,6 +268,7 @@ jobs:
           key: apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             apps-v3-${{ matrix.arch }}-${{ matrix.package }}-${{ needs.checks.outputs.cache }}-
+            apps-v3-${{ matrix.arch }}-${{ matrix.package }}-
       - name: Build
         run: |
           # Keep chroot mounts and compiler processes scoped to the build.
@@ -304,7 +304,7 @@ jobs:
 
   collect:
     environment: apk-signing
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.publish == 'true' }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.checks.outputs.publish == 'true' && (needs.compile.result == 'success' || needs.checks.outputs.expect == 'uflinux-webbrowser') }}
     needs: [checks, compile]
     runs-on: ubuntu-26.04
     steps:
@@ -325,8 +325,7 @@ jobs:
         run: |
           args=()
           case ",$EXPECTED_PACKAGES," in
-            ,ffmpeg,) args+=(--require-ffmpeg) ;;
-            *,ffmpeg,*) args+=(--optional-ffmpeg) ;;
+            *,ffmpeg,*) args+=(--require-ffmpeg) ;;
           esac
           python3 scripts/collect-packages.py "${args[@]}"
       - name: Prepare every architecture for a browser-only update
@@ -360,8 +359,6 @@ jobs:
 
   publish:
     needs: [checks, collect]
-    # Collect runs only for publishable builds. Keep successful shards
-    # publishable even if a sibling failed, as with the previous Pages job.
     if: ${{ !cancelled() && needs.collect.result == 'success' }}
     uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@dcfe4d7aec50351d93b579f1822cb445374dc824 # Unified APK feed
     with:
