@@ -62,14 +62,7 @@ def digest(path, algorithm="sha512"):
 
 
 def architecture(name):
-    """The architecture an asset's name claims.
-
-    Not taken from .PKGINFO, because three of the four packages are architecture
-    neutral and say `noarch` there: a release is a flat directory, so the only
-    thing that distinguishes the x86_64 copy of the internationalization data
-    from the aarch64 one is the file name. Inside a repository the directory
-    already says it, which is why the spooled file loses the suffix.
-    """
+    """Read the architecture suffix from a signed release asset name."""
     if not name.endswith(SUFFIX):
         raise SystemExit(f"{name}: not an APK asset")
     return name[:-len(SUFFIX)].rsplit(".", 1)[1]
@@ -139,6 +132,16 @@ def release(repository, tag, token):
     return body, assets, base, urls
 
 
+def browser_packages(packages):
+    """The native browser ships its translations and codec policy in one APK."""
+    name = "uflinux-webbrowser"
+    if set(packages) != {name}:
+        raise SystemExit("a CEF release must contain only the native browser package")
+    arches = set(json.loads((PROJECT / "config/architectures.json").read_text()))
+    if set(packages[name]["arches"]) != arches:
+        raise SystemExit("a CEF release must cover every UFLinux architecture")
+
+
 def cmd_update(args):
     """Rewrite the lock file from a release of the browser repository."""
     config = configuration()
@@ -157,7 +160,10 @@ def cmd_update(args):
             asset = verified(name, key, directory, urls, token)
             apk = asset
             arch = architecture(name)
-            package, version = checked(name, package_info(apk), arch, config)
+            fields = package_info(apk)
+            package, version = checked(name, fields, arch, config)
+            if fields["arch"] != arch:
+                raise SystemExit(f"{name} must be a native APK")
             entry = packages.setdefault(package, {"version": version, "arches": {}})
             if entry["version"] != version:
                 raise SystemExit(f"{package}: {arch} is at {version}, another "
@@ -171,14 +177,12 @@ def cmd_update(args):
             print(f"{package:34} {arch:8} {asset.stat().st_size / 2**20:7.1f} MiB")
     if not packages:
         raise SystemExit(f"release {args.release} publishes no APKs to republish")
-    missing = set(config["packages"]) - set(packages)
-    if missing:
-        raise SystemExit(f"release {args.release} is missing " + " ".join(sorted(missing)))
+    browser_packages(packages)
     config.update({"release": args.release, "release_url": body["html_url"],
-                   "download_base": base, "packages": packages,
-                   # Every package in one release is at one version, and that
-                   # version is Firefox's own plus the -rN suffix abuild appends.
-                   "firefox": next(iter(packages.values()))["version"].split("-r")[0]})
+                   "download_base": base, "packages": packages})
+    version = next(iter(packages.values()))["version"].split("-r")[0]
+    config.pop("firefox", None)
+    config.update({"engine": "cef", "chromium": version})
     # Recording a release that can be indexed here is what ending a hold means;
     # leaving the note behind would say the repository publishes no browser while
     # the record two lines below lists four architectures of it.
@@ -303,6 +307,7 @@ def main(argv=None):
     update = commands.add_parser("update", help="record a release in the lock file")
     update.add_argument("--release", required=True, help="release tag to record, e.g. v161.0")
     update.add_argument("--token", help="GitHub token; defaults to $GITHUB_TOKEN")
+    update.add_argument("--engine", choices=("cef",), help=argparse.SUPPRESS)
     update.add_argument("--skip", default="-dbg",
                         help="leave out assets whose name contains this")
     update.set_defaults(function=cmd_update)
