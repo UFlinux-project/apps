@@ -17,6 +17,10 @@ PROJECT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT / "config" / "webbrowser.json"
 API = "https://api.github.com"
 SUFFIX = ".apk"
+BROWSER = "uflinux-webbrowser"
+NATIVE = {"x86_64", "aarch64"}
+FIREFOX = {"ppc64le", "riscv64"}
+FIREFOX_PACKAGES = {BROWSER, BROWSER + "-intl", BROWSER + "-ublock", BROWSER + "-codec-filter"}
 # What has to be there before an APK is worth indexing. .PKGINFO's `pkgver`
 # already carries the -rN release.
 IDENTITY = ("pkgname", "pkgver", "arch", "origin")
@@ -73,15 +77,15 @@ def package_info(path):
     return apk3.metadata(path)
 
 
-def checked(name, fields, arch, config):
+def checked(name, fields, arch, origin):
     """Fail unless an asset really is the package and architecture its name says."""
     if fields["arch"] not in ("noarch", arch):
         raise SystemExit(f"{name}: .PKGINFO says {fields['arch']}, not {arch}")
     if not name.startswith(f"{fields['pkgname']}-{fields['pkgver']}."):
         raise SystemExit(f"{name}: .PKGINFO says {fields['pkgname']}-{fields['pkgver']}")
-    if fields["origin"] != config["origin"]:
+    if fields["origin"] != origin:
         raise SystemExit(f"{name}: origin is {fields['origin']}, "
-                         f"not {config['origin']}")
+                         f"expected {origin}")
     return fields["pkgname"], fields["pkgver"]
 
 
@@ -132,14 +136,47 @@ def release(repository, tag, token):
     return body, assets, base, urls
 
 
-def browser_packages(packages):
-    """The native browser ships its translations and codec policy in one APK."""
-    name = "uflinux-webbrowser"
-    if set(packages) != {name}:
-        raise SystemExit("a CEF release must contain only the native browser package")
-    arches = set(json.loads((PROJECT / "config/architectures.json").read_text()))
-    if set(packages[name]["arches"]) != arches:
-        raise SystemExit("a CEF release must cover every UFLinux architecture")
+def architectures():
+    return set(json.loads((PROJECT / "config/architectures.json").read_text()))
+
+
+def browser_packages(packages, targets):
+    """The new browser ships as one native package per selected architecture."""
+    if set(packages) != {BROWSER} or set(packages[BROWSER]["arches"]) != targets:
+        raise SystemExit(f"expected only {BROWSER} for {', '.join(sorted(targets))}")
+
+
+def firefox_pins(config):
+    """Keep the original signed Firefox release across successive native updates."""
+    old = config.get("legacy", config)
+    if not old.get("firefox") or set(old["packages"]) != FIREFOX_PACKAGES:
+        raise SystemExit("a two-target update requires the existing Firefox release")
+    legacy = {key: old[key] for key in ("firefox", "release", "release_url", "download_base")}
+    legacy["packages"] = {}
+    for package, entry in old["packages"].items():
+        if not FIREFOX <= set(entry["arches"]):
+            raise SystemExit(f"missing Firefox pins for {package}")
+        legacy["packages"][package] = {
+            "version": entry["version"],
+            "arches": {arch: entry["arches"][arch] for arch in sorted(FIREFOX)},
+        }
+    return legacy
+
+
+def sources(config):
+    """Require one complete browser stack on each architecture before any download."""
+    arches = architectures()
+    if "legacy" in config:
+        browser_packages(config["packages"], NATIVE)
+        if arches != NATIVE | FIREFOX or firefox_pins(config) != config["legacy"]:
+            raise SystemExit("invalid Firefox architecture or package selection")
+        return [config, config["legacy"]]
+    expected = FIREFOX_PACKAGES if "firefox" in config else {BROWSER}
+    if set(config["packages"]) != expected or any(
+        set(entry["arches"]) != arches for entry in config["packages"].values()
+    ):
+        raise SystemExit("browser release does not cover every architecture")
+    return [config]
 
 
 def cmd_update(args):
@@ -161,13 +198,15 @@ def cmd_update(args):
             apk = asset
             arch = architecture(name)
             fields = package_info(apk)
-            package, version = checked(name, fields, arch, config)
+            package, version = checked(name, fields, arch, config["origin"])
             if fields["arch"] != arch:
                 raise SystemExit(f"{name} must be a native APK")
             entry = packages.setdefault(package, {"version": version, "arches": {}})
             if entry["version"] != version:
                 raise SystemExit(f"{package}: {arch} is at {version}, another "
                                  f"architecture at {entry['version']}")
+            if arch in entry["arches"]:
+                raise SystemExit(f"duplicate {package} package for {arch}")
             entry["arches"][arch] = {
                 "asset": name,
                 "sha512": digest(asset),
@@ -177,16 +216,23 @@ def cmd_update(args):
             print(f"{package:34} {arch:8} {asset.stat().st_size / 2**20:7.1f} MiB")
     if not packages:
         raise SystemExit(f"release {args.release} publishes no APKs to republish")
-    browser_packages(packages)
+    browser_packages(packages, NATIVE if args.native_pair else architectures())
+    if args.native_pair:
+        config["legacy"] = firefox_pins(config)
+    else:
+        config.pop("legacy", None)
     config.update({"release": args.release, "release_url": body["html_url"],
                    "download_base": base, "packages": packages})
     version = next(iter(packages.values()))["version"].split("-r")[0]
     config.pop("firefox", None)
-    config.update({"engine": "cef", "chromium": version})
+    if "_pre" in version and not args.native_pair:
+        raise SystemExit("preview builds require --native-pair")
+    config.update({"engine": "cef", "chromium": version.split("_")[0]})
     # Recording a release that can be indexed here is what ending a hold means;
     # leaving the note behind would say the repository publishes no browser while
     # the record two lines below lists four architectures of it.
     config.pop("hold", None)
+    sources(config)
     CONFIG.write_text(json.dumps(config, indent=2) + "\n")
     print(f"recorded {sum(len(entry['arches']) for entry in packages.values())} APKs "
           f"from {args.release} in {CONFIG.relative_to(PROJECT)}")
@@ -212,8 +258,12 @@ def cmd_check(args):
         print(f"web browser on hold, so this repository indexes none: "
               f"{config['hold']}")
         return
-    arches = set(json.loads((PROJECT / "config/architectures.json").read_text()))
-    body, assets, base, _ = release(config["repository"], config["release"], token)
+    for source in sources(config):
+        check_release(config["repository"], source, token, key)
+
+
+def check_release(repository, config, token, key):
+    body, assets, base, _ = release(repository, config["release"], token)
     if body.get("draft"):
         raise SystemExit(f"{config['release']} is still a draft: GitHub answers an "
                          f"anonymous GET of its assets with 404, so a build could "
@@ -227,16 +277,13 @@ def cmd_check(args):
         raise SystemExit(f"{CONFIG.name} records no APKs; run webbrowser-release.py "
                          f"update --release {config['release']}")
     for (name, arch), record in sorted(recorded.items()):
-        if name not in assets:
+        if name not in assets or name + ".sig" not in assets:
             raise SystemExit(f"{name}: the {config['release']} release no longer "
-                             "publishes this asset")
+                             "publishes this asset and signature")
         if assets[name]["size"] != record["size"]:
             raise SystemExit(f"{name}: the release publishes {assets[name]['size']} "
                              f"bytes, the record was made from {record['size']}; the "
                              "asset was replaced, run webbrowser-release.py update")
-        if arch not in arches:
-            raise SystemExit(f"{name}: {arch} is not an architecture this repository "
-                             "indexes")
     print(f"{config['release']} publishes {len(recorded)} web browser APKs for "
           f"{', '.join(sorted({arch for _, arch in recorded}))}, "
           f"signed by {key.name}")
@@ -250,16 +297,30 @@ def cmd_fetch(args):
     if not key.is_file():
         raise SystemExit(f"{config['signing_key']}: the browser's public key is missing")
     if not config.get("packages") and on_hold(config):
+        if args.all_arches:
+            raise SystemExit("cannot publish a browser-only update while the browser is on hold")
         # The publication loses nothing by this: an index without a browser is
         # what the hold in the record says this release publishes.
         print(f"web browser on hold, so nothing to fetch: {config['hold']}")
         return
+    releases = sources(config)
     spool = Path(args.to)
+    if args.all_arches:
+        for arch in architectures():
+            (spool / arch).mkdir(parents=True, exist_ok=True)
     built = sorted(path.name for path in spool.glob("*") if path.is_dir()) \
         if spool.is_dir() else []
     if not built:
         raise SystemExit(f"nothing built under {spool}; run collect-packages.py first")
-    base = args.base or config["download_base"]
+    total = 0
+    for source in releases:
+        base = args.base if source is config and args.base else source["download_base"]
+        total += fetch_release(source, base, config["origin"], token, key, spool, built)
+    if not total:
+        raise SystemExit("no architecture in the spool has a browser build")
+
+
+def fetch_release(config, base, origin, token, key, spool, built):
     urls = {name: f"{base}/{name}"
             for entry in config["packages"].values()
             for record in entry["arches"].values()
@@ -268,9 +329,7 @@ def cmd_fetch(args):
     for package, entry in sorted(config["packages"].items()):
         for arch, record in sorted(entry["arches"].items()):
             if arch not in built:
-                # The browser ships fewer architectures than this repository
-                # builds, so an architecture with no browser build simply does not
-                # get the package rather than failing the whole release.
+                # A local or partial build only needs the selected architectures.
                 print(f"skip {package} for {arch}: this run built no {arch} packages")
                 continue
             with tempfile.TemporaryDirectory() as scratch:
@@ -286,7 +345,7 @@ def cmd_fetch(args):
                     raise SystemExit(f"{record['asset']}: the native APK does "
                                      "not match the record")
                 found, version = checked(record["asset"], package_info(apk),
-                                         arch, config)
+                                         arch, origin)
                 if (found, version) != (package, entry["version"]):
                     raise SystemExit(f"{record['asset']}: .PKGINFO says {found}-{version}, "
                                      f"the record says {package}-{entry['version']}")
@@ -295,9 +354,8 @@ def cmd_fetch(args):
                 total += 1
                 print(f"{destination.relative_to(spool)}  "
                       f"{destination.stat().st_size / 2**20:.1f} MiB")
-    if not total:
-        raise SystemExit("no architecture in the spool has a browser build")
     print(f"republished {total} web browser APKs from {config['release']}")
+    return total
 
 
 def main(argv=None):
@@ -308,6 +366,8 @@ def main(argv=None):
     update.add_argument("--release", required=True, help="release tag to record, e.g. v161.0")
     update.add_argument("--token", help="GitHub token; defaults to $GITHUB_TOKEN")
     update.add_argument("--engine", choices=("cef",), help=argparse.SUPPRESS)
+    update.add_argument("--native-pair", action="store_true",
+                        help="update x86_64 and aarch64 and retain Firefox for ppc64le and riscv64")
     update.add_argument("--skip", default="-dbg",
                         help="leave out assets whose name contains this")
     update.set_defaults(function=cmd_update)
@@ -317,6 +377,8 @@ def main(argv=None):
     fetch = commands.add_parser("fetch", help="verify the recorded APKs into the spool")
     fetch.add_argument("--to", default=str(PROJECT / "out" / "packages"),
                        help="the spool that build.py --stage index reads")
+    fetch.add_argument("--all-arches", action="store_true",
+                       help="populate an empty spool for a browser-only update")
     fetch.add_argument("--base", help="where the assets live; defaults to the record")
     fetch.add_argument("--token", help="GitHub token, for a release not yet published")
     fetch.set_defaults(function=cmd_fetch)

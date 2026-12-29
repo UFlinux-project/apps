@@ -94,6 +94,7 @@ jobs:
             exit 1
           fi
           for script in scripts/*.py; do python3 -m py_compile "$script"; done
+          python3 scripts/test-webbrowser-release.py
           go install github.com/rhysd/actionlint/cmd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca
           # Every workflow, not just the one that publishes: update.yml has the
           # same embedded shell to lint and the same runner labels to check.
@@ -328,22 +329,10 @@ jobs:
             *,ffmpeg,*) args+=(--require-ffmpeg) ;;
           esac
           python3 scripts/collect-packages.py "${args[@]}"
-      - name: Prepare every architecture for a browser-only update
-        if: needs.checks.outputs.expect == 'uflinux-webbrowser'
-        shell: python
-        run: |
-          import json
-          from pathlib import Path
-          arches = set(json.loads(Path("config/architectures.json").read_text()))
-          browser = json.loads(Path("config/webbrowser.json").read_text())
-          if not browser["packages"] or any(set(p["arches"]) != arches for p in browser["packages"].values()):
-              raise SystemExit("Browser-only updates require a complete release for every architecture")
-          for arch in arches:
-              Path("out/packages", arch).mkdir(parents=True, exist_ok=True)
-      - name: Verify the browser release
+      - name: Verify the browser releases and stage the selected packages
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/webbrowser-release.py fetch
+        run: python3 scripts/webbrowser-release.py fetch ${{ needs.checks.outputs.expect == 'uflinux-webbrowser' && '--all-arches' || '' }}
       - name: Sign verified application packages and staging indexes
         env:
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}

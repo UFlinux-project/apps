@@ -1,14 +1,39 @@
 # Importing browser releases
 
 [UFLinux Web Browser](https://github.com/UFlinux-project/uflinux-webbrowser)
-builds Chromium and CEF from source. New releases must supply one signed
-`uflinux-webbrowser` APKv3 package with the codec policy and translations
-for x86_64, aarch64, riscv64 and ppc64le. Each package uses Zstandard level 9
-and carries a native signature and a detached SHA-384 signature.
+produces a single signed APKv3 for each new browser target. Translations and
+the codec probe ship in the APK. Test artifacts have disposable signatures.
+Use the published assets from a protected signing run.
 
-The current signed release remains available to image builds during the transition.
-The update command rejects the previous multi-package layout. Set `TAG` to the
-signed CEF release tag and review the lock changes before committing.
+## Upgrade x86_64 and aarch64
+
+For a `preview` or `native` release, set `TAG` to the published tag and run
+the following in this repository.
+
+```sh
+python3 scripts/webbrowser-release.py update --release "$TAG" --native-pair
+python3 scripts/webbrowser-release.py check
+git diff -- config/webbrowser.json
+```
+
+The importer requires exactly x86_64 and aarch64. The `legacy` entry retains
+the existing Firefox tag, download base, versions and hashes for ppc64le and
+riscv64, including the codec filter, translations and uBlock packages.
+Subsequent pair updates preserve those same pins. If either stack is
+incomplete the importer rejects the update.
+
+Commit the reviewed lock. To update the feed without rebuilding other apps,
+dispatch the apps build with `packages` set to `uflinux-webbrowser`. The
+workflow fetches both releases, checks the detached SHA-384 and native APKv3
+signatures against `keys/uflinux-2026.ec384.pub`, and verifies each package's
+hash, name, version, architecture and origin. Each architecture gets only its
+selected packages. The publisher preserves the signed bytes.
+
+## Promote all four architectures
+
+Once a complete signed source build is available, import it without the
+pair option. This removes the Firefox pins and requires a new native browser
+APK for every architecture.
 
 ```sh
 python3 scripts/webbrowser-release.py update --release "$TAG"
@@ -16,8 +41,5 @@ python3 scripts/webbrowser-release.py check
 git diff -- config/webbrowser.json
 ```
 
-The importer verifies the release with `keys/uflinux-2026.ec384.pub` and checks
-the package identity, architecture and origin. The apps workflow checks the
-locked downloads, preserves their original signed bytes and includes them
-in its signed index. The shared publisher verifies the packages again before
-merging the applications into the unified feed.
+Run `python3 scripts/test-webbrowser-release.py` for offline coverage of the
+transition, repeat updates and incomplete releases.

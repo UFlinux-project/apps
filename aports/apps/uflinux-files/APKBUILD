@@ -12,7 +12,7 @@ pkgname=uflinux-files
 # from the published repository, and apk has to prefer the new file. Maintained
 # by scripts/update-files.py.
 pkgver=0.1.0
-pkgrel=58
+pkgrel=59
 pkgdesc="UFlinux file manager: GTK4 browsing, archives, mounts and search"
 url="https://github.com/UFlinux-project/uflinux-files"
 # Upstream lists the architectures it has tested; this project publishes the set
@@ -54,7 +54,8 @@ _commit="00d5f3ed1d37ce8222a50c56f51ce83db75620fa"
 # GitHub's archive of one commit replaces upstream's hand-made bundle: it
 # carries Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/, data/, docs/,
 # tests/, LICENSE and README.md, and its checksum does not drift.
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+	ai-search.backport"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
@@ -68,6 +69,10 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 
 prepare() {
 	default_prepare
+	# Carry the search client until the upstream pin includes the same protocol.
+	if ! grep -q 'org.uflinux.AI1' crates/uflinux-files/src/ui/search.rs; then
+		patch -p1 < "$srcdir/ai-search.backport"
+	fi
 	# Require upstream picker and on-demand search support.
 	local picker=crates/uflinux-files/src/ui/picker.rs
 	grep -q 'org.uflinux.Files.Picker1' "$picker" || return 1
@@ -191,4 +196,5 @@ mount_helper() {
 # abuild cannot reuse a cached archive from an older pin at the same pkgver.
 sha512sums="
 93e90f554721f0a5c09f72e0d439f02d1e96b588568e7319d1331f61095368f785ad3aa92c5e2976ef4afca6de3e5a063ad5b46807b81b804dbff31cff6984db  uflinux-files-00d5f3ed1d37ce8222a50c56f51ce83db75620fa.tar.gz
+b7a34e851627675439bcf5ae61a6d8acb7951631071bdf7fe3340938f7b5084c1d852e2bc26562f5aa1e7711b75016d34ab12dfed5d7c6be5286301043f1638f  ai-search.backport
 "
