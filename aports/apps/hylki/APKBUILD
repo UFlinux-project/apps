@@ -1,12 +1,12 @@
 # Maintainer: UFLinux <pkg@uflinux.example>
 pkgname=hylki
 pkgver=2.3.2
-pkgrel=0
+pkgrel=1
 pkgdesc="GNOME-native email client"
 url="https://hylki.app/"
 arch="x86_64 aarch64 ppc64le riscv64"
 license="AGPL-3.0-or-later"
-depends="ca-certificates gnome-keyring hicolor-icon-theme shared-mime-info"
+depends="ca-certificates dbus:org.freedesktop.Secrets hicolor-icon-theme shared-mime-info"
 makedepends="cargo cargo-auditable clang23-dev desktop-file-utils gettext-dev glib-dev
 	gtk4.0-dev libadwaita-dev openssl-dev pkgconf poppler-dev wayland-dev webkit2gtk-6.0-dev"
 subpackages="$pkgname-lang"
