@@ -81,9 +81,9 @@ def configuration(arches, event, ref, wanted=""):
     unknown = [arch for arch in selected if arch not in arches]
     if unknown:
         raise ValueError("architectures.json is missing " + " ".join(unknown))
-    # The browser is imported from a signed release by collect, never compiled here.
-    browser_only = event == "workflow_dispatch" and wanted.strip() == "uflinux-webbrowser"
-    built = [] if browser_only else selected_packages(wanted)
+    # Dedicated import runs carry forward the rest of the deployed app feed.
+    import_only = event == "workflow_dispatch" and wanted.strip() in {"uflinux-webbrowser", "uflinux-bridge"}
+    built = [] if import_only else selected_packages(wanted)
 
     return {
         # The index job needs no matrix of its own: it indexes whatever
@@ -102,7 +102,7 @@ def configuration(arches, event, ref, wanted=""):
         "release": str(release).lower(),
         "full": str(full).lower(),
         "scoped": str(bool(wanted)).lower(),
-        "expect": "uflinux-webbrowser" if browser_only else ",".join(built),
+        "expect": wanted.strip() if import_only else ",".join(built),
     }
 
 

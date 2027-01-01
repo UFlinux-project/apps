@@ -36,6 +36,7 @@ architecture is `Packages.adb`. Old repository addresses have no redirects.
 | `uflinux-software` | [UFLinux Software](https://github.com/UFlinux-project/store) | Rust, GTK4 software centre: the window, the catalogue builder and the root helper in one package, with the package-to-component overlay split as `-data` so a wrong mapping is fixed by an update rather than a rebuild; pinned to the head of upstream's default branch, since upstream has no releases |
 | `uflinux-rds`, `-server`, `-web`, `-system`, `-vaapi` | [uflinux-rds](https://github.com/UFlinux-project/uflinux-rds) | Rust, IronRDP-based Remote Desktop Services: the broker, the per-user session process, the web gateway and the polkit helper, split into one subpackage per privilege boundary; the browser client is a `wasm32-unknown-unknown` build embedded in the gateway. Pinned to the head of upstream's default branch, since upstream has no releases. The distribution's images install it and leave the service stopped |
 | `uflinux-rds-moonlight` | [Wolf](https://github.com/games-on-whales/wolf) | Native GameStream server and GStreamer plugins for Moonlight desktop sessions |
+| `uflinux-bridge` | [UFlinux Bridge](https://github.com/UFlinux-project/uflinux-bridge) | Signed APKs for all four hosts, including the private Youki runtime and available interpreters. |
 | `uflinux-webbrowser` | [UFLinux Web Browser](https://github.com/UFlinux-project/uflinux-webbrowser) | The signed release is pinned in `config/webbrowser.json`. New releases package the Rust and CEF browser, translations and codec policy together on all four architectures. |
 | `linux-firmware-nouveau` | [NVIDIA 340.108](https://www.nvidia.com/Download/index.aspx), [envytools](https://github.com/envytools/firmware) | Video Processor firmware for the in-kernel nouveau driver, cut out of NVIDIA's own driver by the recipe because the licence keeps it out of linux-firmware: GeForce 8 through GeForce 700, ION included. `noarch`, frozen on purpose, and the images install it |
 
@@ -207,3 +208,14 @@ The weekly schedule, manual runs and release tags publish packages using the
 shared UFLinux SFTP workflow. Scoped rebuilds replace only the origins supplied
 for each architecture. The signed browser APKs retain their original signatures.
 See [the publisher guide](https://github.com/UFlinux-project/uflinux/blob/main/docs/github-setup.md).
+
+### Bridge releases
+
+Deploy the matching publisher first, then update the reusable workflow pin.
+Run `python3 scripts/bridge_release.py pin --tag v0.1.0` with the desired signed
+release tag and commit `config/bridge.json`. Dispatch the build with
+`packages=uflinux-bridge` to import just that release. A full publish includes
+the pinned release. Scoped updates to other apps leave Bridge in place.
+The importer checks the manifest signature, its pin, the exact APK set,
+SHA-512 digests, APK signatures and native package identities. The apps index
+is signed separately and retains each original APK signature.

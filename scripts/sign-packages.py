@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as work:
         packages = sorted(folder.glob('*.apk'))
         for path in packages:
             apk3.require(path)
-            if apk3.metadata(path).get('origin') != 'uflinux-webbrowser':
+            if apk3.metadata(path).get('origin') not in {'uflinux-webbrowser', 'uflinux-bridge'}:
                 signature = path.with_suffix('.pub')
                 trust = Path(work) / 'build'
                 trust.mkdir(exist_ok=True)
