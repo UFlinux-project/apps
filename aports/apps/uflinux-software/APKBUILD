@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=36
+pkgrel=37
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -98,7 +98,7 @@ source="
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
-"
+	native-scheduling.backport"
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
 builddir="$srcdir/store-$_commit"
@@ -114,6 +114,10 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 
 prepare() {
 	default_prepare
+	# Carry the native scheduling changes until the upstream pin includes them.
+	if ! grep -Fq 'fn background_priority' crates/uflinux-software-refresh/src/main.rs; then
+		patch -p1 < "$srcdir/native-scheduling.backport" || return 1
+	fi
 	cargo fetch --locked --target="$CTARGET"
 	if $_pgo; then
 		# Not packaged for Alpine, and pinned by version rather than by a revision
@@ -271,4 +275,5 @@ d531aa2a3d4939c35fa798e291b271abe20982f16de7828259cfccee143883835486cd688c77a792
 e5b238cc79294924c3930483897e2031cdd3b97b464d21f276d0320290f6326c204080ee356354a8319e7c7507f5dba89e519eab86bd7fbda5251b1eb1006f75  uflinux-software-pgo-build.sh
 ea598ffb48fb2a95fdbd5c0ab5ea75bb76773437c31638694cb170172eea1bff28d0d1a4c08606afeaaa2771fce18d8a0ceecd1137e270feda3eeb71e292482c  uflinux-software-pgo-train.sh
 ce9403aded34516aeedeb33d2a25124fa620339f2a5c8fdc1cc01f529b2c2ef7853012ee5c5d3133eaddc4cc2c94fa4249042fca1e27b98c842c3c1ce9f22e86  uflinux-software-pgo-driver.py
+2e22183a9f2c617aed42bec1145a1281b43e60ec4758f14b74ea9e8980399e83242deb08a9b0fa18fc4f483c7b6e23bb1ff76180b87eebcae09da52756ffbb7e  native-scheduling.backport
 "

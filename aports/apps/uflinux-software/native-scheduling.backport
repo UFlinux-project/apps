@@ -1,0 +1,104 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index aa77d77..39d664d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2872,6 +2872,7 @@ version = "0.1.0"
+ dependencies = [
+  "gettext-rs",
+  "gio",
++ "libc",
+  "serde",
+  "serde_json",
+  "ufstore-apk",
+diff --git a/crates/uflinux-software-refresh/Cargo.toml b/crates/uflinux-software-refresh/Cargo.toml
+index f37a8a1..7143723 100644
+--- a/crates/uflinux-software-refresh/Cargo.toml
++++ b/crates/uflinux-software-refresh/Cargo.toml
+@@ -16,6 +16,7 @@ path = "src/main.rs"
+ [dependencies]
+ gettext-rs = { version = "0.7", features = ["gettext-system"] }
+ gio.workspace = true
++libc.workspace = true
+ ufstore-core.workspace = true
+ ufstore-apk.workspace = true
+ ufstore-catalog.workspace = true
+diff --git a/crates/uflinux-software-refresh/src/main.rs b/crates/uflinux-software-refresh/src/main.rs
+index 6b887cb..0bcc900 100644
+--- a/crates/uflinux-software-refresh/src/main.rs
++++ b/crates/uflinux-software-refresh/src/main.rs
+@@ -132,6 +132,45 @@ fn permission(preferences: &Preferences, unreadable: bool) -> Permission {
+     }
+ }
+ 
++// Only the one-shot worker changes its own placement. Respect foreign
++// hierarchies and keep working on systems without delegated CPU control.
++fn background_priority() {
++    use std::{fs, path::Path};
++    let placed = fs::read_to_string("/proc/self/cgroup")
++        .ok()
++        .and_then(|groups| {
++            let path = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
++            // SAFETY: getuid has no preconditions.
++            let uid = unsafe { libc::getuid() };
++            let prefix = format!("uflinux-{uid}-");
++            let (parent, rest) = match path.split_once('/')? {
++                (id, rest)
++                    if id
++                        .strip_prefix('c')
++                        .is_some_and(|n| n.parse::<u64>().is_ok()) =>
++                {
++                    (id, rest)
++                }
++                _ => ("", path),
++            };
++            let (session, _) = rest.split_once('/')?;
++            session.strip_prefix(&prefix)?.parse::<u32>().ok()?;
++            let dir = Path::new("/sys/fs/cgroup")
++                .join(parent)
++                .join(session)
++                .join("background");
++            fs::write(dir.join("cgroup.procs"), "0").ok()?;
++            dir.join("cpu.weight").exists().then_some(())
++        });
++    // SAFETY: scalar arguments only. Best-effort I/O class, priority 6.
++    unsafe {
++        if placed.is_none() {
++            libc::nice(5);
++        }
++        libc::syscall(libc::SYS_ioprio_set, 1, 0, (2 << 13) | 6);
++    }
++}
++
+ fn main() -> ExitCode {
+     gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "");
+     let _ = gettextrs::bindtextdomain(
+@@ -152,6 +191,9 @@ fn main() -> ExitCode {
+         }
+     };
+ 
++    if args.command == Command::Refresh && args.unattended {
++        background_priority();
++    }
+     match run(&args) {
+         Ok(problems) => {
+             if problems {
+diff --git a/crates/uflinux-software/src/ui/mod.rs b/crates/uflinux-software/src/ui/mod.rs
+index 22381fc..027aff3 100644
+--- a/crates/uflinux-software/src/ui/mod.rs
++++ b/crates/uflinux-software/src/ui/mod.rs
+@@ -1609,9 +1609,12 @@ impl Store {
+                 let desktop = std::path::Path::new("/").join(path);
+                 let app = gio::DesktopAppInfo::from_filename(&desktop)?;
+                 let preferred = || -> Option<gio::DesktopAppInfo> {
+-                    if !glib::user_config_dir()
+-                        .join("uflinux/graphics.json")
+-                        .is_file()
++                    let managed = std::env::var("UFLINUX_COMPOSITOR").as_deref() == Ok("mutter")
++                        && std::path::Path::new("/usr/libexec/uflinux-workload").is_file();
++                    if !managed
++                        && !glib::user_config_dir()
++                            .join("uflinux/graphics.json")
++                            .is_file()
+                     {
+                         return None;
+                     }
