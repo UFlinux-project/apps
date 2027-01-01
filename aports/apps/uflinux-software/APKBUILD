@@ -98,7 +98,8 @@ source="
 	uflinux-software-pgo-build.sh
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
-	native-scheduling.backport"
+	native-scheduling.backport
+"
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
 builddir="$srcdir/store-$_commit"
