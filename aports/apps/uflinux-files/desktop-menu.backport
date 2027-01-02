@@ -1,0 +1,3175 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 8935953..6894d50 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1992,6 +1992,7 @@ dependencies = [
+  "ufm-desktop-ipc",
+  "ufm-index",
+  "ufm-links",
++ "ufm-menu",
+  "ufm-mount",
+  "ufm-search",
+  "ufm-thumb",
+@@ -2022,6 +2023,7 @@ dependencies = [
+  "ufm-core",
+  "ufm-desktop-ipc",
+  "ufm-links",
++ "ufm-menu",
+  "ufm-thumb",
+  "ufm-vfs",
+ ]
+@@ -2099,6 +2101,21 @@ dependencies = [
+  "tempfile",
+ ]
+
++[[package]]
++name = "ufm-menu"
++version = "0.1.0"
++dependencies = [
++ "gettext-rs",
++ "gio",
++ "glib",
++ "serde_json",
++ "ufm-archive",
++ "ufm-core",
++ "ufm-desktop-ipc",
++ "ufm-links",
++ "ufm-vfs",
++]
++
+ [[package]]
+ name = "ufm-mount"
+ version = "0.1.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 1ba0392..82834a3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,19 +1,20 @@
+ [workspace]
+ resolver = "3"
+ members = [
+-	"crates/ufm-links",
+-	"crates/ufm-core",
+-	"crates/ufm-vfs",
+-	"crates/ufm-archive",
+-	"crates/ufm-mount",
+-	"crates/ufm-index",
+-	"crates/ufm-search",
+-	"crates/ufm-desktop-ipc",
+-	"crates/ufm-thumb",
+-	"crates/uflinux-files-mount",
+-	"crates/uflinux-files",
+-	"crates/uflinux-files-provider",
+-	"crates/uflinux-searchd",
++	"crates/ufm-menu",
++	"crates/ufm-links",
++	"crates/ufm-core",
++	"crates/ufm-vfs",
++	"crates/ufm-archive",
++	"crates/ufm-mount",
++	"crates/ufm-index",
++	"crates/ufm-search",
++	"crates/ufm-desktop-ipc",
++	"crates/ufm-thumb",
++	"crates/uflinux-files-mount",
++	"crates/uflinux-files",
++	"crates/uflinux-files-provider",
++	"crates/uflinux-searchd",
+ ]
+
+ # The binaries that link GLib are kept out of the default members so `cargo test`
+@@ -46,6 +47,7 @@ repository = "https://github.com/UFlinux-project/uflinux-files"
+ authors = ["UFlinux contributors <noreply@example.invalid>"]
+
+ [workspace.dependencies]
++ufm-menu = { path = "crates/ufm-menu" }
+ ufm-links = { path = "crates/ufm-links" }
+ ufm-core = { path = "crates/ufm-core" }
+ ufm-vfs = { path = "crates/ufm-vfs" }
+diff --git a/crates/uflinux-files-provider/Cargo.toml b/crates/uflinux-files-provider/Cargo.toml
+index cd4646c..6ccc093 100644
+--- a/crates/uflinux-files-provider/Cargo.toml
++++ b/crates/uflinux-files-provider/Cargo.toml
+@@ -15,6 +15,7 @@ name = "uflinux-files-provider"
+ path = "src/main.rs"
+
+ [dependencies]
++ufm-menu.workspace = true
+ ufm-links.workspace = true
+ ufm-core.workspace = true
+ ufm-vfs.workspace = true
+diff --git a/crates/uflinux-files-provider/src/main.rs b/crates/uflinux-files-provider/src/main.rs
+index 1f70111..9afe8c8 100644
+--- a/crates/uflinux-files-provider/src/main.rs
++++ b/crates/uflinux-files-provider/src/main.rs
+@@ -54,6 +54,7 @@ const RESCAN: Duration = Duration::from_secs(300);
+
+ /// Serve desktop icons until asked to stop.
+ fn main() -> ExitCode {
++    ufm_menu::init_locale();
+     match serve() {
+         Ok(()) => ExitCode::SUCCESS,
+         Err(message) => {
+diff --git a/crates/uflinux-files-provider/src/service.rs b/crates/uflinux-files-provider/src/service.rs
+index 9680e56..e0aa140 100644
+--- a/crates/uflinux-files-provider/src/service.rs
++++ b/crates/uflinux-files-provider/src/service.rs
+@@ -750,7 +750,36 @@ fn open(path: &Path) -> Result<(), String> {
+     ufm_links::launch_default(&uri).map_err(|e| format!("cannot open {uri}: {}", e.message()))
+ }
+
+-/// The served object, plus the name it holds and the object it registered.
++/// Serve the read-only half of Files' menu protocol on the provider's bus
++/// name. Never hold the desktop model lock while consulting the filesystem.
++fn register_menu(connection: &gio::DBusConnection) -> Result<gio::RegistrationId, glib::Error> {
++    use ufm_menu::desktop::{MENU_PATH, XML, is_renderer, preview};
++    let info = gio::DBusNodeInfo::for_xml(XML)?;
++    connection
++        .register_object(MENU_PATH, &info.interfaces()[0])
++        .method_call(move |connection, sender, _, _, _, parameters, invocation| {
++            let sender = sender.map(str::to_owned);
++            glib::spawn_future_local(async move {
++                if !is_renderer(&connection, sender).await {
++                    invocation.return_dbus_error(
++                        "org.freedesktop.DBus.Error.AccessDenied",
++                        "Only the desktop renderer can request this menu",
++                    );
++                    return;
++                }
++                let request = parameters.child_get::<String>(0);
++                let reply = gio::spawn_blocking(move || preview(&request))
++                    .await
++                    .ok()
++                    .flatten()
++                    .unwrap_or_else(|| "[]".into());
++                invocation.return_value(Some(&(reply,).to_variant()));
++            });
++        })
++        .build()
++}
++
++/// The served objects and the name they share.
+ ///
+ /// Not `Clone`, and held behind an `Arc` by the caller: each field is a lease that must
+ /// exist exactly once, and dropping the service gives both back — see [`Drop`].
+@@ -770,6 +799,7 @@ pub struct Service {
+     /// name stayed claimed, which is a service that answers every call with
+     /// `UnknownObject`. Released in [`Drop`], where the connection is at hand.
+     registration: Option<gio::RegistrationId>,
++    menu_registration: Option<gio::RegistrationId>,
+     _renderer_signal: gio::SignalSubscription,
+ }
+
+@@ -821,6 +851,9 @@ impl Drop for Service {
+         if connection.is_closed() {
+             return;
+         }
++        if let Some(menu) = self.menu_registration.take() {
++            let _ = connection.unregister_object(menu);
++        }
+         if let Some(registration) = self.registration.take() {
+             let _ = connection.unregister_object(registration);
+         }
+@@ -897,6 +930,13 @@ impl Service {
+                 .map_err(|e| format!("cannot serve {OBJECT_PATH}: {e}"))?
+         };
+
++        let menu = match register_menu(&connection) {
++            Ok(id) => id,
++            Err(error) => {
++                let _ = connection.unregister_object(registration);
++                return Err(format!("cannot serve desktop menus: {error}"));
++            }
++        };
+         let dbus = "org.freedesktop.DBus";
+         let dbus_path = "/org/freedesktop/DBus";
+         let renderer = ufm_desktop_ipc::RENDERER_NAME;
+@@ -939,6 +979,7 @@ impl Service {
+             core,
+             owner,
+             registration: Some(registration),
++            menu_registration: Some(menu),
+             _renderer_signal: renderer_signal,
+         })
+     }
+diff --git a/crates/uflinux-files-provider/tests/bus.rs b/crates/uflinux-files-provider/tests/bus.rs
+index f7f8844..502a89a 100644
+--- a/crates/uflinux-files-provider/tests/bus.rs
++++ b/crates/uflinux-files-provider/tests/bus.rs
+@@ -55,6 +55,7 @@ fn the_wire_answers_the_way_the_protocol_says() {
+
+     let binary = env!("CARGO_BIN_EXE_uflinux-files-provider");
+     let run = Command::new("sh")
++        .env("UFM_MENU_TEST", env::current_exe().unwrap())
+         .arg(script())
+         .arg(binary)
+         .output()
+@@ -123,3 +124,93 @@ fn the_fixture_is_readable_and_names_every_method_it_calls() {
+         );
+     }
+ }
++
++/// Run by provider-bus.sh inside the same private bus as the icon fixture.
++/// Keep one connection for claiming the renderer name and requesting rows.
++#[test]
++#[ignore = "the_wire_answers_the_way_the_protocol_says runs this on its private bus"]
++fn desktop_menu_preview() {
++    use gio::prelude::FileExt;
++    use glib::variant::ToVariant;
++    use serde_json::{Value, json};
++    use ufm_desktop_ipc::{RENDERER_NAME, SESSION_NAME};
++    use ufm_menu::desktop::{MENU_PATH, allowed};
++
++    let desktop = env::var("UFM_MENU_DESKTOP").unwrap();
++    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
++    let call = |dest: &str, path: &str, interface: &str, method: &str, params: glib::Variant| {
++        bus.call_sync(
++            Some(dest),
++            path,
++            interface,
++            method,
++            Some(&params),
++            None,
++            gio::DBusCallFlags::NO_AUTO_START,
++            3000,
++            gio::Cancellable::NONE,
++        )
++    };
++    let preview = |req: &Value| {
++        call(
++            SESSION_NAME,
++            MENU_PATH,
++            "org.uflinux.Files.DesktopMenu1",
++            "Request",
++            (req.to_string(),).to_variant(),
++        )
++        .map(|v| serde_json::from_str::<Value>(&v.child_get::<String>(0)).unwrap())
++    };
++    let mut request = json!({"desktop": desktop, "ids": [], "writable": true, "paste": true});
++    assert!(
++        preview(&request)
++            .unwrap_err()
++            .matches(gio::DBusError::AccessDenied)
++    );
++    let dbus = "org.freedesktop.DBus";
++    let name = call(
++        dbus,
++        "/org/freedesktop/DBus",
++        dbus,
++        "RequestName",
++        (RENDERER_NAME, 0u32).to_variant(),
++    )
++    .unwrap();
++    assert_eq!(name.child_get::<u32>(0), 1);
++
++    // Populate the private fixture so a missing Templates directory cannot
++    // mask a regression in the desktop menu or its action allowlist.
++    let templates = ufm_core::paths::home().join("Templates/Letters");
++    std::fs::create_dir_all(&templates).unwrap();
++    let template = templates.join("Letter.txt");
++    std::fs::write(&template, "Dear").unwrap();
++    let target = json!(gio::File::for_path(template).uri().as_str());
++    let background = preview(&request).unwrap();
++    assert!(!allowed(&background, "new-document", &target));
++    for key in [
++        "new-folder",
++        "paste",
++        "paste-link",
++        "desktop",
++        "appearance",
++        "displays",
++    ] {
++        assert!(allowed(&background, key, &Value::Null), "{key}");
++    }
++    request["writable"] = json!(false);
++    assert!(!allowed(&preview(&request).unwrap(), "paste", &Value::Null));
++    request["ids"] = json!(["a.txt"]);
++    let file = preview(&request).unwrap();
++    assert!(allowed(&file, "open", &Value::Null));
++    assert!(!allowed(&file, "trash", &Value::Null));
++    request["ids"] = json!(["a.txt", "b.txt"]);
++    assert!(!allowed(&preview(&request).unwrap(), "open", &Value::Null));
++    request["ids"] = json!(["../a.txt"]);
++    assert_eq!(preview(&request).unwrap(), json!([]));
++    request["ids"] = json!([]);
++    for key in ["action", "mode", "drop_app"] {
++        let mut command = request.clone();
++        command[key] = json!("desktop");
++        assert_eq!(preview(&command).unwrap(), json!([]));
++    }
++}
+diff --git a/crates/uflinux-files/Cargo.toml b/crates/uflinux-files/Cargo.toml
+index 261877a..c4dd2c4 100644
+--- a/crates/uflinux-files/Cargo.toml
++++ b/crates/uflinux-files/Cargo.toml
+@@ -24,6 +24,7 @@ default = []
+ desktop-icons = ["dep:gtk4-layer-shell"]
+
+ [dependencies]
++ufm-menu.workspace = true
+ ufm-links.workspace = true
+ gettext-rs = { version = "0.7", features = ["gettext-system"] }
+ ufm-core.workspace = true
+diff --git a/crates/uflinux-files/src/main.rs b/crates/uflinux-files/src/main.rs
+index 4f1f9ec..7350afd 100644
+--- a/crates/uflinux-files/src/main.rs
++++ b/crates/uflinux-files/src/main.rs
+@@ -31,12 +31,7 @@ use ufm_mount::sweep::{Action, Sweep, SweepItem};
+
+ fn main() -> ExitCode {
+     ufm_core::regional::install(regional::render);
+-    gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "");
+-    let _ = gettextrs::bindtextdomain(
+-        "uflinux-files",
+-        option_env!("LOCALEDIR").unwrap_or("/usr/share/locale"),
+-    );
+-    let _ = gettextrs::bind_textdomain_codeset("uflinux-files", "UTF-8");
++    ufm_menu::init_locale();
+
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     match cli::parse(&args) {
+@@ -197,12 +192,7 @@ fn desktop() -> ExitCode {
+     ExitCode::from(2)
+ }
+
+-fn tr(message: &str) -> String {
+-    if message.is_empty() {
+-        return String::new();
+-    }
+-    gettextrs::dgettext("uflinux-files", message)
+-}
++use ufm_menu::tr;
+
+ fn trn(singular: &str, plural: &str, count: usize) -> String {
+     let template = gettextrs::dngettext(
+diff --git a/crates/uflinux-files/src/ui/create.rs b/crates/uflinux-files/src/ui/create.rs
+index 8e53b43..1a070f6 100644
+--- a/crates/uflinux-files/src/ui/create.rs
++++ b/crates/uflinux-files/src/ui/create.rs
+@@ -22,90 +22,15 @@ use super::ops::{self, Outcome};
+ use super::transfer;
+ use super::undo::Record;
+
+-pub(super) struct Format {
+-    pub extension: &'static str,
+-    label: &'static str,
+-    args: &'static [&'static str],
+-}
+-
+-const FORMATS: &[Format] = &[
+-    Format {
+-        extension: ".zip",
+-        label: "ZIP",
+-        args: &["--format", "zip"],
+-    },
+-    Format {
+-        extension: ".7z",
+-        label: "7z",
+-        args: &["--format", "7zip"],
+-    },
+-    Format {
+-        extension: ".rar",
+-        label: "RAR",
+-        args: &[],
+-    },
+-    Format {
+-        extension: ".tar",
+-        label: "TAR",
+-        args: &["--format", "pax"],
+-    },
+-    Format {
+-        extension: ".tar.gz",
+-        label: "TAR.GZ",
+-        args: &["--format", "pax", "-z"],
+-    },
+-    Format {
+-        extension: ".tar.bz2",
+-        label: "TAR.BZ2",
+-        args: &["--format", "pax", "-j"],
+-    },
+-    Format {
+-        extension: ".tar.xz",
+-        label: "TAR.XZ",
+-        args: &["--format", "pax", "-J"],
+-    },
+-    Format {
+-        extension: ".tar.zst",
+-        label: "TAR.ZST",
+-        args: &["--format", "pax", "--zstd"],
+-    },
+-];
+-
+-pub(super) fn formats() -> gio::Menu {
+-    let menu = gio::Menu::new();
+-    for format in FORMATS {
+-        let item =
+-            super::popup::menu_item(format.label, "win.compress", "package-x-generic-symbolic");
+-        item.set_action_and_target_value(
+-            Some("win.compress"),
+-            Some(&format.extension.to_variant()),
+-        );
+-        menu.append_item(&item);
+-    }
+-    menu
+-}
+-
+-pub(super) fn format_for(extension: &str) -> Option<&'static Format> {
+-    FORMATS.iter().find(|format| format.extension == extension)
+-}
++use ufm_menu::create::{FORMATS, Format};
++pub(super) use ufm_menu::create::{format_for, source_folder};
+
+ pub(super) fn is_rar(path: &Path) -> bool {
+     path.extension()
+         .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"))
+ }
+
+-pub(super) fn source_folder(entries: &[Entry]) -> Option<PathBuf> {
+-    let folder = entries.first()?.location.as_path()?.parent()?;
+-    entries
+-        .iter()
+-        .all(|entry| {
+-            entry.location.is_real()
+-                && entry.location.as_path().and_then(Path::parent) == Some(folder)
+-        })
+-        .then(|| folder.to_path_buf())
+-}
+-
+-pub(super) fn templates_root() -> Option<PathBuf> {
++fn templates_root() -> Option<PathBuf> {
+     let root = paths::user_dir("XDG_TEMPLATES_DIR", "Templates");
+     (root.is_absolute() && root != paths::home()).then_some(root)
+ }
+@@ -178,15 +103,11 @@ impl Templates {
+     }
+ }
+
+-pub(super) enum Template {
++enum Template {
+     File(String, PathBuf),
+     Folder(String, Vec<Template>),
+ }
+
+-pub(super) fn templates(dir: &Path, show_hidden: bool, depth: u8) -> Vec<Template> {
+-    scan_templates(dir, show_hidden, depth, &mut Vec::new())
+-}
+-
+ fn scan_templates(
+     dir: &Path,
+     show_hidden: bool,
+@@ -231,7 +152,7 @@ fn scan_templates(
+         .collect()
+ }
+
+-pub(super) fn template_menu(templates: &[Template]) -> gio::Menu {
++fn template_menu(templates: &[Template]) -> gio::Menu {
+     let menu = gio::Menu::new();
+     for template in templates {
+         match template {
+@@ -731,7 +652,7 @@ mod tests {
+         }
+         fs::write(root.join(".Hidden/ignored.txt"), "ignored").unwrap();
+         fs::write(root.join("Letters/Letter.txt"), "template").unwrap();
+-        let rows = templates(root, false, 0);
++        let rows = scan_templates(root, false, 0, &mut Vec::new());
+         assert!(
+             matches!(&rows[..], [Template::Folder(name, children)] if name == "Letters"
+             && matches!(&children[..], [Template::File(name, _)] if name == "Letter.txt"))
+diff --git a/crates/uflinux-files/src/ui/desktop_menu.rs b/crates/uflinux-files/src/ui/desktop_menu.rs
+index 0188f82..daaaf3b 100644
+--- a/crates/uflinux-files/src/ui/desktop_menu.rs
++++ b/crates/uflinux-files/src/ui/desktop_menu.rs
+@@ -1,5 +1,4 @@
+-//! Renderer half of the Files desktop menu. No Files process is needed until
+-//! a menu is requested. Clipboard ownership stays with the focused renderer.
++//! The provider supplies menu rows. Clipboard ownership stays with the focused renderer.
+ use super::desktop_grid::SendRequest;
+ use gtk::{gdk, gio, glib, prelude::*};
+ use serde_json::{Value, json};
+@@ -21,18 +20,44 @@ struct Selection {
+     clipboard: gdk::Clipboard,
+ }
+
++// Only menu descriptions go to the running icon provider. The full Files
++// service still validates and executes commands, including drag and drop.
++async fn preview(request: &Value) -> Result<Value, glib::Error> {
++    match request_menu(
++        request,
++        "org.uflinux.FileManager.Desktop1",
++        gio::DBusCallFlags::NO_AUTO_START,
++        1000,
++    )
++    .await
++    {
++        Ok(rows) => Ok(rows),
++        // Older providers do not export DesktopMenu1. Preserve their Files path.
++        Err(_) => call(request).await,
++    }
++}
++
+ pub(super) async fn call(request: &Value) -> Result<Value, glib::Error> {
++    request_menu(request, "org.uflinux.Files", gio::DBusCallFlags::NONE, 5000).await
++}
++
++async fn request_menu(
++    request: &Value,
++    destination: &str,
++    flags: gio::DBusCallFlags,
++    timeout: i32,
++) -> Result<Value, glib::Error> {
+     let bus = gio::bus_get_future(gio::BusType::Session).await?;
+     let result = bus
+         .call_future(
+-            Some("org.uflinux.Files"),
++            Some(destination),
+             "/org/uflinux/Files/DesktopMenu",
+             "org.uflinux.Files.DesktopMenu1",
+             "Request",
+             Some(&(request.to_string(),).to_variant()),
+             None,
+-            gio::DBusCallFlags::NONE,
+-            5000,
++            flags,
++            timeout,
+         )
+         .await?;
+     Ok(serde_json::from_str(&result.child_get::<String>(0)).unwrap_or_default())
+@@ -203,7 +228,7 @@ impl Menu {
+         let weak = Rc::downgrade(self);
+         let parent = widget.downgrade();
+         glib::spawn_future_local(async move {
+-            let reply = call(&selection.request).await;
++            let reply = preview(&selection.request).await;
+             let (Some(menu), Some(parent)) = (weak.upgrade(), parent.upgrade()) else {
+                 return;
+             };
+diff --git a/crates/uflinux-files/src/ui/extract.rs b/crates/uflinux-files/src/ui/extract.rs
+index a5c7380..e201e31 100644
+--- a/crates/uflinux-files/src/ui/extract.rs
++++ b/crates/uflinux-files/src/ui/extract.rs
+@@ -154,34 +154,7 @@ pub fn destination(container: &Path) -> Option<PathBuf> {
+     Some(folder.join(ops::unique_name(&base, taken)))
+ }
+
+-/// Whether `location` names a container this command can unpack, and where that
+-/// container is on disk.
+-///
+-/// Two shapes count. A file whose name says it is a container is the row the user
+-/// selected. The root of a container also counts, and names the file holding it: a
+-/// user who has browsed into an archive is looking straight at the thing they want
+-/// unpacked, and a command that refused there would be refusing at the one moment
+-/// it is most likely to be asked for.
+-///
+-/// Two do not. A position partway inside a container is left alone, because the
+-/// command unpacks a whole container and a user standing in `docs/` who asks for
+-/// that gets `docs/` back — the folder they are looking at is not what would
+-/// arrive, and a subfolder of an archive has no name the rule above could give it.
+-/// A container inside another container is left out for a related reason: the
+-/// nested one has to arrive before it can be opened, so the command would have to
+-/// unpack the outer file first and then say it had unpacked the inner one.
+-#[must_use]
+-pub fn container_of(location: &Location) -> Option<&Path> {
+-    let path = location.as_path()?;
+-    if location.is_archive()
+-        && location
+-            .archive_inner()
+-            .is_some_and(|inner| !inner.is_empty())
+-    {
+-        return None;
+-    }
+-    Format::from_name(path).is_some().then_some(path)
+-}
++pub use ufm_menu::popup::container_of;
+
+ /// How a container that did unpack looks to the window: what arrived, and the
+ /// folder it arrived in.
+diff --git a/crates/uflinux-files/src/ui/openwith.rs b/crates/uflinux-files/src/ui/openwith.rs
+index c8d689b..3274e7f 100644
+--- a/crates/uflinux-files/src/ui/openwith.rs
++++ b/crates/uflinux-files/src/ui/openwith.rs
+@@ -71,21 +71,7 @@ thread_local! {
+     static NEXT_ID: Cell<usize> = const { Cell::new(1) };
+ }
+
+-/// Whether `entry` is something an external program could be pointed at.
+-///
+-/// A folder is entered rather than opened, and a location that is neither a file
+-/// the kernel can see nor a member of an archive has no bytes to hand over. Both
+-/// presentations and the window's sensitivity rule ask this, so the menu row and
+-/// the action cannot disagree about what is on screen.
+-#[must_use]
+-pub fn openable(entry: &Entry) -> bool {
+-    !entry.kind.is_dir()
+-        && (entry.location.is_real()
+-            || entry
+-                .location
+-                .archive_inner()
+-                .is_some_and(|inner| !inner.is_empty()))
+-}
++pub use ufm_menu::popup::openable;
+
+ /// Show the chooser for `entry`.
+ ///
+diff --git a/crates/uflinux-files/src/ui/popup.rs b/crates/uflinux-files/src/ui/popup.rs
+index 3486847..a08556f 100644
+--- a/crates/uflinux-files/src/ui/popup.rs
++++ b/crates/uflinux-files/src/ui/popup.rs
+@@ -1,11 +1,9 @@
+ //! The right-click menu, and the hit-testing needed to know where it belongs.
+ //!
+-//! Half of this module is policy: which rows a menu gets, given what is
+-//! selected. That is a plain function over a selection ([`rows_for`]), so it is
+-//! tested without a display, and the two presentations — the icon/list view and
+-//! the column panes — are held to the same answer by the same tests.
++//! The shared `ufm_menu` crate builds the rows for Files and desktop icons.
++//! This module handles GTK input, positioning and rendering.
+ //!
+-//! The other half is the awkward part. A context menu has to know which row the
++//! A context menu has to know which row the
+ //! pointer was over, and neither `GtkListView` nor `GtkColumnView` says so in a
+ //! way this binding can call: `gtk_list_view_compute_item_for_point()` has no
+ //! binding in gtk4-rs 0.10, and the wrappers for a row (`GtkListItem`,
+@@ -28,6 +26,7 @@ use std::rc::Rc;
+
+ use gtk::prelude::*;
+ use gtk::{gio, glib};
++#[cfg(test)]
+ use ufm_core::entry::Entry;
+
+ /// Where a context-menu press landed.
+@@ -171,416 +170,7 @@ pub fn background(on_press: &ContextHandler, in_current: bool) -> gtk::GestureCl
+     gesture
+ }
+
+-/// A row of the context menu. Each one is a label and the window action it
+-/// activates, so the menu holds no opinion of its own about whether a command
+-/// applies or is even possible: the action answers that, and the menu item greys
+-/// out with it.
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum Command {
+-    Open,
+-    OpenWith,
+-    NewFolder,
+-    Star,
+-    Unstar,
+-    Bookmark,
+-    Unbookmark,
+-    Rename,
+-    Trash,
+-    Delete,
+-    Copy,
+-    Cut,
+-    Paste,
+-    Extract,
+-    Properties,
+-}
+-
+-impl Command {
+-    /// Every row, in the order the sections below lay them out.
+-    const ALL: [Self; 15] = [
+-        Self::Open,
+-        Self::OpenWith,
+-        Self::NewFolder,
+-        Self::Star,
+-        Self::Unstar,
+-        Self::Bookmark,
+-        Self::Unbookmark,
+-        Self::Rename,
+-        Self::Trash,
+-        Self::Delete,
+-        Self::Copy,
+-        Self::Cut,
+-        Self::Paste,
+-        Self::Extract,
+-        Self::Properties,
+-    ];
+-
+-    #[must_use]
+-    pub fn label(self) -> &'static str {
+-        match self {
+-            Self::Open => "Open",
+-            Self::OpenWith => "Open With\u{2026}",
+-            Self::NewFolder => "New Folder",
+-            Self::Star => super::window::mark("Star"),
+-            Self::Unstar => super::window::mark("Unstar"),
+-            Self::Bookmark => super::window::mark("Bookmark This Folder"),
+-            Self::Unbookmark => super::window::mark("Remove Bookmark"),
+-            Self::Rename => "Rename",
+-            Self::Trash => "Move to Trash",
+-            Self::Delete => "Delete Permanently",
+-            Self::Copy => "Copy",
+-            Self::Cut => super::window::mark("Cut"),
+-            Self::Paste => super::window::mark("Paste"),
+-            Self::Extract => super::window::mark("Extract to Folder"),
+-            Self::Properties => "Properties",
+-        }
+-    }
+-
+-    /// The window action this row activates.
+-    #[must_use]
+-    pub fn action(self) -> &'static str {
+-        match self {
+-            Self::Open => "win.open",
+-            Self::OpenWith => "win.open-with",
+-            Self::NewFolder => "win.new-folder",
+-            Self::Star | Self::Unstar => "win.star",
+-            Self::Bookmark | Self::Unbookmark => "win.bookmark",
+-            Self::Rename => "win.rename",
+-            Self::Trash => "win.trash",
+-            Self::Delete => "win.delete",
+-            Self::Copy => "win.copy",
+-            Self::Cut => "win.cut",
+-            Self::Paste => "win.paste",
+-            Self::Extract => "win.extract",
+-            Self::Properties => "win.properties",
+-        }
+-    }
+-
+-    fn item(self) -> gio::MenuItem {
+-        let icon = match self {
+-            Self::Open => "document-open-symbolic",
+-            Self::OpenWith => "application-x-executable-symbolic",
+-            Self::NewFolder => "folder-new-symbolic",
+-            Self::Star => "non-starred-symbolic",
+-            Self::Unstar => "starred-symbolic",
+-            Self::Bookmark => "bookmark-new-symbolic",
+-            Self::Unbookmark => "list-remove-symbolic",
+-            Self::Rename => "document-edit-symbolic",
+-            Self::Trash => "user-trash-symbolic",
+-            Self::Delete => "edit-delete-symbolic",
+-            Self::Copy => "edit-copy-symbolic",
+-            Self::Cut => "edit-cut-symbolic",
+-            Self::Paste => "edit-paste-symbolic",
+-            Self::Extract => "folder-download-symbolic",
+-            Self::Properties => "document-properties-symbolic",
+-        };
+-        let row = menu_item(self.label(), self.action(), icon);
+-        if self == Self::Open {
+-            row.set_attribute_value("accel", Some(&"Return".to_variant()));
+-        }
+-        row
+-    }
+-
+-    fn section(self) -> Section {
+-        match self {
+-            Self::Open | Self::OpenWith => Section::Open,
+-            Self::NewFolder | Self::Paste => Section::Add,
+-            Self::Star
+-            | Self::Unstar
+-            | Self::Bookmark
+-            | Self::Unbookmark
+-            | Self::Rename
+-            | Self::Trash
+-            | Self::Delete => Section::Change,
+-            Self::Copy | Self::Cut => Section::Take,
+-            Self::Extract | Self::Properties => Section::About,
+-        }
+-    }
+-}
+-
+-/// The groups a menu is drawn in. GTK separates sections with a line, which is
+-/// how the menu says "these are different kinds of thing" without a wall of text.
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-enum Section {
+-    Open,
+-    Add,
+-    Change,
+-    Take,
+-    About,
+-}
+-
+-const SECTIONS: [Section; 5] = [
+-    Section::Open,
+-    Section::Add,
+-    Section::Change,
+-    Section::Take,
+-    Section::About,
+-];
+-
+-/// What a menu is being opened over.
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum Shape {
+-    /// The folder itself, with nothing selected.
+-    Background,
+-    /// Exactly one entry.
+-    One,
+-    /// Two or more.
+-    Many,
+-}
+-
+-impl Shape {
+-    /// The shape a menu opened over `entries` has. Empty means the background,
+-    /// which is a different menu rather than a one-row menu with the row missing.
+-    #[must_use]
+-    pub fn of(entries: &[Entry]) -> Self {
+-        match entries.len() {
+-            0 => Self::Background,
+-            1 => Self::One,
+-            _ => Self::Many,
+-        }
+-    }
+-}
+-
+-/// What a menu may offer on top of what the selection allows. Both presentations
+-/// build one of these from the press and hand it to [`rows_for`], so the policy
+-/// lives in one place.
+-#[derive(Debug, Clone, Copy)]
+-pub struct Scope {
+-    /// The press happened in the folder the window is currently in. The
+-    /// folder-level rows — New Folder, Paste — act on that folder, so they are
+-    /// only offered when this is true; anywhere else they would name one folder
+-    /// and act on another.
+-    pub in_current: bool,
+-    /// The selection is something we can unpack: an archive, or the archive
+-    /// folder currently open.
+-    pub extracting: bool,
+-    /// Exactly one row is selected and it is something an external program could
+-    /// be handed. A folder is entered rather than opened, and a virtual location
+-    /// has no bytes to give a program, so the chooser has nothing to list. Asked
+-    /// of the window rather than worked out here, because the window is what knows
+-    /// whether the selection is one row or three.
+-    pub openable: bool,
+-    /// The clipboard has something to put into this folder. The same test the
+-    /// Paste action uses.
+-    pub pastable: bool,
+-    /// Every row the menu covers is already starred, so the row should say
+-    /// "Unstar" rather than "Star". One row rather than two is the point: a menu
+-    /// offering both would ask the user to guess which one takes effect. Asked of
+-    /// the window for the same reason as [`Scope::openable`] — the rows carry the
+-    /// flag, and only the window has them.
+-    pub starred: bool,
+-    /// The folder the menu is standing in is already in the sidebar, so the row
+-    /// should say "Remove Bookmark". Asked of the window rather than of the rows
+-    /// because a bookmark names a folder, not a row: the rows a menu covers live
+-    /// *in* the thing being bookmarked, and only the window knows what that is.
+-    /// Only meaningful together with [`Scope::in_current`] — anywhere else the
+-    /// row would name one folder and bookmark another.
+-    pub bookmarked: bool,
+-}
+-
+-/// The bookmark row for a menu over a folder that is bookmarked when `bookmarked`
+-/// says so. The sibling of [`star_row`], and the same shape for the same reason:
+-/// one command that goes both ways, and the label is what says which way.
+-#[must_use]
+-fn bookmark_row(bookmarked: bool) -> Command {
+-    if bookmarked {
+-        Command::Unbookmark
+-    } else {
+-        Command::Bookmark
+-    }
+-}
+-
+-/// The star row for a menu over rows that are starred when `starred` says so.
+-/// Always exactly one row: the command is one toggle, and the label is what says
+-/// which way it goes.
+-#[must_use]
+-fn star_row(starred: bool) -> Command {
+-    if starred {
+-        Command::Unstar
+-    } else {
+-        Command::Star
+-    }
+-}
+-
+-/// The rows of the menu for a given selection.
+-///
+-/// A row is left out rather than greyed when the command cannot work here at all
+-/// — see [`Scope`].
+-///
+-/// The folder-level rows sit in the row menus too, not only over the background:
+-/// the folder a row lives in is implied by the row, and in a folder whose rows
+-/// fill the view there is no empty space left to click.
+-#[must_use]
+-pub fn rows_for(entries: &[Entry], scope: Scope) -> Vec<Command> {
+-    match Shape::of(entries) {
+-        Shape::Background => background_rows(scope),
+-        Shape::One => one_row(&entries[0], scope),
+-        Shape::Many => many_rows(scope),
+-    }
+-}
+-
+-fn background_rows(scope: Scope) -> Vec<Command> {
+-    let mut rows = Vec::new();
+-    if scope.in_current {
+-        rows.push(Command::NewFolder);
+-        if scope.pastable {
+-            rows.push(Command::Paste);
+-        }
+-        // Over the folder itself the bookmark row is the only one here that acts
+-        // on what the menu is already pointing at, so it belongs. The two rows
+-        // above it add something to the folder; this one says something about it.
+-        rows.push(bookmark_row(scope.bookmarked));
+-    }
+-    rows
+-}
+-
+-fn one_row(entry: &Entry, scope: Scope) -> Vec<Command> {
+-    let mut rows = Vec::new();
+-    if entry.navigable() {
+-        rows.push(Command::Open);
+-    }
+-    // The other half of the same question, and offered on the opposite condition:
+-    // `Open` needs something to enter, this needs bytes to hand over. A container
+-    // offers both — entering it and taking one program to the container itself —
+-    // and a plain file only this one, which is why the row above is not enough.
+-    if scope.openable {
+-        rows.push(Command::OpenWith);
+-    }
+-    if scope.in_current {
+-        rows.push(Command::NewFolder);
+-        if scope.pastable {
+-            rows.push(Command::Paste);
+-        }
+-    }
+-    // Before the destructive rows rather than after them: starring a row is the
+-    // lightest thing this group offers, and the row that undoes it is the same
+-    // row with a different label.
+-    rows.push(star_row(scope.starred));
+-    // Straight after the star, because it is the other reversible row here — and
+-    // because it acts on the folder the menu is standing in rather than on the
+-    // row, which is why it appears only when those are the same folder. A user
+-    // who right-clicks a row to bookmark the folder holding it is asking for the
+-    // same thing as one who right-clicks the empty space beside it.
+-    if scope.in_current {
+-        rows.push(bookmark_row(scope.bookmarked));
+-    }
+-    rows.extend([
+-        Command::Rename,
+-        Command::Trash,
+-        Command::Delete,
+-        Command::Copy,
+-        Command::Cut,
+-    ]);
+-    if scope.extracting {
+-        rows.push(Command::Extract);
+-    }
+-    rows.push(Command::Properties);
+-    rows
+-}
+-
+-fn many_rows(scope: Scope) -> Vec<Command> {
+-    let mut rows = Vec::new();
+-    if scope.in_current {
+-        rows.push(Command::NewFolder);
+-        if scope.pastable {
+-            rows.push(Command::Paste);
+-        }
+-    }
+-    // Several rows star together and unstar together. `Scope::starred` is only
+-    // true when every one of them is starred, so the row cannot promise to undo
+-    // something it did not do to all of them.
+-    rows.push(star_row(scope.starred));
+-    // The folder is one thing however many rows are selected, so the bookmark row
+-    // needs no such agreement — and it stays where the single-row menu puts it,
+-    // because a menu whose rows move depending on how many rows are selected is a
+-    // menu you cannot learn.
+-    if scope.in_current {
+-        rows.push(bookmark_row(scope.bookmarked));
+-    }
+-    rows.extend([Command::Trash, Command::Delete, Command::Copy, Command::Cut]);
+-    if scope.extracting {
+-        rows.push(Command::Extract);
+-    }
+-    rows
+-}
+-
+-/// The menu model for a set of rows: the rows grouped into their sections, with
+-/// empty groups left out.
+-#[must_use]
+-pub fn model(rows: &[Command]) -> gio::Menu {
+-    let menu = gio::Menu::new();
+-    for section in SECTIONS {
+-        let part = gio::Menu::new();
+-        let mut count = 0;
+-        for row in rows {
+-            if row.section() == section {
+-                part.append_item(&row.item());
+-                count += 1;
+-            }
+-        }
+-        if count > 0 {
+-            menu.append_section(None, &part);
+-        }
+-    }
+-    menu
+-}
+-
+-/// One row of a menu whose commands act on a thing named at the moment the menu
+-/// was built rather than on whatever the selection turns out to be.
+-///
+-/// The [`Command`] enum cannot express that: it is a fixed set of labels, and the
+-/// whole point of the sidebar's menu is that the row says *which* bookmark to
+-/// rename. A target is also why the row is a struct rather than a pair — a menu
+-/// with no target is the common case and deserves to say so by name.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct MenuRow {
+-    /// What the row says.
+-    pub label: &'static str,
+-    /// The window action to activate, in GTK's `win.name` form.
+-    pub action: &'static str,
+-    /// The parameter to hand it, when it takes one.
+-    pub target: Option<String>,
+-}
+-
+-impl MenuRow {
+-    pub fn item(&self) -> gio::MenuItem {
+-        let icon = match self.action {
+-            "win.rename-bookmark" => "document-edit-symbolic",
+-            "win.bookmark-up" => "go-up-symbolic",
+-            "win.bookmark-down" => "go-down-symbolic",
+-            "win.remove-bookmark" | "win.forget-share" => "list-remove-symbolic",
+-            "win.terminal" => "utilities-terminal-symbolic",
+-            "win.drive-properties" => "document-properties-symbolic",
+-            "win.format-volume" => "drive-harddisk-symbolic",
+-            "win.eject" | "win.unmount-volume" | "win.disconnect" => "media-eject-symbolic",
+-            "win.reconnect" => "view-refresh-symbolic",
+-            "win.autostart-share" => "system-run-symbolic",
+-            "win.place-tab" => "tab-new-symbolic",
+-            "win.place-split" => "view-dual-symbolic",
+-            _ => "document-open-symbolic",
+-        };
+-        let item = menu_item(self.label, self.action, icon);
+-        if let Some(target) = &self.target {
+-            item.set_action_and_target_value(Some(self.action), Some(&target.to_variant()));
+-        }
+-        item
+-    }
+-}
+-
+-/// The menu model for rows that carry their own target: one section, in the order
+-/// handed over. No grouping, because these menus are four rows about one thing and
+-/// a separator between `Move Up` and `Move Down` would say they are different
+-/// kinds of command.
+-#[must_use]
+-pub fn model_for(rows: &[MenuRow]) -> gio::Menu {
+-    let menu = gio::Menu::new();
+-    let part = gio::Menu::new();
+-    for row in rows {
+-        let item = row.item();
+-        part.append_item(&item);
+-    }
+-    menu.append_section(None, &part);
+-    menu
+-}
++pub use ufm_menu::popup::*;
+
+ /// The labels of a menu model, grouped as drawn. For tests and for the
+ /// accessibility check: a flat list would pass even with the grouping lost.
+@@ -818,17 +408,6 @@ fn pointing_to(
+     ))
+ }
+
+-pub fn terminal_row(location: &ufm_core::Location) -> Option<MenuRow> {
+-    let ufm_core::Location::File { path } = location else {
+-        return None;
+-    };
+-    path.is_absolute().then(|| MenuRow {
+-        label: super::window::mark("Open in Terminal"),
+-        action: "win.terminal",
+-        target: Some(gio::File::for_path(path).uri().to_string()),
+-    })
+-}
+-
+ /// GTK hides the GMenu icon on labelled rows. Reveal only the existing
+ /// menu-item images before layout. GTK still owns activation and navigation.
+ pub(super) fn show_row_icons(widget: &gtk::Widget) {
+@@ -848,125 +427,6 @@ pub(super) fn show_row_icons(widget: &gtk::Widget) {
+     }
+ }
+
+-pub(super) fn menu_item(label: &str, action: &str, icon: &str) -> gio::MenuItem {
+-    let item = gio::MenuItem::new(Some(&crate::tr(label)), Some(action));
+-    item.set_icon(&gio::ThemedIcon::new(icon));
+-    item
+-}
+-
+-pub(super) fn submenu(label: &str, menu: &gio::Menu, icon: &str) -> gio::MenuItem {
+-    let item = gio::MenuItem::new_submenu(Some(&crate::tr(label)), menu);
+-    item.set_icon(&gio::ThemedIcon::new(icon));
+-    item
+-}
+-
+-/// Keep the selection menu short by leaving folder commands on the background
+-/// and grouping less frequent operations in More Actions.
+-pub fn compact(entries: &[Entry], scope: Scope, trash: bool, compress: bool) -> gio::Menu {
+-    use Command::*;
+-    let menu = gio::Menu::new();
+-    if trash {
+-        if entries.is_empty() {
+-            menu.append_item(&menu_item(
+-                "Empty Trash…",
+-                "win.empty-trash",
+-                "user-trash-full-symbolic",
+-            ));
+-        } else {
+-            menu.append_item(&menu_item(
+-                "Restore",
+-                "win.restore-trash",
+-                "edit-undo-symbolic",
+-            ));
+-            menu.append_item(&Delete.item());
+-        }
+-        return menu;
+-    }
+-    let rows = rows_for(entries, scope);
+-    if entries.is_empty() {
+-        return model(&rows);
+-    }
+-    if entries.len() == 1 || rows.contains(&Extract) {
+-        let open = gio::Menu::new();
+-        if entries.len() == 1 {
+-            open.append_item(&Open.item());
+-            if rows.contains(&Open) {
+-                if entries[0].kind.is_dir()
+-                    && let Some(row) = terminal_row(&entries[0].location)
+-                {
+-                    open.append_item(&row.item());
+-                }
+-                open.append_item(&menu_item(
+-                    "Open in New Tab",
+-                    "win.folder-tab",
+-                    "tab-new-symbolic",
+-                ));
+-                open.append_item(&menu_item(
+-                    "Open in Other Pane",
+-                    "win.folder-split",
+-                    "view-dual-symbolic",
+-                ));
+-            }
+-        }
+-        for command in [OpenWith, Extract] {
+-            if rows.contains(&command) {
+-                open.append_item(&command.item());
+-            }
+-        }
+-        menu.append_section(None, &open);
+-    }
+-
+-    let clipboard = gio::Menu::new();
+-    for command in [Cut, Copy, star_row(scope.starred)] {
+-        clipboard.append_item(&command.item());
+-    }
+-    menu.append_section(None, &clipboard);
+-
+-    let changes = gio::Menu::new();
+-    for command in [Rename, Trash] {
+-        if rows.contains(&command) {
+-            changes.append_item(&command.item());
+-        }
+-    }
+-    let more = gio::Menu::new();
+-    if compress {
+-        more.append_item(&submenu(
+-            "Compress",
+-            &super::create::formats(),
+-            "package-x-generic-symbolic",
+-        ));
+-    }
+-    for (label, action, icon) in [
+-        (
+-            super::window::mark("Copy to Other Pane"),
+-            "win.copy-other",
+-            "edit-copy-symbolic",
+-        ),
+-        (
+-            super::window::mark("Move to Other Pane"),
+-            "win.move-other",
+-            "go-jump-symbolic",
+-        ),
+-    ] {
+-        let item = menu_item(label, action, icon);
+-        item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+-        more.append_item(&item);
+-    }
+-    more.append_item(&Delete.item());
+-    changes.append_item(&submenu(
+-        "More Actions",
+-        &more,
+-        "view-more-horizontal-symbolic",
+-    ));
+-    menu.append_section(None, &changes);
+-    if rows.contains(&Properties) {
+-        let info = gio::Menu::new();
+-        info.append_item(&Properties.item());
+-        menu.append_section(None, &info);
+-    }
+-    menu
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/uflinux-files/src/ui/window.rs b/crates/uflinux-files/src/ui/window.rs
+index e3f1905..a08170d 100644
+--- a/crates/uflinux-files/src/ui/window.rs
++++ b/crates/uflinux-files/src/ui/window.rs
+@@ -4393,15 +4393,7 @@ fn star_action(ctx: &Ctx) -> Rc<gio::SimpleAction> {
+     Rc::new(star)
+ }
+
+-/// Whether every row a menu covers already carries a star. An empty selection
+-/// counts as not starred: over the background there is no row to unstar, and the
+-/// menu leaves the command out there anyway.
+-fn all_starred(picked: &[Entry]) -> bool {
+-    !picked.is_empty()
+-        && picked
+-            .iter()
+-            .all(|entry| entry.flags.contains(EntryFlags::STARRED))
+-}
++use ufm_menu::desktop::{all_starred, bluetooth_menu, bluetooth_paths};
+
+ /// Tell everything on screen that the star list changed, so a badge follows the
+ /// change without a directory being read a second time.
+@@ -5268,24 +5260,6 @@ fn launch_terminal(path: &Path) -> Result<(), String> {
+         .map_err(|e| format!("{} {e}", crate::tr("Could not open Terminal.")))
+ }
+
+-fn bluetooth_paths(entries: &[Entry]) -> Option<Vec<&Path>> {
+-    if entries.is_empty() || entries.len() > 64 {
+-        return None;
+-    }
+-    entries
+-        .iter()
+-        .map(|entry| {
+-            if entry.kind != ufm_core::EntryKind::File || entry.flags.contains(EntryFlags::SYMLINK)
+-            {
+-                return None;
+-            }
+-            let path = entry.location.as_path()?;
+-            path.to_str()?;
+-            Some(path)
+-        })
+-        .collect()
+-}
+-
+ fn show_context_menu(ctx: &Ctx, widget: &gtk::Widget, target: popup::Target, x: f64, y: f64) {
+     let Some(window) = ctx.window.upgrade() else {
+         return;
+@@ -5345,32 +5319,6 @@ fn prepare_folder_menu(ctx: &Ctx, location: &Location) {
+     );
+ }
+
+-fn bluetooth_menu(model: &gio::Menu, picked: &[Entry]) {
+-    if bluetooth_paths(picked).is_some()
+-        && Path::new("/etc/uflinux/bluetooth-enabled").exists()
+-        && std::env::var("UFLINUX_RDS_SESSION").as_deref() != Ok("1")
+-        && std::fs::read_dir("/sys/class/bluetooth")
+-            .into_iter()
+-            .flatten()
+-            .flatten()
+-            .any(|entry| {
+-                entry
+-                    .file_name()
+-                    .to_string_lossy()
+-                    .strip_prefix("hci")
+-                    .is_some_and(|id| id.parse::<u32>().is_ok())
+-            })
+-    {
+-        let section = gio::Menu::new();
+-        section.append_item(&popup::menu_item(
+-            mark("Send via Bluetooth…"),
+-            "win.send-bluetooth",
+-            "bluetooth-symbolic",
+-        ));
+-        model.append_section(None, &section);
+-    }
+-}
+-
+ fn open_context(
+     ctx: &Ctx,
+     window: &gtk::ApplicationWindow,
+diff --git a/crates/uflinux-files/src/ui/window/desktop_menu.rs b/crates/uflinux-files/src/ui/window/desktop_menu.rs
+index ef1f1e0..3046b9b 100644
+--- a/crates/uflinux-files/src/ui/window/desktop_menu.rs
++++ b/crates/uflinux-files/src/ui/window/desktop_menu.rs
+@@ -2,12 +2,7 @@
+ //! only from the active renderer, and re-evaluate the exact action and target
+ //! against fresh metadata before dispatch (the service may exit between calls).
+ use super::*;
+-use serde_json::{Value, json};
+-use ufm_desktop_ipc::{RENDERER_NAME, valid_id};
+-
+-const XML: &str = r#"<node><interface name="org.uflinux.Files.DesktopMenu1">
+-<method name="Request"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+-</interface></node>"#;
++use ufm_menu::desktop::{MENU_PATH, Selection, XML, allowed, is_renderer};
+
+ pub(in crate::ui) fn register(
+     app: &adw::Application,
+@@ -16,28 +11,14 @@ pub(in crate::ui) fn register(
+     let info = gio::DBusNodeInfo::for_xml(XML)?;
+     let weak = app.downgrade();
+     connection
+-        .register_object("/org/uflinux/Files/DesktopMenu", &info.interfaces()[0])
++        .register_object(MENU_PATH, &info.interfaces()[0])
+         .method_call(move |connection, sender, _, _, _, parameters, invocation| {
+             let Some(app) = weak.upgrade() else { return };
+             let hold = app.hold();
+             let sender = sender.map(str::to_owned);
+             glib::spawn_future_local(async move {
+                 let _hold = hold;
+-                let owner = connection
+-                    .call_future(
+-                        Some("org.freedesktop.DBus"),
+-                        "/org/freedesktop/DBus",
+-                        "org.freedesktop.DBus",
+-                        "GetNameOwner",
+-                        Some(&(RENDERER_NAME,).to_variant()),
+-                        None,
+-                        gio::DBusCallFlags::NO_AUTO_START,
+-                        1000,
+-                    )
+-                    .await
+-                    .ok()
+-                    .map(|v| v.child_get::<String>(0));
+-                if owner.is_none() || owner != sender {
++                if !is_renderer(&connection, sender).await {
+                     invocation.return_dbus_error(
+                         "org.freedesktop.DBus.Error.AccessDenied",
+                         "Only the desktop renderer can request this menu",
+@@ -54,14 +35,14 @@ pub(in crate::ui) fn register(
+                     return;
+                 };
+                 if data.request.get("mode").is_some() || data.request.get("drop_app").is_some() {
+-                    data.drop_files(app.upcast_ref());
++                    drop_files(&data, app.upcast_ref());
+                     invocation.return_value(Some(&("[]",).to_variant()));
+                     return;
+                 }
+                 let rows = data.rows();
+                 let reply = if let Some(action) = data.request["action"].as_str() {
+                     if allowed(&rows, action, &data.request["target"]) {
+-                        data.activate(app.upcast_ref(), action);
++                        activate(&data, app.upcast_ref(), action);
+                     }
+                     "[]".into()
+                 } else {
+@@ -73,370 +54,142 @@ pub(in crate::ui) fn register(
+         .build()
+ }
+
+-struct Selection {
+-    request: Value,
+-    folder: Location,
+-    picked: Vec<Entry>,
+-    templates: Vec<create::Template>,
+-    bookmarked: bool,
+-    writable: bool,
+-}
+-
+-impl Selection {
+-    fn load(request: &str) -> Option<Self> {
+-        let request: Value = serde_json::from_str(request).ok()?;
+-        let dir = paths::desktop_dir();
+-        if !dir.is_absolute()
+-            || dir == paths::home()
+-            || dir != Path::new(request["desktop"].as_str()?)
+-            || !dir.is_dir()
++fn drop_files(data: &Selection, app: &gtk::Application) {
++    // An existing browser can own progress and undo without changing
++    // its folder, selection or focus. Never borrow an elevated session.
++    let host = app
++        .active_window()
++        .and_then(|w| drops::deck(w.upcast_ref()))
++        .and_then(|d| d.active())
++        .filter(|ctx| ctx.admin.borrow().is_none());
++    let Some(ctx) = host.or_else(|| open_at(app, data.folder.clone(), ViewMode::Grid)) else {
++        return;
++    };
++    if !data.writable {
++        show_banner(&ctx, &crate::tr("This folder is read-only."));
++        return;
++    }
++    if let Some(id) = data.request["drop_app"].as_str() {
++        if super::super::app_drag::valid(id)
++            && let Some(window) = ctx.window.upgrade()
+         {
+-            return None;
+-        }
+-        let dropping = request.get("mode").is_some() || request.get("drop_app").is_some();
+-        let dir = if dropping && !request["folder"].is_null() {
+-            let id = request["folder"].as_str()?;
+-            if !valid_id(id) || !dir.join(id).is_dir() {
+-                return None;
+-            }
+-            dir.join(id)
+-        } else {
+-            dir
+-        };
+-        let ids = request["ids"].as_array()?;
+-        let mut picked = Vec::with_capacity(ids.len());
+-        let readers = Readers::local_only();
+-        for id in ids {
+-            let id = id.as_str()?;
+-            if !valid_id(id) {
+-                return None;
+-            }
+-            let mut entry = readers.metadata(&Location::file(dir.join(id))).ok()?;
+-            links::describe(&mut entry);
+-            picked.push(entry);
+-        }
+-        let writable = request["writable"] == true
+-            && gio::File::for_path(&dir)
+-                .query_info(
+-                    "access::can-write",
+-                    gio::FileQueryInfoFlags::NONE,
+-                    gio::Cancellable::NONE,
+-                )
+-                .is_ok_and(|i| i.boolean("access::can-write"));
+-        let templates = if !dropping && writable && picked.is_empty() {
+-            create::templates_root()
+-                .map(|root| create::templates(&root, Preferences::read().show_hidden, 0))
+-                .unwrap_or_default()
+-        } else {
+-            vec![]
+-        };
+-        let folder = Location::file(dir);
+-        let bookmarked =
+-            !dropping && picked.is_empty() && Bookmarks::read().find(&folder).is_some();
+-        if !picked.is_empty() {
+-            Starred::read().stamp(&mut picked)
++            gio::prelude::ActionGroupExt::activate_action(
++                &window,
++                "drop-app",
++                Some(&(data.folder.to_string(), id).to_variant()),
++            );
+         }
+-        Some(Self {
+-            request,
+-            folder,
+-            picked,
+-            templates,
+-            bookmarked,
+-            writable,
+-        })
++    } else if let Some(mode @ ("auto" | "move" | "copy" | "link")) = data.request["mode"].as_str()
++        && let Some(uris) = data.request["uris"]
++            .as_array()
++            .and_then(|v| v.iter().map(|s| s.as_str().map(str::to_owned)).collect())
++    {
++        drops::submit(&ctx, &data.folder.to_string(), uris, mode);
+     }
++}
+
+-    fn drop_files(&self, app: &gtk::Application) {
+-        // An existing browser can own progress and undo without changing
+-        // its folder, selection or focus. Never borrow an elevated session.
+-        let host = app
+-            .active_window()
+-            .and_then(|w| drops::deck(w.upcast_ref()))
+-            .and_then(|d| d.active())
+-            .filter(|ctx| ctx.admin.borrow().is_none());
+-        let Some(ctx) = host.or_else(|| open_at(app, self.folder.clone(), ViewMode::Grid)) else {
+-            return;
+-        };
+-        if !self.writable {
+-            show_banner(&ctx, &crate::tr("This folder is read-only."));
+-            return;
+-        }
+-        if let Some(id) = self.request["drop_app"].as_str() {
+-            if super::super::app_drag::valid(id)
+-                && let Some(window) = ctx.window.upgrade()
+-            {
+-                gio::prelude::ActionGroupExt::activate_action(
+-                    &window,
+-                    "drop-app",
+-                    Some(&(self.folder.to_string(), id).to_variant()),
+-                );
++fn activate(data: &Selection, app: &gtk::Application, key: &str) {
++    let target = data.request["target"].as_str();
++    match key {
++        "terminal" => {
++            if let Some(path) = target.and_then(|uri| gio::File::for_uri(uri).path()) {
++                let hold = app.hold();
++                glib::spawn_future_local(async move {
++                    let _hold = hold;
++                    if let Ok(Err(message)) =
++                        gio::spawn_blocking(move || launch_terminal(&path)).await
++                    {
++                        eprintln!("{message}")
++                    }
++                });
+             }
+-        } else if let Some(mode @ ("auto" | "move" | "copy" | "link")) =
+-            self.request["mode"].as_str()
+-            && let Some(uris) = self.request["uris"]
+-                .as_array()
+-                .and_then(|v| v.iter().map(|s| s.as_str().map(str::to_owned)).collect())
+-        {
+-            drops::submit(&ctx, &self.folder.to_string(), uris, mode);
++            return;
+         }
+-    }
+-
+-    fn rows(&self) -> Value {
+-        let picked = &self.picked;
+-        let single = if let [entry] = picked.as_slice() {
+-            Some(entry)
+-        } else {
+-            None
+-        };
+-        let paste = self.writable && self.request["paste"] == true;
+-        let scope = popup::Scope {
+-            in_current: true,
+-            pastable: paste,
+-            bookmarked: self.bookmarked,
+-            starred: all_starred(picked),
+-            openable: single.is_some_and(openwith::openable),
+-            extracting: single
+-                .is_some_and(|e| !e.kind.is_dir() && extract::container_of(&e.location).is_some()),
+-        };
+-        let model = popup::compact(
+-            picked,
+-            scope,
+-            false,
+-            self.writable && create::source_folder(picked).is_some(),
+-        );
+-        links::menu(&model, picked, self.writable, paste);
+-        bluetooth_menu(&model, picked);
+-        let extra = gio::Menu::new();
+-        if picked.is_empty() {
+-            if !self.templates.is_empty() {
+-                let section = gio::Menu::new();
+-                section.append_item(&popup::submenu(
+-                    "New Document",
+-                    &create::template_menu(&self.templates),
+-                    "document-new-symbolic",
+-                ));
+-                model.append_section(None, &section);
++        "star" => {
++            let mut list = Starred::read();
++            for entry in &data.picked {
++                list.toggle(entry.location.clone(), SystemTime::now());
+             }
+-            if let Some(row) = popup::terminal_row(&self.folder) {
+-                extra.append_item(&row.item())
++            list.write();
++            for ctx in living() {
++                *ctx.shared.starred.borrow_mut() = list.clone();
++                refresh_badges(&ctx)
+             }
+-            extra.append_item(&popup::menu_item(
+-                mark("Open Desktop in Files"),
+-                "win.desktop",
+-                "folder-open-symbolic",
+-            ));
+-            model.append_section(None, &extra);
+-            let settings = gio::Menu::new();
+-            settings.append_item(&popup::menu_item(
+-                mark("Change Wallpaper"),
+-                "win.appearance",
+-                "preferences-desktop-wallpaper-symbolic",
+-            ));
+-            settings.append_item(&popup::menu_item(
+-                mark("Display Settings"),
+-                "win.displays",
+-                "video-display-symbolic",
+-            ));
+-            model.append_section(None, &settings);
+-        } else if single.is_some() {
+-            extra.append_item(&popup::menu_item(
+-                mark("Show in Files"),
+-                "win.reveal",
+-                "folder-open-symbolic",
+-            ));
+-            model.append_section(None, &extra);
++            return;
+         }
+-        encode(model.upcast_ref(), self.writable)
+-    }
+-
+-    fn activate(&self, app: &gtk::Application, key: &str) {
+-        let target = self.request["target"].as_str();
+-        match key {
+-            "terminal" => {
+-                if let Some(path) = target.and_then(|uri| gio::File::for_uri(uri).path()) {
+-                    let hold = app.hold();
+-                    glib::spawn_future_local(async move {
+-                        let _hold = hold;
+-                        if let Ok(Err(message)) =
+-                            gio::spawn_blocking(move || launch_terminal(&path)).await
+-                        {
+-                            eprintln!("{message}")
+-                        }
+-                    });
+-                }
+-                return;
+-            }
+-            "star" => {
+-                let mut list = Starred::read();
+-                for entry in &self.picked {
+-                    list.toggle(entry.location.clone(), SystemTime::now());
+-                }
+-                list.write();
+-                for ctx in living() {
+-                    *ctx.shared.starred.borrow_mut() = list.clone();
+-                    refresh_badges(&ctx)
+-                }
+-                return;
++        "bookmark" => {
++            let mut list = Bookmarks::read();
++            if list.find(&data.folder).is_some() {
++                list.remove(&data.folder);
++            } else {
++                list.add(data.folder.clone(), None);
+             }
+-            "bookmark" => {
+-                let mut list = Bookmarks::read();
+-                if list.find(&self.folder).is_some() {
+-                    list.remove(&self.folder);
+-                } else {
+-                    list.add(self.folder.clone(), None);
+-                }
+-                list.write();
+-                for ctx in living() {
+-                    *ctx.shared.bookmarks.borrow_mut() = list.clone();
+-                    repaint_places(&ctx)
+-                }
+-                return;
++            list.write();
++            for ctx in living() {
++                *ctx.shared.bookmarks.borrow_mut() = list.clone();
++                repaint_places(&ctx)
+             }
+-            _ => {}
+-        }
+-        // Give dialogs, confirmations, progress and undo a real host. Never
+-        // change the selection under an existing Files window.
+-        let Some(ctx) = open_at(app, self.folder.clone(), ViewMode::Grid) else {
+-            return;
+-        };
+-        if key == "desktop" {
+             return;
+         }
+-        let (Some(deck), Some(view), Some(window)) =
+-            (ctx.deck.upgrade(), ctx.view.upgrade(), ctx.window.upgrade())
+-        else {
+-            return;
+-        };
+-        if target_folder(&ctx).as_ref() != Some(&self.folder) {
++        _ => {}
++    }
++    // Give dialogs, confirmations, progress and undo a real host. Never
++    // change the selection under an existing Files window.
++    let Some(ctx) = open_at(app, data.folder.clone(), ViewMode::Grid) else {
++        return;
++    };
++    if key == "desktop" {
++        return;
++    }
++    let (Some(deck), Some(view), Some(window)) =
++        (ctx.deck.upgrade(), ctx.view.upgrade(), ctx.window.upgrade())
++    else {
++        return;
++    };
++    if target_folder(&ctx).as_ref() != Some(&data.folder) {
++        return;
++    }
++    ctx.writable.set(data.writable);
++    if !data.picked.is_empty() {
++        view.set_listing(data.picked.clone());
++        view.restore_selection(&data.picked);
++        if targets(&ctx).len() != data.picked.len() {
+             return;
+         }
+-        ctx.writable.set(self.writable);
+-        if !self.picked.is_empty() {
+-            view.set_listing(self.picked.clone());
+-            view.restore_selection(&self.picked);
+-            if targets(&ctx).len() != self.picked.len() {
+-                return;
+-            }
+-        }
+-        sync_ops(&ctx);
+-        present_initial(&deck);
+-        if matches!(key, "paste" | "paste-link") {
+-            // A Wayland client only receives the clipboard after keyboard focus.
+-            let name = key.to_owned();
+-            let slot = ctx.slot.downgrade();
+-            let folder = self.folder.clone();
+-            let run = move |window: &gtk::ApplicationWindow| {
+-                if let Some(ctx) = by_slot(&slot)
+-                    && target_folder(&ctx) == Some(folder)
+-                    && ctx.writable.get()
+-                {
+-                    sync_paste(&ctx);
+-                    gio::prelude::ActionGroupExt::activate_action(window, &name, None);
+-                }
+-            };
+-            if window.is_active() {
+-                run(&window)
+-            } else {
+-                let once = RefCell::new(Some(run));
+-                window.connect_is_active_notify(move |window| {
+-                    if window.is_active()
+-                        && let Some(f) = once.take()
+-                    {
+-                        f(window)
+-                    }
+-                });
+-            }
+-        } else {
+-            gio::prelude::ActionGroupExt::activate_action(
+-                &window,
+-                key,
+-                target.map(|s| s.to_variant()).as_ref(),
+-            );
+-        }
+     }
+-}
+-
+-fn encode(model: &gio::MenuModel, writable: bool) -> Value {
+-    let mut result = Vec::new();
+-    for i in 0..model.n_items() {
+-        let attr = |name| model.item_attribute_value(i, name, None);
+-        let string = |name| attr(name).and_then(|v| v.str().map(str::to_owned));
+-        let icon = attr("icon")
+-            .and_then(|v| gio::Icon::deserialize(&v))
+-            .and_then(|i| i.to_string())
+-            .map(|s| s.to_string());
+-        let mut row = json!({"label":string("label"),"icon":icon});
+-        if let Some(action) = string("action") {
+-            let Some(key) = action.strip_prefix("win.") else {
+-                continue;
+-            };
+-            if matches!(
+-                key,
+-                "move-other" | "copy-other" | "folder-split" | "desktop-shortcut"
+-            ) || !writable
+-                && matches!(
+-                    key,
+-                    "new-folder" | "rename" | "delete" | "trash" | "cut" | "extract"
+-                )
++    sync_ops(&ctx);
++    present_initial(&deck);
++    if matches!(key, "paste" | "paste-link") {
++        // A Wayland client only receives the clipboard after keyboard focus.
++        let name = key.to_owned();
++        let slot = ctx.slot.downgrade();
++        let folder = data.folder.clone();
++        let run = move |window: &gtk::ApplicationWindow| {
++            if let Some(ctx) = by_slot(&slot)
++                && target_folder(&ctx) == Some(folder)
++                && ctx.writable.get()
+             {
+-                continue;
++                sync_paste(&ctx);
++                gio::prelude::ActionGroupExt::activate_action(window, &name, None);
+             }
+-            row["action"] = json!(key);
+-            row["target"] = json!(string("target"));
++        };
++        if window.is_active() {
++            run(&window)
+         } else {
+-            let Some((kind, child)) = ["section", "submenu"]
+-                .into_iter()
+-                .find_map(|k| model.item_link(i, k).map(|child| (k, child)))
+-            else {
+-                continue;
+-            };
+-            let items = encode(&child, writable);
+-            if items.as_array().is_none_or(Vec::is_empty) {
+-                continue;
+-            }
+-            row[kind] = items;
++            let once = RefCell::new(Some(run));
++            window.connect_is_active_notify(move |window| {
++                if window.is_active()
++                    && let Some(f) = once.take()
++                {
++                    f(window)
++                }
++            });
+         }
+-        result.push(row);
+-    }
+-    Value::Array(result)
+-}
+-
+-fn allowed(rows: &Value, key: &str, target: &Value) -> bool {
+-    rows.as_array().is_some_and(|items| {
+-        items.iter().any(|r| {
+-            r["action"] == key && &r["target"] == target
+-                || allowed(&r["section"], key, target)
+-                || allowed(&r["submenu"], key, target)
+-        })
+-    })
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    #[test]
+-    fn only_listed_actions_with_exact_targets_are_accepted() {
+-        let menu = gio::Menu::new();
+-        let section = gio::Menu::new();
+-        section.append_item(&popup::menu_item(
+-            "Delete",
+-            "win.delete",
+-            "edit-delete-symbolic",
+-        ));
+-        section.append_item(&popup::menu_item("Copy", "win.copy", "edit-copy-symbolic"));
+-        section.append_item(&popup::submenu(
+-            "Compress",
+-            &create::formats(),
+-            "package-x-generic-symbolic",
+-        ));
+-        menu.append_section(None, &section);
+-        let rows = encode(menu.upcast_ref(), true);
+-        assert!(allowed(&rows, "compress", &json!(".zip")));
+-        assert!(!allowed(&rows, "compress", &json!("not-a-format")));
+-        assert!(allowed(&rows, "delete", &Value::Null));
+-        assert!(!allowed(&rows, "paste", &Value::Null));
+-        let readonly = encode(menu.upcast_ref(), false);
+-        assert!(allowed(&readonly, "copy", &Value::Null));
+-        assert!(!allowed(&readonly, "delete", &Value::Null));
++    } else {
++        gio::prelude::ActionGroupExt::activate_action(
++            &window,
++            key,
++            target.map(|s| s.to_variant()).as_ref(),
++        );
+     }
+ }
+diff --git a/crates/uflinux-files/src/ui/window/links.rs b/crates/uflinux-files/src/ui/window/links.rs
+index cdaa308..8397ec6 100644
+--- a/crates/uflinux-files/src/ui/window/links.rs
++++ b/crates/uflinux-files/src/ui/window/links.rs
+@@ -1,53 +1,14 @@
+ //! Link creation uses normal user credentials, even when another pane is elevated.
+ use super::{
+-    Ctx, Entry, EntryFlags, Handle, Location, VirtualDir, by_slot, clipboard, in_trash, mark,
+-    navigate, ops, paths, popup, show_banner, sink_for, target_folder, targets, undo,
++    Ctx, Entry, Handle, Location, VirtualDir, by_slot, clipboard, in_trash, mark, navigate, ops,
++    paths, show_banner, sink_for, target_folder, targets, undo,
+ };
+ use adw::prelude::*;
+ use std::io::{self, Write};
+ use std::{path::Path, rc::Rc};
+ use ufm_links::Target;
+
+-pub(super) fn describe(entry: &mut Entry) {
+-    if !entry.name.ends_with(".desktop") && !entry.flags.contains(EntryFlags::SYMLINK) {
+-        return;
+-    }
+-    let Some(path) = entry.location.as_path() else {
+-        return;
+-    };
+-    if !entry.location.is_real() {
+-        return;
+-    }
+-    let linked = entry.flags.contains(EntryFlags::SYMLINK);
+-    let app = if linked {
+-        ufm_links::application_link(path)
+-    } else if entry.kind == ufm_core::EntryKind::File
+-        && entry.size <= 65536
+-        && path.symlink_metadata().is_ok_and(|m| m.is_file())
+-    {
+-        gio::DesktopAppInfo::from_filename(path)
+-    } else {
+-        None
+-    };
+-    if let Some(app) = app {
+-        entry.flags.insert(EntryFlags::APPLICATION);
+-        entry.icon_key = app
+-            .icon()
+-            .and_then(|icon| icon.to_string())
+-            .map_or_else(|| "application-x-executable".into(), |s| s.to_string());
+-        return;
+-    }
+-    if linked {
+-        return;
+-    }
+-    if let Ok(Some(shortcut)) = ufm_links::read(path) {
+-        entry.flags.insert(EntryFlags::SHORTCUT);
+-        entry.icon_key = shortcut.target.icon().into();
+-        if let Target::Local(target) = shortcut.target {
+-            entry.flags.set(EntryFlags::BROKEN, !target.exists());
+-        }
+-    }
+-}
++pub(super) use ufm_menu::links::{describe, menu};
+
+ pub(super) fn open(ctx: &Ctx, path: &Path, reveal: bool) {
+     let path = path.to_owned();
+@@ -313,55 +274,6 @@ pub(super) fn actions(ctx: &Ctx) -> Vec<Rc<gio::SimpleAction>> {
+     .collect()
+ }
+
+-pub(super) fn menu(model: &gio::Menu, picked: &[Entry], writable: bool, paste: bool) {
+-    let section = gio::Menu::new();
+-    let add = |title, action, icon| section.append_item(&popup::menu_item(title, action, icon));
+-    if picked.is_empty() {
+-        if writable {
+-            add(
+-                mark("New Shortcut…"),
+-                "win.new-shortcut",
+-                "list-add-symbolic",
+-            );
+-        }
+-        if paste {
+-            add(
+-                mark("Paste as Link"),
+-                "win.paste-link",
+-                "edit-paste-symbolic",
+-            );
+-        }
+-    } else if picked.iter().all(|e| e.location.is_real()) {
+-        if let [entry] = picked
+-            && entry
+-                .flags
+-                .intersects(EntryFlags::SYMLINK | EntryFlags::SHORTCUT)
+-            && entry.icon_key != "web-browser"
+-        {
+-            add(
+-                mark("Open Target Location"),
+-                "win.link-location",
+-                "folder-open-symbolic",
+-            );
+-        }
+-        if writable {
+-            add(
+-                mark("Create Symbolic Link"),
+-                "win.symlink",
+-                "insert-link-symbolic",
+-            );
+-        }
+-        add(
+-            mark("Create Desktop Shortcut"),
+-            "win.desktop-shortcut",
+-            "user-desktop-symbolic",
+-        );
+-    }
+-    if section.n_items() > 0 {
+-        model.append_section(None, &section);
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/ufm-menu/Cargo.toml b/crates/ufm-menu/Cargo.toml
+new file mode 100644
+index 0000000..6aeb485
+--- /dev/null
++++ b/crates/ufm-menu/Cargo.toml
+@@ -0,0 +1,23 @@
++[package]
++name = "ufm-menu"
++description = "Shared GIO menu models for Files and its desktop provider"
++version.workspace = true
++edition.workspace = true
++rust-version.workspace = true
++license.workspace = true
++repository.workspace = true
++publish = false
++
++[dependencies]
++ufm-core.workspace = true
++ufm-vfs.workspace = true
++ufm-archive.workspace = true
++ufm-links.workspace = true
++ufm-desktop-ipc.workspace = true
++gio.workspace = true
++glib.workspace = true
++serde_json.workspace = true
++gettext-rs = { version = "0.7", features = ["gettext-system"] }
++
++[lints]
++workspace = true
+diff --git a/crates/ufm-menu/src/create.rs b/crates/ufm-menu/src/create.rs
+new file mode 100644
+index 0000000..b7e3c74
+--- /dev/null
++++ b/crates/ufm-menu/src/create.rs
+@@ -0,0 +1,82 @@
++//! Archive format choices and selection checks shared by Files and the desktop.
++use gio::prelude::*;
++use std::path::{Path, PathBuf};
++use ufm_core::Entry;
++
++pub struct Format {
++    pub extension: &'static str,
++    label: &'static str,
++    pub args: &'static [&'static str],
++}
++
++pub const FORMATS: &[Format] = &[
++    Format {
++        extension: ".zip",
++        label: "ZIP",
++        args: &["--format", "zip"],
++    },
++    Format {
++        extension: ".7z",
++        label: "7z",
++        args: &["--format", "7zip"],
++    },
++    Format {
++        extension: ".rar",
++        label: "RAR",
++        args: &[],
++    },
++    Format {
++        extension: ".tar",
++        label: "TAR",
++        args: &["--format", "pax"],
++    },
++    Format {
++        extension: ".tar.gz",
++        label: "TAR.GZ",
++        args: &["--format", "pax", "-z"],
++    },
++    Format {
++        extension: ".tar.bz2",
++        label: "TAR.BZ2",
++        args: &["--format", "pax", "-j"],
++    },
++    Format {
++        extension: ".tar.xz",
++        label: "TAR.XZ",
++        args: &["--format", "pax", "-J"],
++    },
++    Format {
++        extension: ".tar.zst",
++        label: "TAR.ZST",
++        args: &["--format", "pax", "--zstd"],
++    },
++];
++
++pub fn formats() -> gio::Menu {
++    let menu = gio::Menu::new();
++    for format in FORMATS {
++        let item =
++            crate::popup::menu_item(format.label, "win.compress", "package-x-generic-symbolic");
++        item.set_action_and_target_value(
++            Some("win.compress"),
++            Some(&format.extension.to_variant()),
++        );
++        menu.append_item(&item);
++    }
++    menu
++}
++
++pub fn format_for(extension: &str) -> Option<&'static Format> {
++    FORMATS.iter().find(|format| format.extension == extension)
++}
++
++pub fn source_folder(entries: &[Entry]) -> Option<PathBuf> {
++    let folder = entries.first()?.location.as_path()?.parent()?;
++    entries
++        .iter()
++        .all(|entry| {
++            entry.location.is_real()
++                && entry.location.as_path().and_then(Path::parent) == Some(folder)
++        })
++        .then(|| folder.to_path_buf())
++}
+diff --git a/crates/ufm-menu/src/desktop.rs b/crates/ufm-menu/src/desktop.rs
+new file mode 100644
+index 0000000..ed75a95
+--- /dev/null
++++ b/crates/ufm-menu/src/desktop.rs
+@@ -0,0 +1,321 @@
++//! Desktop requests and their serializable, read-only menu descriptions.
++use crate::{create, links, mark, popup};
++use gio::prelude::*;
++use serde_json::{Value, json};
++use std::path::Path;
++use ufm_core::{
++    Location, Starred,
++    config::Bookmarks,
++    entry::{Entry, EntryFlags},
++    paths,
++};
++use ufm_desktop_ipc::{RENDERER_NAME, valid_id};
++use ufm_vfs::Readers;
++
++pub const MENU_PATH: &str = "/org/uflinux/Files/DesktopMenu";
++pub const XML: &str = r#"<node><interface name="org.uflinux.Files.DesktopMenu1">
++<method name="Request"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
++</interface></node>"#;
++
++pub async fn is_renderer(connection: &gio::DBusConnection, sender: Option<String>) -> bool {
++    let owner = connection
++        .call_future(
++            Some("org.freedesktop.DBus"),
++            "/org/freedesktop/DBus",
++            "org.freedesktop.DBus",
++            "GetNameOwner",
++            Some(&(RENDERER_NAME,).to_variant()),
++            None,
++            gio::DBusCallFlags::NO_AUTO_START,
++            1000,
++        )
++        .await
++        .ok()
++        .map(|v| v.child_get::<String>(0));
++    owner.is_some() && owner == sender
++}
++
++/// Run on a worker. The provider has no command handlers, even for requests
++/// from the renderer. Build and serialize the model on the same thread.
++pub fn preview(request: &str) -> Option<String> {
++    let request: Value = serde_json::from_str(request).ok()?;
++    if ["action", "mode", "drop_app"]
++        .iter()
++        .any(|key| request.get(key).is_some())
++    {
++        return None;
++    }
++    Some(Selection::from_request(request)?.rows().to_string())
++}
++
++pub struct Selection {
++    pub request: Value,
++    pub folder: Location,
++    pub picked: Vec<Entry>,
++    bookmarked: bool,
++    pub writable: bool,
++}
++
++impl Selection {
++    pub fn load(request: &str) -> Option<Self> {
++        Self::from_request(serde_json::from_str(request).ok()?)
++    }
++
++    fn from_request(request: Value) -> Option<Self> {
++        let dir = paths::desktop_dir();
++        if !dir.is_absolute()
++            || dir == paths::home()
++            || dir != Path::new(request["desktop"].as_str()?)
++            || !dir.is_dir()
++        {
++            return None;
++        }
++        let dropping = request.get("mode").is_some() || request.get("drop_app").is_some();
++        let dir = if dropping && !request["folder"].is_null() {
++            let id = request["folder"].as_str()?;
++            if !valid_id(id) || !dir.join(id).is_dir() {
++                return None;
++            }
++            dir.join(id)
++        } else {
++            dir
++        };
++        let ids = request["ids"].as_array()?;
++        let mut picked = Vec::with_capacity(ids.len());
++        let readers = Readers::local_only();
++        for id in ids {
++            let id = id.as_str()?;
++            if !valid_id(id) {
++                return None;
++            }
++            let mut entry = readers.metadata(&Location::file(dir.join(id))).ok()?;
++            links::describe(&mut entry);
++            picked.push(entry);
++        }
++        let writable = request["writable"] == true
++            && gio::File::for_path(&dir)
++                .query_info(
++                    "access::can-write",
++                    gio::FileQueryInfoFlags::NONE,
++                    gio::Cancellable::NONE,
++                )
++                .is_ok_and(|i| i.boolean("access::can-write"));
++        let folder = Location::file(dir);
++        let bookmarked = !dropping
++            && picked.is_empty()
++            && Bookmarks::load(&Bookmarks::path())
++                .unwrap_or_default()
++                .find(&folder)
++                .is_some();
++        if !picked.is_empty() {
++            Starred::load(&Starred::path())
++                .unwrap_or_default()
++                .stamp(&mut picked)
++        }
++        Some(Self {
++            request,
++            folder,
++            picked,
++            bookmarked,
++            writable,
++        })
++    }
++
++    pub fn rows(&self) -> Value {
++        let picked = &self.picked;
++        let single = if let [entry] = picked.as_slice() {
++            Some(entry)
++        } else {
++            None
++        };
++        let paste = self.writable && self.request["paste"] == true;
++        let scope = popup::Scope {
++            in_current: true,
++            pastable: paste,
++            bookmarked: self.bookmarked,
++            starred: all_starred(picked),
++            openable: single.is_some_and(popup::openable),
++            extracting: single
++                .is_some_and(|e| !e.kind.is_dir() && popup::container_of(&e.location).is_some()),
++        };
++        let model = popup::compact(
++            picked,
++            scope,
++            false,
++            self.writable && create::source_folder(picked).is_some(),
++        );
++        links::menu(&model, picked, self.writable, paste);
++        bluetooth_menu(&model, picked);
++        let extra = gio::Menu::new();
++        if picked.is_empty() {
++            if let Some(row) = popup::terminal_row(&self.folder) {
++                extra.append_item(&row.item())
++            }
++            extra.append_item(&popup::menu_item(
++                mark("Open Desktop in Files"),
++                "win.desktop",
++                "folder-open-symbolic",
++            ));
++            model.append_section(None, &extra);
++            let settings = gio::Menu::new();
++            settings.append_item(&popup::menu_item(
++                mark("Change Wallpaper"),
++                "win.appearance",
++                "preferences-desktop-wallpaper-symbolic",
++            ));
++            settings.append_item(&popup::menu_item(
++                mark("Display Settings"),
++                "win.displays",
++                "video-display-symbolic",
++            ));
++            model.append_section(None, &settings);
++        } else if single.is_some() {
++            extra.append_item(&popup::menu_item(
++                mark("Show in Files"),
++                "win.reveal",
++                "folder-open-symbolic",
++            ));
++            model.append_section(None, &extra);
++        }
++        encode(model.upcast_ref(), self.writable)
++    }
++}
++
++fn encode(model: &gio::MenuModel, writable: bool) -> Value {
++    let mut result = Vec::new();
++    for i in 0..model.n_items() {
++        let attr = |name| model.item_attribute_value(i, name, None);
++        let string = |name| attr(name).and_then(|v| v.str().map(str::to_owned));
++        let icon = attr("icon")
++            .and_then(|v| gio::Icon::deserialize(&v))
++            .and_then(|i| i.to_string())
++            .map(|s| s.to_string());
++        let mut row = json!({"label":string("label"),"icon":icon});
++        if let Some(action) = string("action") {
++            let Some(key) = action.strip_prefix("win.") else {
++                continue;
++            };
++            if matches!(
++                key,
++                "move-other" | "copy-other" | "folder-split" | "desktop-shortcut"
++            ) || !writable
++                && matches!(
++                    key,
++                    "new-folder" | "rename" | "delete" | "trash" | "cut" | "extract"
++                )
++            {
++                continue;
++            }
++            row["action"] = json!(key);
++            row["target"] = json!(string("target"));
++        } else {
++            let Some((kind, child)) = ["section", "submenu"]
++                .into_iter()
++                .find_map(|k| model.item_link(i, k).map(|child| (k, child)))
++            else {
++                continue;
++            };
++            let items = encode(&child, writable);
++            if items.as_array().is_none_or(Vec::is_empty) {
++                continue;
++            }
++            row[kind] = items;
++        }
++        result.push(row);
++    }
++    Value::Array(result)
++}
++
++/// Whether every row a menu covers already carries a star. An empty selection
++/// counts as not starred: over the background there is no row to unstar, and the
++/// menu leaves the command out there anyway.
++pub fn all_starred(picked: &[Entry]) -> bool {
++    !picked.is_empty()
++        && picked
++            .iter()
++            .all(|entry| entry.flags.contains(EntryFlags::STARRED))
++}
++
++pub fn bluetooth_paths(entries: &[Entry]) -> Option<Vec<&Path>> {
++    if entries.is_empty() || entries.len() > 64 {
++        return None;
++    }
++    entries
++        .iter()
++        .map(|entry| {
++            if entry.kind != ufm_core::EntryKind::File || entry.flags.contains(EntryFlags::SYMLINK)
++            {
++                return None;
++            }
++            let path = entry.location.as_path()?;
++            path.to_str()?;
++            Some(path)
++        })
++        .collect()
++}
++
++pub fn bluetooth_menu(model: &gio::Menu, picked: &[Entry]) {
++    if bluetooth_paths(picked).is_some()
++        && Path::new("/etc/uflinux/bluetooth-enabled").exists()
++        && std::env::var("UFLINUX_RDS_SESSION").as_deref() != Ok("1")
++        && std::fs::read_dir("/sys/class/bluetooth")
++            .into_iter()
++            .flatten()
++            .flatten()
++            .any(|entry| {
++                entry
++                    .file_name()
++                    .to_string_lossy()
++                    .strip_prefix("hci")
++                    .is_some_and(|id| id.parse::<u32>().is_ok())
++            })
++    {
++        let section = gio::Menu::new();
++        section.append_item(&popup::menu_item(
++            mark("Send via Bluetooth…"),
++            "win.send-bluetooth",
++            "bluetooth-symbolic",
++        ));
++        model.append_section(None, &section);
++    }
++}
++
++pub fn allowed(rows: &Value, key: &str, target: &Value) -> bool {
++    rows.as_array().is_some_and(|items| {
++        items.iter().any(|r| {
++            r["action"] == key && &r["target"] == target
++                || allowed(&r["section"], key, target)
++                || allowed(&r["submenu"], key, target)
++        })
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_listed_actions_with_exact_targets_are_accepted() {
++        let menu = gio::Menu::new();
++        let section = gio::Menu::new();
++        section.append_item(&popup::menu_item(
++            "Delete",
++            "win.delete",
++            "edit-delete-symbolic",
++        ));
++        section.append_item(&popup::menu_item("Copy", "win.copy", "edit-copy-symbolic"));
++        section.append_item(&popup::submenu(
++            "Compress",
++            &create::formats(),
++            "package-x-generic-symbolic",
++        ));
++        menu.append_section(None, &section);
++        let rows = encode(menu.upcast_ref(), true);
++        assert!(allowed(&rows, "compress", &json!(".zip")));
++        assert!(!allowed(&rows, "compress", &json!("not-a-format")));
++        assert!(allowed(&rows, "delete", &Value::Null));
++        assert!(!allowed(&rows, "paste", &Value::Null));
++        let readonly = encode(menu.upcast_ref(), false);
++        assert!(allowed(&readonly, "copy", &Value::Null));
++        assert!(!allowed(&readonly, "delete", &Value::Null));
++    }
++}
+diff --git a/crates/ufm-menu/src/lib.rs b/crates/ufm-menu/src/lib.rs
+new file mode 100644
+index 0000000..9133d40
+--- /dev/null
++++ b/crates/ufm-menu/src/lib.rs
+@@ -0,0 +1,26 @@
++//! GIO menu models shared by the GTK browser and the headless desktop provider.
++//! The provider only returns menu descriptions. Files owns command dispatch.
++pub mod create;
++pub mod desktop;
++pub mod links;
++pub mod popup;
++
++pub fn init_locale() {
++    gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "");
++    let _ = gettextrs::bindtextdomain(
++        "uflinux-files",
++        option_env!("LOCALEDIR").unwrap_or("/usr/share/locale"),
++    );
++    let _ = gettextrs::bind_textdomain_codeset("uflinux-files", "UTF-8");
++}
++
++const fn mark(label: &str) -> &str {
++    label
++}
++
++pub fn tr(message: &str) -> String {
++    if message.is_empty() {
++        return String::new();
++    }
++    gettextrs::dgettext("uflinux-files", message)
++}
+diff --git a/crates/ufm-menu/src/links.rs b/crates/ufm-menu/src/links.rs
+new file mode 100644
+index 0000000..8b55494
+--- /dev/null
++++ b/crates/ufm-menu/src/links.rs
+@@ -0,0 +1,95 @@
++//! Shortcut metadata and link actions.
++use crate::{mark, popup};
++use gio::prelude::*;
++use ufm_core::entry::{Entry, EntryFlags};
++use ufm_links::Target;
++
++pub fn describe(entry: &mut Entry) {
++    if !entry.name.ends_with(".desktop") && !entry.flags.contains(EntryFlags::SYMLINK) {
++        return;
++    }
++    let Some(path) = entry.location.as_path() else {
++        return;
++    };
++    if !entry.location.is_real() {
++        return;
++    }
++    let linked = entry.flags.contains(EntryFlags::SYMLINK);
++    let app = if linked {
++        ufm_links::application_link(path)
++    } else if entry.kind == ufm_core::EntryKind::File
++        && entry.size <= 65536
++        && path.symlink_metadata().is_ok_and(|m| m.is_file())
++    {
++        gio::DesktopAppInfo::from_filename(path)
++    } else {
++        None
++    };
++    if let Some(app) = app {
++        entry.flags.insert(EntryFlags::APPLICATION);
++        entry.icon_key = app
++            .icon()
++            .and_then(|icon| icon.to_string())
++            .map_or_else(|| "application-x-executable".into(), |s| s.to_string());
++        return;
++    }
++    if linked {
++        return;
++    }
++    if let Ok(Some(shortcut)) = ufm_links::read(path) {
++        entry.flags.insert(EntryFlags::SHORTCUT);
++        entry.icon_key = shortcut.target.icon().into();
++        if let Target::Local(target) = shortcut.target {
++            entry.flags.set(EntryFlags::BROKEN, !target.exists());
++        }
++    }
++}
++
++pub fn menu(model: &gio::Menu, picked: &[Entry], writable: bool, paste: bool) {
++    let section = gio::Menu::new();
++    let add = |title, action, icon| section.append_item(&popup::menu_item(title, action, icon));
++    if picked.is_empty() {
++        if writable {
++            add(
++                mark("New Shortcut…"),
++                "win.new-shortcut",
++                "list-add-symbolic",
++            );
++        }
++        if paste {
++            add(
++                mark("Paste as Link"),
++                "win.paste-link",
++                "edit-paste-symbolic",
++            );
++        }
++    } else if picked.iter().all(|e| e.location.is_real()) {
++        if let [entry] = picked
++            && entry
++                .flags
++                .intersects(EntryFlags::SYMLINK | EntryFlags::SHORTCUT)
++            && entry.icon_key != "web-browser"
++        {
++            add(
++                mark("Open Target Location"),
++                "win.link-location",
++                "folder-open-symbolic",
++            );
++        }
++        if writable {
++            add(
++                mark("Create Symbolic Link"),
++                "win.symlink",
++                "insert-link-symbolic",
++            );
++        }
++        add(
++            mark("Create Desktop Shortcut"),
++            "win.desktop-shortcut",
++            "user-desktop-symbolic",
++        );
++    }
++    if section.n_items() > 0 {
++        model.append_section(None, &section);
++    }
++}
+diff --git a/crates/ufm-menu/src/popup.rs b/crates/ufm-menu/src/popup.rs
+new file mode 100644
+index 0000000..11b0423
+--- /dev/null
++++ b/crates/ufm-menu/src/popup.rs
+@@ -0,0 +1,591 @@
++//! Build menu models without initializing GTK or opening a display.
++use gio::prelude::*;
++use std::path::Path;
++use ufm_archive::Format;
++use ufm_core::{Entry, Location};
++
++/// A row of the context menu. Each one is a label and the window action it
++/// activates, so the menu holds no opinion of its own about whether a command
++/// applies or is even possible: the action answers that, and the menu item greys
++/// out with it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Command {
++    Open,
++    OpenWith,
++    NewFolder,
++    Star,
++    Unstar,
++    Bookmark,
++    Unbookmark,
++    Rename,
++    Trash,
++    Delete,
++    Copy,
++    Cut,
++    Paste,
++    Extract,
++    Properties,
++}
++
++impl Command {
++    /// Every row, in the order the sections below lay them out.
++    pub const ALL: [Self; 15] = [
++        Self::Open,
++        Self::OpenWith,
++        Self::NewFolder,
++        Self::Star,
++        Self::Unstar,
++        Self::Bookmark,
++        Self::Unbookmark,
++        Self::Rename,
++        Self::Trash,
++        Self::Delete,
++        Self::Copy,
++        Self::Cut,
++        Self::Paste,
++        Self::Extract,
++        Self::Properties,
++    ];
++
++    #[must_use]
++    pub fn label(self) -> &'static str {
++        match self {
++            Self::Open => "Open",
++            Self::OpenWith => "Open With\u{2026}",
++            Self::NewFolder => "New Folder",
++            Self::Star => crate::mark("Star"),
++            Self::Unstar => crate::mark("Unstar"),
++            Self::Bookmark => crate::mark("Bookmark This Folder"),
++            Self::Unbookmark => crate::mark("Remove Bookmark"),
++            Self::Rename => "Rename",
++            Self::Trash => "Move to Trash",
++            Self::Delete => "Delete Permanently",
++            Self::Copy => "Copy",
++            Self::Cut => crate::mark("Cut"),
++            Self::Paste => crate::mark("Paste"),
++            Self::Extract => crate::mark("Extract to Folder"),
++            Self::Properties => "Properties",
++        }
++    }
++
++    /// The window action this row activates.
++    #[must_use]
++    pub fn action(self) -> &'static str {
++        match self {
++            Self::Open => "win.open",
++            Self::OpenWith => "win.open-with",
++            Self::NewFolder => "win.new-folder",
++            Self::Star | Self::Unstar => "win.star",
++            Self::Bookmark | Self::Unbookmark => "win.bookmark",
++            Self::Rename => "win.rename",
++            Self::Trash => "win.trash",
++            Self::Delete => "win.delete",
++            Self::Copy => "win.copy",
++            Self::Cut => "win.cut",
++            Self::Paste => "win.paste",
++            Self::Extract => "win.extract",
++            Self::Properties => "win.properties",
++        }
++    }
++
++    fn item(self) -> gio::MenuItem {
++        let icon = match self {
++            Self::Open => "document-open-symbolic",
++            Self::OpenWith => "application-x-executable-symbolic",
++            Self::NewFolder => "folder-new-symbolic",
++            Self::Star => "non-starred-symbolic",
++            Self::Unstar => "starred-symbolic",
++            Self::Bookmark => "bookmark-new-symbolic",
++            Self::Unbookmark => "list-remove-symbolic",
++            Self::Rename => "document-edit-symbolic",
++            Self::Trash => "user-trash-symbolic",
++            Self::Delete => "edit-delete-symbolic",
++            Self::Copy => "edit-copy-symbolic",
++            Self::Cut => "edit-cut-symbolic",
++            Self::Paste => "edit-paste-symbolic",
++            Self::Extract => "folder-download-symbolic",
++            Self::Properties => "document-properties-symbolic",
++        };
++        let row = menu_item(self.label(), self.action(), icon);
++        if self == Self::Open {
++            row.set_attribute_value("accel", Some(&"Return".to_variant()));
++        }
++        row
++    }
++
++    fn section(self) -> Section {
++        match self {
++            Self::Open | Self::OpenWith => Section::Open,
++            Self::NewFolder | Self::Paste => Section::Add,
++            Self::Star
++            | Self::Unstar
++            | Self::Bookmark
++            | Self::Unbookmark
++            | Self::Rename
++            | Self::Trash
++            | Self::Delete => Section::Change,
++            Self::Copy | Self::Cut => Section::Take,
++            Self::Extract | Self::Properties => Section::About,
++        }
++    }
++}
++
++/// The groups a menu is drawn in. GTK separates sections with a line, which is
++/// how the menu says "these are different kinds of thing" without a wall of text.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Section {
++    Open,
++    Add,
++    Change,
++    Take,
++    About,
++}
++
++const SECTIONS: [Section; 5] = [
++    Section::Open,
++    Section::Add,
++    Section::Change,
++    Section::Take,
++    Section::About,
++];
++
++/// What a menu is being opened over.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Shape {
++    /// The folder itself, with nothing selected.
++    Background,
++    /// Exactly one entry.
++    One,
++    /// Two or more.
++    Many,
++}
++
++impl Shape {
++    /// The shape a menu opened over `entries` has. Empty means the background,
++    /// which is a different menu rather than a one-row menu with the row missing.
++    #[must_use]
++    pub fn of(entries: &[Entry]) -> Self {
++        match entries.len() {
++            0 => Self::Background,
++            1 => Self::One,
++            _ => Self::Many,
++        }
++    }
++}
++
++/// What a menu may offer on top of what the selection allows. Both presentations
++/// build one of these from the press and hand it to [`rows_for`], so the policy
++/// lives in one place.
++#[derive(Debug, Clone, Copy)]
++pub struct Scope {
++    /// The press happened in the folder the window is currently in. The
++    /// folder-level rows — New Folder, Paste — act on that folder, so they are
++    /// only offered when this is true; anywhere else they would name one folder
++    /// and act on another.
++    pub in_current: bool,
++    /// The selection is something we can unpack: an archive, or the archive
++    /// folder currently open.
++    pub extracting: bool,
++    /// Exactly one row is selected and it is something an external program could
++    /// be handed. A folder is entered rather than opened, and a virtual location
++    /// has no bytes to give a program, so the chooser has nothing to list. Asked
++    /// of the window rather than worked out here, because the window is what knows
++    /// whether the selection is one row or three.
++    pub openable: bool,
++    /// The clipboard has something to put into this folder. The same test the
++    /// Paste action uses.
++    pub pastable: bool,
++    /// Every row the menu covers is already starred, so the row should say
++    /// "Unstar" rather than "Star". One row rather than two is the point: a menu
++    /// offering both would ask the user to guess which one takes effect. Asked of
++    /// the window for the same reason as [`Scope::openable`] — the rows carry the
++    /// flag, and only the window has them.
++    pub starred: bool,
++    /// The folder the menu is standing in is already in the sidebar, so the row
++    /// should say "Remove Bookmark". Asked of the window rather than of the rows
++    /// because a bookmark names a folder, not a row: the rows a menu covers live
++    /// *in* the thing being bookmarked, and only the window knows what that is.
++    /// Only meaningful together with [`Scope::in_current`] — anywhere else the
++    /// row would name one folder and bookmark another.
++    pub bookmarked: bool,
++}
++
++/// The bookmark row for a menu over a folder that is bookmarked when `bookmarked`
++/// says so. The sibling of [`star_row`], and the same shape for the same reason:
++/// one command that goes both ways, and the label is what says which way.
++#[must_use]
++fn bookmark_row(bookmarked: bool) -> Command {
++    if bookmarked {
++        Command::Unbookmark
++    } else {
++        Command::Bookmark
++    }
++}
++
++/// The star row for a menu over rows that are starred when `starred` says so.
++/// Always exactly one row: the command is one toggle, and the label is what says
++/// which way it goes.
++#[must_use]
++fn star_row(starred: bool) -> Command {
++    if starred {
++        Command::Unstar
++    } else {
++        Command::Star
++    }
++}
++
++/// The rows of the menu for a given selection.
++///
++/// A row is left out rather than greyed when the command cannot work here at all
++/// — see [`Scope`].
++///
++/// The folder-level rows sit in the row menus too, not only over the background:
++/// the folder a row lives in is implied by the row, and in a folder whose rows
++/// fill the view there is no empty space left to click.
++#[must_use]
++pub fn rows_for(entries: &[Entry], scope: Scope) -> Vec<Command> {
++    match Shape::of(entries) {
++        Shape::Background => background_rows(scope),
++        Shape::One => one_row(&entries[0], scope),
++        Shape::Many => many_rows(scope),
++    }
++}
++
++fn background_rows(scope: Scope) -> Vec<Command> {
++    let mut rows = Vec::new();
++    if scope.in_current {
++        rows.push(Command::NewFolder);
++        if scope.pastable {
++            rows.push(Command::Paste);
++        }
++        // Over the folder itself the bookmark row is the only one here that acts
++        // on what the menu is already pointing at, so it belongs. The two rows
++        // above it add something to the folder; this one says something about it.
++        rows.push(bookmark_row(scope.bookmarked));
++    }
++    rows
++}
++
++fn one_row(entry: &Entry, scope: Scope) -> Vec<Command> {
++    let mut rows = Vec::new();
++    if entry.navigable() {
++        rows.push(Command::Open);
++    }
++    // The other half of the same question, and offered on the opposite condition:
++    // `Open` needs something to enter, this needs bytes to hand over. A container
++    // offers both — entering it and taking one program to the container itself —
++    // and a plain file only this one, which is why the row above is not enough.
++    if scope.openable {
++        rows.push(Command::OpenWith);
++    }
++    if scope.in_current {
++        rows.push(Command::NewFolder);
++        if scope.pastable {
++            rows.push(Command::Paste);
++        }
++    }
++    // Before the destructive rows rather than after them: starring a row is the
++    // lightest thing this group offers, and the row that undoes it is the same
++    // row with a different label.
++    rows.push(star_row(scope.starred));
++    // Straight after the star, because it is the other reversible row here — and
++    // because it acts on the folder the menu is standing in rather than on the
++    // row, which is why it appears only when those are the same folder. A user
++    // who right-clicks a row to bookmark the folder holding it is asking for the
++    // same thing as one who right-clicks the empty space beside it.
++    if scope.in_current {
++        rows.push(bookmark_row(scope.bookmarked));
++    }
++    rows.extend([
++        Command::Rename,
++        Command::Trash,
++        Command::Delete,
++        Command::Copy,
++        Command::Cut,
++    ]);
++    if scope.extracting {
++        rows.push(Command::Extract);
++    }
++    rows.push(Command::Properties);
++    rows
++}
++
++fn many_rows(scope: Scope) -> Vec<Command> {
++    let mut rows = Vec::new();
++    if scope.in_current {
++        rows.push(Command::NewFolder);
++        if scope.pastable {
++            rows.push(Command::Paste);
++        }
++    }
++    // Several rows star together and unstar together. `Scope::starred` is only
++    // true when every one of them is starred, so the row cannot promise to undo
++    // something it did not do to all of them.
++    rows.push(star_row(scope.starred));
++    // The folder is one thing however many rows are selected, so the bookmark row
++    // needs no such agreement — and it stays where the single-row menu puts it,
++    // because a menu whose rows move depending on how many rows are selected is a
++    // menu you cannot learn.
++    if scope.in_current {
++        rows.push(bookmark_row(scope.bookmarked));
++    }
++    rows.extend([Command::Trash, Command::Delete, Command::Copy, Command::Cut]);
++    if scope.extracting {
++        rows.push(Command::Extract);
++    }
++    rows
++}
++
++/// The menu model for a set of rows: the rows grouped into their sections, with
++/// empty groups left out.
++#[must_use]
++pub fn model(rows: &[Command]) -> gio::Menu {
++    let menu = gio::Menu::new();
++    for section in SECTIONS {
++        let part = gio::Menu::new();
++        let mut count = 0;
++        for row in rows {
++            if row.section() == section {
++                part.append_item(&row.item());
++                count += 1;
++            }
++        }
++        if count > 0 {
++            menu.append_section(None, &part);
++        }
++    }
++    menu
++}
++
++/// One row of a menu whose commands act on a thing named at the moment the menu
++/// was built rather than on whatever the selection turns out to be.
++///
++/// The [`Command`] enum cannot express that: it is a fixed set of labels, and the
++/// whole point of the sidebar's menu is that the row says *which* bookmark to
++/// rename. A target is also why the row is a struct rather than a pair — a menu
++/// with no target is the common case and deserves to say so by name.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct MenuRow {
++    /// What the row says.
++    pub label: &'static str,
++    /// The window action to activate, in GTK's `win.name` form.
++    pub action: &'static str,
++    /// The parameter to hand it, when it takes one.
++    pub target: Option<String>,
++}
++
++impl MenuRow {
++    pub fn item(&self) -> gio::MenuItem {
++        let icon = match self.action {
++            "win.rename-bookmark" => "document-edit-symbolic",
++            "win.bookmark-up" => "go-up-symbolic",
++            "win.bookmark-down" => "go-down-symbolic",
++            "win.remove-bookmark" | "win.forget-share" => "list-remove-symbolic",
++            "win.terminal" => "utilities-terminal-symbolic",
++            "win.drive-properties" => "document-properties-symbolic",
++            "win.format-volume" => "drive-harddisk-symbolic",
++            "win.eject" | "win.unmount-volume" | "win.disconnect" => "media-eject-symbolic",
++            "win.reconnect" => "view-refresh-symbolic",
++            "win.autostart-share" => "system-run-symbolic",
++            "win.place-tab" => "tab-new-symbolic",
++            "win.place-split" => "view-dual-symbolic",
++            _ => "document-open-symbolic",
++        };
++        let item = menu_item(self.label, self.action, icon);
++        if let Some(target) = &self.target {
++            item.set_action_and_target_value(Some(self.action), Some(&target.to_variant()));
++        }
++        item
++    }
++}
++
++/// The menu model for rows that carry their own target: one section, in the order
++/// handed over. No grouping, because these menus are four rows about one thing and
++/// a separator between `Move Up` and `Move Down` would say they are different
++/// kinds of command.
++#[must_use]
++pub fn model_for(rows: &[MenuRow]) -> gio::Menu {
++    let menu = gio::Menu::new();
++    let part = gio::Menu::new();
++    for row in rows {
++        let item = row.item();
++        part.append_item(&item);
++    }
++    menu.append_section(None, &part);
++    menu
++}
++
++pub fn terminal_row(location: &ufm_core::Location) -> Option<MenuRow> {
++    let ufm_core::Location::File { path } = location else {
++        return None;
++    };
++    path.is_absolute().then(|| MenuRow {
++        label: crate::mark("Open in Terminal"),
++        action: "win.terminal",
++        target: Some(gio::File::for_path(path).uri().to_string()),
++    })
++}
++
++pub fn menu_item(label: &str, action: &str, icon: &str) -> gio::MenuItem {
++    let item = gio::MenuItem::new(Some(&crate::tr(label)), Some(action));
++    item.set_icon(&gio::ThemedIcon::new(icon));
++    item
++}
++
++pub fn submenu(label: &str, menu: &gio::Menu, icon: &str) -> gio::MenuItem {
++    let item = gio::MenuItem::new_submenu(Some(&crate::tr(label)), menu);
++    item.set_icon(&gio::ThemedIcon::new(icon));
++    item
++}
++
++/// Keep the selection menu short by leaving folder commands on the background
++/// and grouping less frequent operations in More Actions.
++pub fn compact(entries: &[Entry], scope: Scope, trash: bool, compress: bool) -> gio::Menu {
++    use Command::*;
++    let menu = gio::Menu::new();
++    if trash {
++        if entries.is_empty() {
++            menu.append_item(&menu_item(
++                "Empty Trash…",
++                "win.empty-trash",
++                "user-trash-full-symbolic",
++            ));
++        } else {
++            menu.append_item(&menu_item(
++                "Restore",
++                "win.restore-trash",
++                "edit-undo-symbolic",
++            ));
++            menu.append_item(&Delete.item());
++        }
++        return menu;
++    }
++    let rows = rows_for(entries, scope);
++    if entries.is_empty() {
++        return model(&rows);
++    }
++    if entries.len() == 1 || rows.contains(&Extract) {
++        let open = gio::Menu::new();
++        if entries.len() == 1 {
++            open.append_item(&Open.item());
++            if rows.contains(&Open) {
++                if entries[0].kind.is_dir()
++                    && let Some(row) = terminal_row(&entries[0].location)
++                {
++                    open.append_item(&row.item());
++                }
++                open.append_item(&menu_item(
++                    "Open in New Tab",
++                    "win.folder-tab",
++                    "tab-new-symbolic",
++                ));
++                open.append_item(&menu_item(
++                    "Open in Other Pane",
++                    "win.folder-split",
++                    "view-dual-symbolic",
++                ));
++            }
++        }
++        for command in [OpenWith, Extract] {
++            if rows.contains(&command) {
++                open.append_item(&command.item());
++            }
++        }
++        menu.append_section(None, &open);
++    }
++
++    let clipboard = gio::Menu::new();
++    for command in [Cut, Copy, star_row(scope.starred)] {
++        clipboard.append_item(&command.item());
++    }
++    menu.append_section(None, &clipboard);
++
++    let changes = gio::Menu::new();
++    for command in [Rename, Trash] {
++        if rows.contains(&command) {
++            changes.append_item(&command.item());
++        }
++    }
++    let more = gio::Menu::new();
++    if compress {
++        more.append_item(&submenu(
++            "Compress",
++            &crate::create::formats(),
++            "package-x-generic-symbolic",
++        ));
++    }
++    for (label, action, icon) in [
++        (
++            crate::mark("Copy to Other Pane"),
++            "win.copy-other",
++            "edit-copy-symbolic",
++        ),
++        (
++            crate::mark("Move to Other Pane"),
++            "win.move-other",
++            "go-jump-symbolic",
++        ),
++    ] {
++        let item = menu_item(label, action, icon);
++        item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
++        more.append_item(&item);
++    }
++    more.append_item(&Delete.item());
++    changes.append_item(&submenu(
++        "More Actions",
++        &more,
++        "view-more-horizontal-symbolic",
++    ));
++    menu.append_section(None, &changes);
++    if rows.contains(&Properties) {
++        let info = gio::Menu::new();
++        info.append_item(&Properties.item());
++        menu.append_section(None, &info);
++    }
++    menu
++}
++
++/// Whether `entry` is something an external program could be pointed at.
++///
++/// A folder is entered rather than opened, and a location that is neither a file
++/// the kernel can see nor a member of an archive has no bytes to hand over. Both
++/// presentations and the window's sensitivity rule ask this, so the menu row and
++/// the action cannot disagree about what is on screen.
++#[must_use]
++pub fn openable(entry: &Entry) -> bool {
++    !entry.kind.is_dir()
++        && (entry.location.is_real()
++            || entry
++                .location
++                .archive_inner()
++                .is_some_and(|inner| !inner.is_empty()))
++}
++
++/// Whether `location` names a container this command can unpack, and where that
++/// container is on disk.
++///
++/// Two shapes count. A file whose name says it is a container is the row the user
++/// selected. The root of a container also counts, and names the file holding it: a
++/// user who has browsed into an archive is looking straight at the thing they want
++/// unpacked, and a command that refused there would be refusing at the one moment
++/// it is most likely to be asked for.
++///
++/// Two do not. A position partway inside a container is left alone, because the
++/// command unpacks a whole container and a user standing in `docs/` who asks for
++/// that gets `docs/` back — the folder they are looking at is not what would
++/// arrive, and a subfolder of an archive has no name the rule above could give it.
++/// A container inside another container is left out for a related reason: the
++/// nested one has to arrive before it can be opened, so the command would have to
++/// unpack the outer file first and then say it had unpacked the inner one.
++#[must_use]
++pub fn container_of(location: &Location) -> Option<&Path> {
++    let path = location.as_path()?;
++    if location.is_archive()
++        && location
++            .archive_inner()
++            .is_some_and(|inner| !inner.is_empty())
++    {
++        return None;
++    }
++    Format::from_name(path).is_some().then_some(path)
++}
+diff --git a/docs/desktop-integration.md b/docs/desktop-integration.md
+index dda1614..d29c81d 100644
+--- a/docs/desktop-integration.md
++++ b/docs/desktop-integration.md
+@@ -157,15 +157,23 @@ The Files process validates incoming drops against the current Desktop path
+ and an optional single folder name. It uses the active browser for progress
+ and undo when possible and opens a regular window if needed.
+
+-The desktop menu uses `org.uflinux.Files.DesktopMenu1` on
+-`/org/uflinux/Files/DesktopMenu` in the regular Files process. Files only
+-answers the current renderer. It builds the menu from the normal Files
+-selection rules and validates the action and target again on activation.
++Both the icon provider and Files expose `org.uflinux.Files.DesktopMenu1` at
++`/org/uflinux/Files/DesktopMenu`. Only the current renderer can request a menu.
++Right-click, Menu and Shift+F10 first request rows from the running
++`org.uflinux.FileManager.Desktop1` provider without activating Files. A worker
++builds a fresh menu using the same GIO models as Files. It needs no GTK
++display, background polling or cache of previous selections. The provider
++rejects action and drop requests on this interface.
++
++The renderer falls back to `org.uflinux.Files` for older providers. It always
++sends Files commands and drops to that service, which checks the selection,
++action and target again before dispatch.
+ The desktop owns the clipboard and sends individual Open, Show in Files
+ and Trash requests directly to the provider. Files gives dialogs, progress
+ and undo a separate Desktop window so existing tabs keep their selections.
+-The background menu includes the configured document templates and shortcuts
+-to the Desktop folder, wallpaper and display settings.
++The background menu includes shortcuts to the Desktop folder, wallpaper and
++display settings. Only Files windows scan the Templates folder and offer
++New Document.
+
+ Thumbnails are **off by default on targets with 512 MiB or less**, where the model
+ answers `thumbnails: false` and every icon uses its fallback name. A thumbnail cache
+diff --git a/tests/provider-bus.sh b/tests/provider-bus.sh
+index 4ef1bef..4628f16 100755
+--- a/tests/provider-bus.sh
++++ b/tests/provider-bus.sh
+@@ -142,6 +142,11 @@ expect "the interface is claimable" "interface name=\"$IFACE\"" "$xml"
+ expect "every method is introspectable" "<method name=\"RequestThumbnail\">" "$xml"
+ expect "the signals are introspectable" "<signal name=\"Changed\">" "$xml"
+
++# The Rust client can retain its unique sender across calls.
++if [ -n "${UFM_MENU_TEST:-}" ]; then
++    UFM_MENU_DESKTOP=$DESKTOP "$UFM_MENU_TEST" --ignored --exact desktop_menu_preview
++fi
++
+ # The other half of the provider's job is talking first. A renderer never polls the
+ # model; it waits for `Changed` to notice a file and for `Progress` to know a read is in
+ # flight. Nothing below can see either signal from a reply, so a client attaches now —

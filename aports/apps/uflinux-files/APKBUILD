@@ -57,6 +57,7 @@ _commit="469324f1d463576aadeb653dc755825749fdbbd5"
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	ai-search.backport
 	native-scheduling.backport
+	desktop-menu.backport
 	bridge-advisor.backport"
 builddir="$srcdir/$pkgname-$_commit"
 export CARGO_INCREMENTAL=0
@@ -79,6 +80,10 @@ prepare() {
 	if ! grep -q 'org.uflinux.AI1' crates/uflinux-files/src/ui/search.rs; then
 		patch -p1 < "$srcdir/ai-search.backport"
 	fi
+	# Share menu models with the icon provider until the source pin includes them.
+	if [ ! -f crates/ufm-menu/Cargo.toml ]; then
+		patch -p1 < "$srcdir/desktop-menu.backport" || return 1
+	fi
 	# Carry the Windows file handoff until the upstream pin includes Advisor.
 	if ! grep -Fq 'org.uflinux.Bridge.Advisor.desktop' crates/uflinux-files/src/ui/window/packages.rs; then
 		patch -p1 < "$srcdir/bridge-advisor.backport" || return 1
@@ -94,10 +99,10 @@ prepare() {
 	fi
 	# Source bundles normalize timestamps. Never reuse stale workspace binaries.
 	cargo clean -p ufm-core -p ufm-vfs -p ufm-archive -p ufm-mount -p ufm-index \
-		-p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-thumb -p uflinux-files-mount \
+		-p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-menu -p ufm-thumb -p uflinux-files-mount \
 		-p uflinux-files -p uflinux-files-provider -p uflinux-searchd
 	cargo clean --release -p ufm-core -p ufm-vfs -p ufm-archive -p ufm-mount \
-		-p ufm-index -p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-thumb \
+		-p ufm-index -p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-menu -p ufm-thumb \
 		-p uflinux-files-mount -p uflinux-files -p uflinux-files-provider \
 		-p uflinux-searchd
 	if $_pgo; then
@@ -105,7 +110,7 @@ prepare() {
 			cargo clean --release --target="$CTARGET" \
 				--target-dir "${CARGO_TARGET_DIR:-target}/pgo-bolt/$CTARGET/$binary" \
 				-p ufm-core -p ufm-vfs -p ufm-archive -p ufm-mount -p ufm-index \
-				-p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-thumb -p uflinux-files-mount \
+				-p ufm-search -p ufm-desktop-ipc -p ufm-links -p ufm-menu -p ufm-thumb -p uflinux-files-mount \
 				-p uflinux-files -p uflinux-files-provider -p uflinux-searchd
 		done
 	fi
@@ -208,5 +213,6 @@ sha512sums="
 9ebb4bb1cb7a3d4e5c16c9f6753187fda95efd2550d8f13abb1f7e05cb42cdb15e7d545d62c4b8506dc1ab0129f205daf4f0517e1ffea7822d4cbc39ffefb6cd  uflinux-files-469324f1d463576aadeb653dc755825749fdbbd5.tar.gz
 b7a34e851627675439bcf5ae61a6d8acb7951631071bdf7fe3340938f7b5084c1d852e2bc26562f5aa1e7711b75016d34ab12dfed5d7c6be5286301043f1638f  ai-search.backport
 036a39283608e9f230a3a852f9ebec4b61397f2f4819c611ccb8174ee30e061fd938e65f550801ae9bc100ec1f25cc2952d6bf72616d1b9756e59c01cad4c481  native-scheduling.backport
+29718a3b39bcc6998a7075a38f89f87bb8701cdcae1e28f42eaa30628ea738848ea96dbe4cc95e28ce17ca42c5b443426e6cb3d4b4fbdbd5a6508433ee5ece27  desktop-menu.backport
 9fdaa87d555976ba4a570b36737bcba0a8e6c6da8a9063c4774d1fee2585d0e901d493c92a750d3dfed153c64a935fda5b99725d024e5242e6c06e6afe64021d  bridge-advisor.backport
 "
