@@ -17,7 +17,7 @@
 # scripts/update-rds.py maintains the pin, the version and the checksum.
 pkgname=uflinux-rds
 pkgver=0.1.0
-pkgrel=29
+pkgrel=30
 pkgdesc="UFLinux Remote Desktop Services broker (IronRDP)"
 url="https://github.com/UFlinux-project/uflinux-rds"
 arch="x86_64 aarch64 ppc64le riscv64"
@@ -35,9 +35,8 @@ subpackages="$pkgname-dbg $pkgname-doc $pkgname-server:server $pkgname-web:web
 	$pkgname-system:system $pkgname-vaapi:vaapi"
 options="net"
 # The workspace's Cargo.lock has one git dependency, so `cargo fetch` needs the network.
-_commit="8038c1b7b9d96ea69fe1ece1b5b34e18980dc8c7"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
-	native-scheduling.backport"
+_commit="043ab8861e8dbfbf5e5b5bc61864e17ca34f1c25"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
 # Optional capabilities. Hardware H.264 encodes through an out-of-process ffmpeg helper,
 # so the vaapi feature costs nothing at build time and the runtime packages live in the
@@ -67,10 +66,6 @@ export LIBCLANG_PATH=/usr/lib/llvm23/lib
 
 prepare() {
 	default_prepare
-	# Carry the native scheduling changes until the upstream pin includes them.
-	if ! grep -Fq 'pam_uflinux_scope.so remote' data/uflinux-rds.pam; then
-		patch -p1 < "$srcdir/native-scheduling.backport" || return 1
-	fi
 	# The wasm client is a second target, so fetch both target graphs.
 	cargo fetch --locked --target="$CTARGET" --target wasm32-unknown-unknown
 	# The gateway embeds the client with include_bytes!, so it has to exist before
@@ -212,6 +207,5 @@ vaapi() {
 }
 
 sha512sums="
-76853a9b92a3be166fa9617a9737bdeffa4a27b3d4f077b87cf3560f60257c86fc280f8469809a47897b48ebdda5ef567a12557b9e5588ad226e188ddd5d6236  uflinux-rds-8038c1b7b9d96ea69fe1ece1b5b34e18980dc8c7.tar.gz
-fc41a9d3a6dfbe593cc02458557ac01ae6e3b824aa5702ee25ea72635e374b1ee94c79e576aeee7a6989db45a103e9bd9776aec8ab1883c8b54a3cc000cbcd63  native-scheduling.backport
+c1b365e17e1bf4f34c203fb14d4fcaeb48b8594bf91824239390d299a3e1c6f5019aecfb1480b039a32e91d803cd77067af997df6799af011553ac7f81d30b9b  uflinux-rds-043ab8861e8dbfbf5e5b5bc61864e17ca34f1c25.tar.gz
 "
