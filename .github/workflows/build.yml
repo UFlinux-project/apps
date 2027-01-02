@@ -354,9 +354,9 @@ jobs:
   publish:
     needs: [checks, collect]
     if: ${{ !cancelled() && needs.collect.result == 'success' }}
-    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@dcfe4d7aec50351d93b579f1822cb445374dc824 # Unified APK feed
+    uses: UFlinux-project/uflinux/.github/workflows/publish-apk.yml@20c504533a6893335b72633b49ae00cba077e2b3 # Unified APK feed
     with:
-      publisher_sha: "dcfe4d7aec50351d93b579f1822cb445374dc824"
+      publisher_sha: "20c504533a6893335b72633b49ae00cba077e2b3"
       epoch: ${{ needs.checks.outputs.epoch }}
       revision: ${{ github.sha }}
     # Explicit SFTP-only mapping hides the protected signing key in the called workflow.
