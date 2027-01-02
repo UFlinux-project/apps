@@ -1,3 +1,4 @@
 {
-  "hold": "Awaiting the first signed Bridge release and deployment of the Bridge-aware feed publisher."
+  "tag": "v0.1.0",
+  "manifest_sha256": "20d126987d1147ff9e21c1dce829aabe94392b6fda919ddcbfae665f93488d8f"
 }
