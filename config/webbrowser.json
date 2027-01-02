@@ -2,102 +2,38 @@
   "schema": 1,
   "note": "Prebuilt APKs of the UFLinux Web Browser, published by the uflinux-webbrowser repository and indexed here as part of this repository. Written by scripts/webbrowser-release.py update; scripts/webbrowser-release.py check asks the release whether this record is still what it publishes, and its fetch command verifies the APKs into the spool that build.py --stage index reads. build.py trusts signing_key for every architecture it indexes and publishes it beside the repository. `packages` lists what must be in the release, so a release that lost one is an error rather than a smaller repository. An empty `packages` beside a `hold` is the same absence said on purpose, and check and fetch report the reason and pass; an empty `packages` with no `hold` is a mistake.",
   "repository": "UFlinux-project/uflinux-webbrowser",
-  "release": "v160.0.8195.19_pre1-r1",
-  "release_url": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/tag/v160.0.8195.19_pre1-r1",
-  "download_base": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/download/v160.0.8195.19_pre1-r1",
+  "release": "v160.0.8195.19-r1",
+  "release_url": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/tag/v160.0.8195.19-r1",
+  "download_base": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/download/v160.0.8195.19-r1",
   "origin": "uflinux-webbrowser",
   "signing_key": "keys/uflinux-2026.ec384.pub",
   "packages": {
     "uflinux-webbrowser": {
-      "version": "160.0.8195.19_pre1-r1",
+      "version": "160.0.8195.19-r1",
       "arches": {
         "aarch64": {
-          "asset": "uflinux-webbrowser-160.0.8195.19_pre1-r1.aarch64.apk",
-          "sha512": "e821e153177168260af0ff8845a750554050c164bc1cfc8cb2fcd094c60718113d0da6f7329b62203c0fde41cbc364f9c00c3998aad43dc275931f502642ed5e",
-          "apk_sha512": "e821e153177168260af0ff8845a750554050c164bc1cfc8cb2fcd094c60718113d0da6f7329b62203c0fde41cbc364f9c00c3998aad43dc275931f502642ed5e",
-          "size": 232792610
+          "asset": "uflinux-webbrowser-160.0.8195.19-r1.aarch64.apk",
+          "sha512": "22a801ea1925a2c87f9ca04165e989efde01d262f1ff4dbc5a803f1ae945ae1e56e92feb2a685f131db34b615f19a00e63cacf024d7494aeab751121a28ca044",
+          "apk_sha512": "22a801ea1925a2c87f9ca04165e989efde01d262f1ff4dbc5a803f1ae945ae1e56e92feb2a685f131db34b615f19a00e63cacf024d7494aeab751121a28ca044",
+          "size": 154591341
+        },
+        "ppc64le": {
+          "asset": "uflinux-webbrowser-160.0.8195.19-r1.ppc64le.apk",
+          "sha512": "67c6353b23302174de64f141faa670a1cd7a6b8cd6fa231e329f8df37ca0c260f32b0608b1b4dbbe1c5d7d508a051dffe98c2b31aacbd112d3137ab0878c8392",
+          "apk_sha512": "67c6353b23302174de64f141faa670a1cd7a6b8cd6fa231e329f8df37ca0c260f32b0608b1b4dbbe1c5d7d508a051dffe98c2b31aacbd112d3137ab0878c8392",
+          "size": 172797016
+        },
+        "riscv64": {
+          "asset": "uflinux-webbrowser-160.0.8195.19-r1.riscv64.apk",
+          "sha512": "2ac698fa785f78423708eb498936bc7656b6edb9d3105934c6f848cf63e88996130b64e77a4ff0e1554b826676eb2cc7a7d83ee88247bcda14b858fc9a241b88",
+          "apk_sha512": "2ac698fa785f78423708eb498936bc7656b6edb9d3105934c6f848cf63e88996130b64e77a4ff0e1554b826676eb2cc7a7d83ee88247bcda14b858fc9a241b88",
+          "size": 158498740
         },
         "x86_64": {
-          "asset": "uflinux-webbrowser-160.0.8195.19_pre1-r1.x86_64.apk",
-          "sha512": "303ce1ee5e3845a1cae05efd41e19cdde82da9a0448197d7bd42b767f16f0c67c14ae752c6476eae9f2f7bb11acfb0b9f432cd34f1e9186508a5f45d8520c9ca",
-          "apk_sha512": "303ce1ee5e3845a1cae05efd41e19cdde82da9a0448197d7bd42b767f16f0c67c14ae752c6476eae9f2f7bb11acfb0b9f432cd34f1e9186508a5f45d8520c9ca",
-          "size": 244988026
-        }
-      }
-    }
-  },
-  "legacy": {
-    "firefox": "153.9.0",
-    "release": "v153.9.0-r4",
-    "release_url": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/tag/v153.9.0-r4",
-    "download_base": "https://github.com/UFlinux-project/uflinux-webbrowser/releases/download/v153.9.0-r4",
-    "packages": {
-      "uflinux-webbrowser": {
-        "version": "153.9.0-r4",
-        "arches": {
-          "ppc64le": {
-            "asset": "uflinux-webbrowser-153.9.0-r4.ppc64le.apk",
-            "sha512": "0c73de42d6d559e9683835fd35893864654fbdd38bea2c2b31c82fc2e1dd88c4fc3d8802aa782c161c728e0c389c6e12b311908f778323199bf6748ae25ef48f",
-            "apk_sha512": "0c73de42d6d559e9683835fd35893864654fbdd38bea2c2b31c82fc2e1dd88c4fc3d8802aa782c161c728e0c389c6e12b311908f778323199bf6748ae25ef48f",
-            "size": 86881294
-          },
-          "riscv64": {
-            "asset": "uflinux-webbrowser-153.9.0-r4.riscv64.apk",
-            "sha512": "a65bd7b12d85f902752c14272120e3df27a123db7cb6e201c461447426dc59d5fbe4f41bd41c30128ffd111416810926f13bb6ca668fcf36494c3a3600870f63",
-            "apk_sha512": "a65bd7b12d85f902752c14272120e3df27a123db7cb6e201c461447426dc59d5fbe4f41bd41c30128ffd111416810926f13bb6ca668fcf36494c3a3600870f63",
-            "size": 85631087
-          }
-        }
-      },
-      "uflinux-webbrowser-codec-filter": {
-        "version": "153.9.0-r4",
-        "arches": {
-          "ppc64le": {
-            "asset": "uflinux-webbrowser-codec-filter-153.9.0-r4.ppc64le.apk",
-            "sha512": "f0ff17e9a3678815b1b0ab4a81b06abd7d915aae8879069a14ee0bc761657f4b40375e9c8b664d7e175f1e410ac8849ee3210a016a5f8f709474c73abdd88517",
-            "apk_sha512": "f0ff17e9a3678815b1b0ab4a81b06abd7d915aae8879069a14ee0bc761657f4b40375e9c8b664d7e175f1e410ac8849ee3210a016a5f8f709474c73abdd88517",
-            "size": 238637
-          },
-          "riscv64": {
-            "asset": "uflinux-webbrowser-codec-filter-153.9.0-r4.riscv64.apk",
-            "sha512": "9cab556479a1f1f4d19b7042c3f02b4fdc7c82ba8c917bb8239cc33068bf9bc19519fb2245eee4cd0ccb5c1ccf4aa7c236cfdb7228f2be71720b14d42b312398",
-            "apk_sha512": "9cab556479a1f1f4d19b7042c3f02b4fdc7c82ba8c917bb8239cc33068bf9bc19519fb2245eee4cd0ccb5c1ccf4aa7c236cfdb7228f2be71720b14d42b312398",
-            "size": 236391
-          }
-        }
-      },
-      "uflinux-webbrowser-intl": {
-        "version": "153.9.0-r4",
-        "arches": {
-          "ppc64le": {
-            "asset": "uflinux-webbrowser-intl-153.9.0-r4.ppc64le.apk",
-            "sha512": "0e9f7661e8df1fa87233276f95cd0607d1729538d7caf4e19dacf897cef2b613aadcd07d3429d774cb297b5fb0279a16187f95dd04c06b35559f9d55c5762aff",
-            "apk_sha512": "0e9f7661e8df1fa87233276f95cd0607d1729538d7caf4e19dacf897cef2b613aadcd07d3429d774cb297b5fb0279a16187f95dd04c06b35559f9d55c5762aff",
-            "size": 573
-          },
-          "riscv64": {
-            "asset": "uflinux-webbrowser-intl-153.9.0-r4.riscv64.apk",
-            "sha512": "744607bdc5b4868e6860a1e734cec7b6a5d55a6dd1c02a9d1f65c43aab3b708b9e43311325bc6b8fdc20c8adcde1714b786a09352b0eb85237c168414965a308",
-            "apk_sha512": "744607bdc5b4868e6860a1e734cec7b6a5d55a6dd1c02a9d1f65c43aab3b708b9e43311325bc6b8fdc20c8adcde1714b786a09352b0eb85237c168414965a308",
-            "size": 575
-          }
-        }
-      },
-      "uflinux-webbrowser-ublock": {
-        "version": "153.9.0-r4",
-        "arches": {
-          "ppc64le": {
-            "asset": "uflinux-webbrowser-ublock-153.9.0-r4.ppc64le.apk",
-            "sha512": "46970d92643077c6f7544e4c6780fec957d41f0a0579729f41c3f41f8c431df10f9c3cf1c665b845c508d7c8e0aab708fd313289dca5e6ed5b37aa2af89187be",
-            "apk_sha512": "46970d92643077c6f7544e4c6780fec957d41f0a0579729f41c3f41f8c431df10f9c3cf1c665b845c508d7c8e0aab708fd313289dca5e6ed5b37aa2af89187be",
-            "size": 4365117
-          },
-          "riscv64": {
-            "asset": "uflinux-webbrowser-ublock-153.9.0-r4.riscv64.apk",
-            "sha512": "8f0b3052911af075d084c48be0eb775dd1c0620ad47bb85d56208084dd7cfbcb0209c7dd225e10db692dc85215d3c98e15bec4856acb8ec6bbe4883fedbca53e",
-            "apk_sha512": "8f0b3052911af075d084c48be0eb775dd1c0620ad47bb85d56208084dd7cfbcb0209c7dd225e10db692dc85215d3c98e15bec4856acb8ec6bbe4883fedbca53e",
-            "size": 4365117
-          }
+          "asset": "uflinux-webbrowser-160.0.8195.19-r1.x86_64.apk",
+          "sha512": "01ecafce981b634cdf467fc0f168ee6520c8142493daaa610c96b93a78da65fd16802f16b9afe46fef3f223fb89ec4a41a232898065ebdd0bb48d4c42bf42f8f",
+          "apk_sha512": "01ecafce981b634cdf467fc0f168ee6520c8142493daaa610c96b93a78da65fd16802f16b9afe46fef3f223fb89ec4a41a232898065ebdd0bb48d4c42bf42f8f",
+          "size": 152069165
         }
       }
     }
