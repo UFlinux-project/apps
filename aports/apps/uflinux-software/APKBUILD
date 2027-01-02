@@ -15,7 +15,7 @@ pkgname=uflinux-software
 # repository and apk has to prefer the new file. Maintained by
 # scripts/update-software.py.
 pkgver=0.1.0
-pkgrel=37
+pkgrel=38
 pkgdesc="UFlinux software centre"
 url="https://github.com/UFlinux-project/store"
 # The set in config/architectures.json; nothing here narrows it, and the store
@@ -99,6 +99,7 @@ source="
 	uflinux-software-pgo-train.sh
 	uflinux-software-pgo-driver.py
 	native-scheduling.backport
+	bridge-advisor.backport
 "
 # The repository is called store and the package is not, so the archive's own
 # directory is not the one abuild would guess from the distfile's name.
@@ -118,6 +119,10 @@ prepare() {
 	# Carry the native scheduling changes until the upstream pin includes them.
 	if ! grep -Fq 'fn background_priority' crates/uflinux-software-refresh/src/main.rs; then
 		patch -p1 < "$srcdir/native-scheduling.backport" || return 1
+	fi
+	# Carry the Windows file handoff until the upstream pin includes Advisor.
+	if [ ! -f crates/uflinux-software-refresh/src/resolve.rs ]; then
+		patch -p1 < "$srcdir/bridge-advisor.backport" || return 1
 	fi
 	cargo fetch --locked --target="$CTARGET"
 	if $_pgo; then
@@ -277,4 +282,5 @@ e5b238cc79294924c3930483897e2031cdd3b97b464d21f276d0320290f6326c204080ee356354a8
 ea598ffb48fb2a95fdbd5c0ab5ea75bb76773437c31638694cb170172eea1bff28d0d1a4c08606afeaaa2771fce18d8a0ceecd1137e270feda3eeb71e292482c  uflinux-software-pgo-train.sh
 ce9403aded34516aeedeb33d2a25124fa620339f2a5c8fdc1cc01f529b2c2ef7853012ee5c5d3133eaddc4cc2c94fa4249042fca1e27b98c842c3c1ce9f22e86  uflinux-software-pgo-driver.py
 2e22183a9f2c617aed42bec1145a1281b43e60ec4758f14b74ea9e8980399e83242deb08a9b0fa18fc4f483c7b6e23bb1ff76180b87eebcae09da52756ffbb7e  native-scheduling.backport
+24ee91f01d18e87020956ba3ef7d31bc2a434b939d6d70ef7e6d24dd6faa3d185b1834a8040a31a6479fe5f1167d9bc2c641da47acb91845db26a5d14978d174  bridge-advisor.backport
 "

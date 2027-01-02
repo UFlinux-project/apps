@@ -1,0 +1,1151 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 39d664d..7c07b21 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2855,5 +2855,4 @@ dependencies = [
+  "libadwaita",
+  "libc",
+- "memmap2",
+  "serde",
+  "serde_json",
+@@ -2918,4 +2917,6 @@ name = "ufstore-catalog"
+ version = "0.1.0"
+ dependencies = [
++ "libc",
++ "memmap2",
+  "serde",
+  "serde_json",
+diff --git a/crates/uflinux-software-refresh/src/main.rs b/crates/uflinux-software-refresh/src/main.rs
+index 0bcc900..4ee1d95 100644
+--- a/crates/uflinux-software-refresh/src/main.rs
++++ b/crates/uflinux-software-refresh/src/main.rs
+@@ -172,5 +172,9 @@ fn background_priority() {
+ }
+
++mod resolve;
+ fn main() -> ExitCode {
++    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("resolve")) {
++        return resolve::run(std::env::args().skip(2).collect());
++    }
+     gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "");
+     let _ = gettextrs::bindtextdomain(
+diff --git a/crates/uflinux-software-refresh/src/resolve.rs b/crates/uflinux-software-refresh/src/resolve.rs
+new file mode 100644
+index 0000000..b5a8abb
+--- /dev/null
++++ b/crates/uflinux-software-refresh/src/resolve.rs
+@@ -0,0 +1,95 @@
++//! A local, read-only lookup. No refresh, user file names, or package operations.
++use std::process::ExitCode;
++use ufstore_catalog::{Aliases, CatalogView, EntryKind, backing::Backing};
++use ufstore_core::{ComponentId, SourceKind, paths};
++
++fn lookup(view: &CatalogView<'_>, aliases: &Aliases, ids: &[String]) -> Vec<serde_json::Value> {
++    let mut seen = std::collections::BTreeSet::new();
++    ids.iter()
++        .filter_map(|raw| {
++            let id = ComponentId::new(raw)?;
++            let entry = view.find(&id).or_else(|| {
++                let alias = aliases.component_for(raw)?;
++                view.find(&ComponentId::new(alias)?)
++            })?;
++            let canonical = entry.id.as_str();
++            if entry.kind != EntryKind::Application
++                || entry.offerings.is_empty()
++                || !seen.insert(canonical.to_owned())
++            {
++                return None;
++            }
++            // The native Steam recommendation is specifically the desktop Flatpak.
++            if canonical == "com.valvesoftware.steam"
++                && !entry
++                    .offerings
++                    .iter()
++                    .any(|o| o.kind == SourceKind::Flatpak)
++            {
++                return None;
++            }
++            Some(serde_json::json!({
++                "id": canonical,
++                "name": entry.name,
++                "installed": entry.is_installed(),
++                "launcher": entry.launcher()
++            }))
++        })
++        .collect()
++}
++
++fn valid(ids: &[String]) -> bool {
++    (1..=16).contains(&ids.len())
++        && ids.iter().all(|s| {
++            !s.starts_with(['-', '.'])
++                && !s.is_empty()
++                && s.len() <= 255
++                && s.bytes()
++                    .all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
++        })
++}
++pub(super) fn run(ids: Vec<String>) -> ExitCode {
++    if !valid(&ids) {
++        return ExitCode::FAILURE;
++    }
++    let rows = Backing::read(&paths::catalog_path())
++        .ok()
++        .and_then(|b| {
++            let view = CatalogView::open(b.bytes()).ok()?;
++            let aliases = super::published_aliases().unwrap_or_else(Aliases::builtin);
++            Some(lookup(&view, &aliases, &ids))
++        })
++        .unwrap_or_default();
++    println!("{}", serde_json::Value::Array(rows));
++    ExitCode::SUCCESS
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_lookup_identifiers() {
++        for value in [
++            "",
++            "--install",
++            "/tmp/setup.exe",
++            "https://example.com",
++            "%u",
++        ] {
++            assert!(!valid(&[value.to_string()]));
++        }
++        assert!(valid(&[
++            "org.mozilla.firefox".to_string(),
++            "vlc".to_string()
++        ]));
++        assert!(!valid(&vec![String::from("a"); 17]));
++    }
++    #[test]
++    fn unknown_apps_are_not_offered() {
++        let bytes = ufstore_catalog::CatalogWriter::new(&[]).build(10);
++        let view = CatalogView::open(&bytes).unwrap();
++        assert_eq!(
++            lookup(&view, &Aliases::builtin(), &["firefox".into()]),
++            Vec::<serde_json::Value>::new()
++        );
++    }
++}
+diff --git a/crates/uflinux-software-refresh/tests/advisor.rs b/crates/uflinux-software-refresh/tests/advisor.rs
+new file mode 100644
+index 0000000..cadbc2d
+--- /dev/null
++++ b/crates/uflinux-software-refresh/tests/advisor.rs
+@@ -0,0 +1,76 @@
++//! Exercise the supported read-only interface, including an empty first login.
++use std::{fs, process::Command};
++use ufstore_catalog::{AppEntry, EntryKind, Offering};
++use ufstore_core::{ComponentId, Origin, SourceKind};
++
++#[test]
++fn resolve_uses_the_local_catalogue_and_aliases() {
++    let dir = std::env::temp_dir().join(format!("ufstore-advisor-{}", std::process::id()));
++    fs::create_dir(&dir).unwrap();
++    let cache = dir.join("catalog.bin");
++    let run = || {
++        let output = Command::new(env!("CARGO_BIN_EXE_uflinux-software-refresh"))
++            .args([
++                "resolve",
++                "firefox",
++                "org.mozilla.Firefox",
++                "org.example.Missing",
++            ])
++            .env("UFLINUX_SOFTWARE_CACHE_DIR", &dir)
++            .env("UFLINUX_SOFTWARE_DATA_DIR", &dir)
++            .output()
++            .unwrap();
++        assert!(output.status.success());
++        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
++    };
++    assert_eq!(run(), serde_json::json!([]));
++    assert!(!cache.exists());
++    fs::write(&cache, b"bad cache").unwrap();
++    assert_eq!(run(), serde_json::json!([]));
++    let mut entry = AppEntry {
++        id: ComponentId::new("org.mozilla.firefox").unwrap(),
++        name: "Firefox".into(),
++        summary: String::new(),
++        description: None,
++        categories: vec![],
++        keywords: vec![],
++        icons: vec![],
++        screenshots: vec![],
++        license: None,
++        homepage: None,
++        classification: String::new(),
++        kind: EntryKind::Application,
++        desktop_ids: vec!["firefox.desktop".into()],
++        commands: vec![],
++        requested: true,
++        offerings: vec![Offering {
++            source_index: 0,
++            source_key: "apk:main".into(),
++            kind: SourceKind::Apk,
++            origin: Origin::Alpine,
++            package: "firefox".into(),
++            version: "1".into(),
++            download_size: 0,
++            installed_size: 0,
++            update_pending: false,
++            installed_version: None,
++            scope: None,
++            runtime: None,
++            provides_commands: vec![],
++        }],
++    };
++    for installed in [false, true] {
++        entry.offerings[0].installed_version = installed.then(|| "1".into());
++        ufstore_catalog::write(&cache, std::slice::from_ref(&entry), 0).unwrap();
++        let before = fs::read(&cache).unwrap();
++        assert_eq!(
++            run(),
++            serde_json::json!([{"id":"org.mozilla.firefox","name":"Firefox","launcher":"firefox.desktop","installed":installed}])
++        );
++        assert_eq!(fs::read(&cache).unwrap(), before);
++    }
++    entry.kind = EntryKind::Component;
++    ufstore_catalog::write(&cache, &[entry], 0).unwrap();
++    assert_eq!(run(), serde_json::json!([]));
++    fs::remove_dir_all(dir).unwrap();
++}
+diff --git a/crates/uflinux-software/Cargo.toml b/crates/uflinux-software/Cargo.toml
+index 07d5dd4..d1a35c5 100644
+--- a/crates/uflinux-software/Cargo.toml
++++ b/crates/uflinux-software/Cargo.toml
+@@ -28,5 +28,4 @@ glib.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
+-memmap2 = "0.9"
+ libc.workspace = true
+ tempfile.workspace = true
+diff --git a/crates/uflinux-software/src/cli.rs b/crates/uflinux-software/src/cli.rs
+index cc2c951..ee277e4 100644
+--- a/crates/uflinux-software/src/cli.rs
++++ b/crates/uflinux-software/src/cli.rs
+@@ -9,4 +9,6 @@ pub enum Invocation {
+     Files(Vec<String>),
+     RunAppImage(String),
++    BridgeOpen(String),
++    BridgePreset(String),
+     /// One application's page, with the page's own button pressed once it is up when `install`
+     /// says so. The install goes through the button and not through a second code path, so the
+@@ -36,4 +38,10 @@ impl Invocation {
+     pub fn uris(&self, program: &str) -> Vec<String> {
+         let mut argv = vec![program.to_string()];
++        if let Self::BridgeOpen(file) = self {
++            argv.extend(["--bridge-open".into(), file.clone()]);
++        }
++        if let Self::BridgePreset(id) = self {
++            argv.extend(["--bridge-preset".into(), id.clone()]);
++        }
+         if let Self::Files(files) = self {
+             argv.extend(files.iter().cloned());
+@@ -78,4 +86,9 @@ pub fn version() -> String {
+ }
+
++pub fn windows_file(path: &std::path::Path) -> bool {
++    path.extension()
++        .is_some_and(|s| s.eq_ignore_ascii_case("exe") || s.eq_ignore_ascii_case("msi"))
++}
++
+ /// Reads `arguments`, which are the command line after its own name.
+ pub fn parse(arguments: &[String]) -> Invocation {
+@@ -84,4 +97,24 @@ pub fn parse(arguments: &[String]) -> Invocation {
+     };
+     match first.as_str() {
++        "--bridge-preset" => {
++            return match arguments {
++                [_, id] if matches!(id.as_str(), "steam" | "epic-games") => {
++                    Invocation::BridgePreset(id.clone())
++                }
++                _ => Invocation::Reject(tr("Choose a supported Bridge preset.")),
++            };
++        }
++        "--bridge-open" => {
++            use gio::prelude::FileExt;
++            return match arguments {
++                [_, path]
++                    if std::path::Path::new(path).is_absolute()
++                        && windows_file(std::path::Path::new(path)) =>
++                {
++                    Invocation::BridgeOpen(gio::File::for_path(path).uri().to_string())
++                }
++                _ => Invocation::Reject(tr("Choose a local EXE or MSI file.")),
++            };
++        }
+         "--run-appimage" => {
+             return match arguments {
+@@ -128,5 +161,5 @@ pub fn parse(arguments: &[String]) -> Invocation {
+             arg.starts_with("file:")
+                 || std::path::Path::new(arg).extension().is_some_and(|ext| {
+-                    ["apk", "flatpakref", "flatpak", "appimage"]
++                    ["apk", "flatpakref", "flatpak", "appimage", "exe", "msi"]
+                         .iter()
+                         .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+@@ -261,4 +294,36 @@ mod tests {
+     }
+
++    #[test]
++    fn advisor_handoff() {
++        let path = "/tmp/-My Game №4.MSI";
++        let invocation = parse(&arguments(&["--bridge-open", path]));
++        let argv = invocation.uris("store");
++        assert_eq!(argv[1], "--bridge-open");
++        assert_eq!(
++            gio::File::for_uri(&argv[2]).path().unwrap(),
++            std::path::Path::new(path)
++        );
++        assert!(matches!(parse(&arguments(&[path])), Invocation::Files(_)));
++        for arg in [
++            "app.exe",
++            "/etc/passwd",
++            "/tmp/file.exe.zip",
++            "https://example.com/app.msi",
++        ] {
++            assert!(matches!(
++                parse(&arguments(&["--bridge-open", arg])),
++                Invocation::Reject(_)
++            ));
++        }
++        assert!(matches!(
++            parse(&arguments(&["--bridge-preset", "unknown"])),
++            Invocation::Reject(_)
++        ));
++        assert_eq!(
++            parse(&arguments(&["--bridge-preset", "epic-games"])),
++            Invocation::BridgePreset("epic-games".into())
++        );
++    }
++
+     fn named(id: &str) -> Invocation {
+         Invocation::Component {
+@@ -392,4 +457,8 @@ mod tests {
+             ]
+         );
++        assert!(matches!(
++            parse(&arguments(&["/tmp/Windows Setup.ExE"])),
++            Invocation::Files(_)
++        ));
+         assert!(matches!(
+             parse(&arguments(&["Portable App.AppImage"])),
+diff --git a/crates/uflinux-software/src/ui/bridge.rs b/crates/uflinux-software/src/ui/bridge.rs
+new file mode 100644
+index 0000000..9bbd03c
+--- /dev/null
++++ b/crates/uflinux-software/src/ui/bridge.rs
+@@ -0,0 +1,281 @@
++//! Per-user presets never enter the privileged APK or Flatpak catalogues.
++//! Only the fixed Bridge package name crosses the system bus.
++use super::{
++    Store, helper_said, mark,
++    row::{IconSpec, RowData},
++    system::Call,
++    worker::Which,
++};
++use crate::tr;
++use adw::prelude::*;
++use std::{path::PathBuf, process::Command};
++
++#[derive(Clone, Copy)]
++struct Preset {
++    id: &'static str,
++    component: &'static str,
++    name: &'static str,
++}
++const STEAM: Preset = Preset {
++    id: "steam",
++    component: "com.valvesoftware.steam",
++    name: "Steam",
++};
++const EPIC: Preset = Preset {
++    id: "epic-games",
++    component: "org.uflinux.bridge.epicgames",
++    name: mark("Epic Games Launcher (Preview)"),
++};
++fn presets(arch: &str) -> &'static [Preset] {
++    match arch {
++        "aarch64" | "riscv64" | "powerpc64" | "ppc64le" => &[STEAM, EPIC],
++        "x86_64" => &[EPIC],
++        _ => &[],
++    }
++}
++const HOST: &str = std::env::consts::ARCH;
++const BRIDGE: &str = "/usr/bin/uflinux-bridge";
++const CTL: &str = "/usr/bin/uflinux-bridgectl";
++
++fn installations() -> Vec<(String, String)> {
++    if !std::path::Path::new(CTL).is_file() {
++        return Vec::new();
++    }
++    let Ok(output) = Command::new(CTL).arg("installed-presets").output() else {
++        return Vec::new();
++    };
++    if !output.status.success() {
++        return Vec::new();
++    }
++    serde_json::from_slice::<Vec<(String, String)>>(&output.stdout).unwrap_or_default()
++}
++
++pub(super) fn include(
++    rows: &mut Vec<RowData>,
++    total: &mut usize,
++    which: Which,
++    query: &str,
++    category: Option<&str>,
++    steam_in_catalog: bool,
++) {
++    if which == Which::Updates || category.is_some_and(|c| c != "Game" && c != "Games") {
++        return;
++    }
++    let query = query.to_lowercase();
++    let installed = installations();
++    for p in presets(HOST) {
++        let have = installed.iter().any(|(id, _)| id == p.id);
++        if which == Which::Installed && !have {
++            continue;
++        }
++        if !(p.name.to_lowercase() + " uflinux bridge games compatibility").contains(query.trim()) {
++            continue;
++        }
++        if let Some(row) = rows.iter_mut().find(|r| r.id == p.component) {
++            if have {
++                row.badge = Some(mark("Installed"));
++            }
++            continue;
++        }
++        // Keep a single result when the catalogue already has a Steam page.
++        if p.id == STEAM.id && steam_in_catalog && query.is_empty() && which == Which::Explore {
++            continue;
++        }
++        rows.insert(
++            0,
++            RowData {
++                id: format!("bridge:{}", p.id),
++                title: tr(p.name),
++                subtitle: tr("UFlinux Bridge · Debian x86_64"),
++                badge: have.then_some(mark("Installed")),
++                icon: IconSpec::IconName("applications-games-symbolic".into()),
++                download_size: 0,
++            },
++        );
++        *total += 1;
++    }
++}
++pub(super) fn alternative(store: &Store, slot: &gtk::Box, component: &str) {
++    while let Some(w) = slot.first_child() {
++        slot.remove(&w);
++    }
++    let Some(p) = presets(HOST).iter().find(|p| p.component == component) else {
++        return;
++    };
++    let b = gtk::Button::with_label(&tr("Manage with UFlinux Bridge"));
++    let weak = store.weak.clone();
++    b.connect_clicked(move |_| {
++        if let Some(store) = weak.upgrade() {
++            details(&store, p.id);
++        }
++    });
++    slot.append(&b);
++}
++pub(super) fn details(store: &Store, id: &str) {
++    let Some(p) = presets(HOST).iter().find(|p| p.id == id) else {
++        return;
++    };
++    let weak = store.weak.clone();
++    glib::spawn_future_local(async move {
++        let installed = gio::spawn_blocking(installations)
++            .await
++            .unwrap_or_default()
++            .into_iter()
++            .find(|(key, _)| key == p.id)
++            .map(|(_, c)| c);
++        let Some(store) = weak.upgrade() else { return };
++        let dialog = adw::AlertDialog::new(
++            Some(&tr(p.name)),
++            Some(&tr(
++                "UFlinux Bridge runs this launcher in a dedicated Debian x86_64 container. Emulation may be experimental on your hardware.",
++            )),
++        );
++        dialog.add_response("cancel", &tr("Cancel"));
++        if installed.is_some() {
++            dialog.add_response("manage", &tr("Manage"));
++            dialog.add_response("open", &tr("Open"));
++        } else {
++            dialog.add_response("install", &tr("Set Up with Bridge"));
++        }
++        let weak = store.weak.clone();
++        dialog.connect_response(None, move |_, response| {
++            let Some(store) = weak.upgrade() else { return };
++            match response {
++                "install" => store.bridge_request(vec!["--preset".into(), p.id.into()]),
++                "manage" | "open" => {
++                    if let Some(c) = &installed {
++                        let result = if response == "open" {
++                            Command::new(CTL).args(["launch", c]).spawn()
++                        } else {
++                            Command::new(BRIDGE).args(["--manage", c]).spawn()
++                        };
++                        if let Err(e) = result {
++                            store.toast(&e.to_string());
++                        }
++                    }
++                }
++                _ => (),
++            }
++        });
++        dialog.present(Some(store.window()));
++    });
++}
++const ADVISOR: &str = "/usr/bin/uflinux-bridge-advisor";
++impl Store {
++    pub(super) fn review_windows(self: &std::rc::Rc<Self>, path: PathBuf, advised: bool) {
++        if advised || !std::path::Path::new(ADVISOR).is_file() {
++            self.bridge_request(vec!["--open-windows".into(), path]);
++            return;
++        }
++        let weak = self.weak.clone();
++        glib::spawn_future_local(async move {
++            let file = path.clone();
++            let status = gio::spawn_blocking(move || {
++                Command::new(ADVISOR).arg("--from-store").arg(file).status()
++            })
++            .await;
++            let Some(store) = weak.upgrade() else { return };
++            match status {
++                Ok(Ok(s)) if s.code() == Some(20) => {
++                    store.bridge_request(vec!["--open-windows".into(), path]);
++                }
++                Ok(Ok(s)) if s.success() => store.file_review_finished(),
++                _ => {
++                    store.toast(&tr("App Advisor could not review this file."));
++                    store.file_review_finished();
++                }
++            }
++        });
++    }
++
++    pub(super) fn bridge_request(&self, args: Vec<PathBuf>) {
++        let weak = self.weak.clone();
++        let file = args
++            .first()
++            .is_some_and(|s| s.as_os_str() == "--open-windows");
++        let done = move |store: &Store| {
++            if file && let Some(s) = store.weak.upgrade() {
++                s.file_review_finished();
++            }
++        };
++        let launch = move |store: &Store| {
++            if let Err(e) = Command::new(BRIDGE).args(&args).spawn() {
++                store.toast(&e.to_string());
++            }
++            done(store);
++        };
++        if std::path::Path::new(BRIDGE).is_file() {
++            launch(self);
++            return;
++        }
++        let dialog = adw::AlertDialog::new(
++            Some(&tr("Install UFlinux Bridge?")),
++            Some(&tr(
++                "After installation, Bridge will open a setup wizard. You can review permissions before running the program.",
++            )),
++        );
++        dialog.add_response("cancel", &tr("Cancel"));
++        dialog.add_response("install", &tr("Install"));
++        dialog.set_close_response("cancel");
++        dialog.connect_response(None, move |_, response| {
++            let Some(store) = weak.upgrade() else { return };
++            if response != "install" {
++                done(&store);
++                return;
++            }
++            if store.jobs.busy() {
++                store.toast(&tr("Another change is still running."));
++                done(&store);
++                return;
++            }
++            let system = store.system.borrow().clone();
++            let weak = weak.clone();
++            let launch = launch.clone();
++            store.jobs.run(
++                mark("Installing UFlinux Bridge"),
++                move |_| {
++                    helper_said(system.call(&Call::InstallOfficial {
++                        package: "uflinux-bridge".into(),
++                        source_key: "apk:uflinux".into(),
++                    }))
++                },
++                move |ok, words| {
++                    if let Some(store) = weak.upgrade() {
++                        if ok {
++                            launch(&store);
++                            store.refresh_now();
++                        } else {
++                            store.toast(&words);
++                            done(&store);
++                        }
++                    }
++                },
++            );
++            store.jobs.track_system();
++        });
++        dialog.present(Some(self.window()));
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn no_bridge_steam_on_x86() {
++        assert_eq!(presets("x86_64").len(), 1);
++        assert_eq!(presets("x86_64")[0].id, "epic-games");
++        for host in ["aarch64", "riscv64", "ppc64le"] {
++            assert_eq!(presets(host).len(), 2);
++        }
++        assert!(presets("unknown").is_empty());
++    }
++    #[test]
++    fn updates_never_include_presets() {
++        let mut rows = vec![];
++        let mut total = 0;
++        include(&mut rows, &mut total, Which::Updates, "", None, false);
++        assert_eq!(total, 0);
++        include(&mut rows, &mut total, Which::Explore, "epic", None, false);
++        assert_eq!(total, 1);
++        assert_eq!(rows[0].id, "bridge:epic-games");
++    }
++}
+diff --git a/crates/uflinux-software/src/ui/local.rs b/crates/uflinux-software/src/ui/local.rs
+index 8e6b639..4c54153 100644
+--- a/crates/uflinux-software/src/ui/local.rs
++++ b/crates/uflinux-software/src/ui/local.rs
+@@ -45,6 +45,6 @@ pub fn add_action(store: &Store) {
+             .build();
+         let packages = gtk::FileFilter::new();
+-        packages.set_name(Some(&crate::tr("Alpine packages, Flatpaks and AppImages")));
+-        for suffix in ["apk", "flatpakref", "flatpak", "appimage"] {
++        packages.set_name(Some(&crate::tr("Packages, AppImages and Windows programs")));
++        for suffix in ["apk", "flatpakref", "flatpak", "appimage", "exe", "msi"] {
+             packages.add_suffix(suffix);
+         }
+@@ -84,5 +84,7 @@ impl Store {
+                 }
+             } else {
+-                self.file_queue.borrow_mut().push_back(file.clone());
++                self.file_queue
++                    .borrow_mut()
++                    .push_back((file.clone(), false));
+             }
+         }
+@@ -97,12 +99,17 @@ impl Store {
+             return;
+         }
+-        let path = loop {
++        let (path, advised) = loop {
+             let next = self.file_queue.borrow_mut().pop_front();
+-            let Some(file) = next else { return };
++            let Some((file, advised)) = next else { return };
+             if let Some(path) = file.path() {
+-                break path;
++                break (path, advised);
+             }
+             self.toast(&crate::tr("Choose a local installation file."));
+         };
++        if crate::cli::windows_file(&path) {
++            self.reviewing_file.set(true);
++            self.review_windows(path, advised);
++            return;
++        }
+         let scope = self.prefs.borrow().flatpak_scope;
+         self.reviewing_file.set(true);
+@@ -321,5 +328,5 @@ impl Store {
+     }
+
+-    fn file_review_finished(self: &Rc<Self>) {
++    pub(super) fn file_review_finished(self: &Rc<Self>) {
+         self.reviewing_file.set(false);
+         self.review_next_file();
+diff --git a/crates/uflinux-software/src/ui/mod.rs b/crates/uflinux-software/src/ui/mod.rs
+index 027aff3..e2e181d 100644
+--- a/crates/uflinux-software/src/ui/mod.rs
++++ b/crates/uflinux-software/src/ui/mod.rs
+@@ -1,4 +1,5 @@
+ //! The store window, navigation, and coordination of background jobs.
+
++mod bridge;
+ pub mod css;
+ pub mod icons;
+@@ -96,5 +97,5 @@ pub struct Store {
+     settling_app: RefCell<Option<String>>,
+     known_changes: RefCell<Vec<AppChange>>,
+-    file_queue: RefCell<std::collections::VecDeque<gio::File>>,
++    file_queue: RefCell<std::collections::VecDeque<(gio::File, bool)>>,
+     reviewing_file: Cell<bool>,
+     stack: adw::ViewStack,
+@@ -415,4 +416,21 @@ impl Store {
+             }
+         });
++        let weak = self.weak.clone();
++        // An external Bridge wizard can change the library while Store is in the background.
++        let library = glib::user_data_dir().join("uflinux-bridge");
++        let last = std::cell::Cell::new(None);
++        self.window.connect_is_active_notify(move |window| {
++            if !window.is_active() {
++                return;
++            }
++            let modified = library.metadata().and_then(|m| m.modified()).ok();
++            if last.replace(modified) != modified
++                && let Some(s) = weak.upgrade()
++                && s.ready.get()
++                && !s.jobs.busy()
++            {
++                s.reload_pages();
++            }
++        });
+         let search = self.search_entry();
+         self.update_search_hint();
+@@ -755,4 +773,8 @@ impl Store {
+     pub fn open_entry(&self, id: &str) {
+         self.named.take();
++        if let Some(preset) = id.strip_prefix("bridge:") {
++            bridge::details(self, preset);
++            return;
++        }
+         self.request_detail(id);
+     }
+@@ -2301,5 +2323,17 @@ pub fn run(argv: Vec<String>) -> ExitCode {
+         } else {
+             let store = active_store(app).unwrap_or_else(|| open_window(app));
+-            if references[0] == "--install" {
++            if references[0] == "--bridge-preset" {
++                if let Some(id) = references.get(1).and_then(|v| v.to_str()) {
++                    bridge::details(&store, id);
++                }
++            } else if references[0] == "--bridge-open" {
++                if let [_, file] = references {
++                    let file = command.create_file_for_arg(file);
++                    if file.path().as_deref().is_some_and(crate::cli::windows_file) {
++                        store.file_queue.borrow_mut().push_back((file, true));
++                        store.review_next_file();
++                    }
++                }
++            } else if references[0] == "--install" {
+                 if let Some(id) = references.get(1).and_then(|id| id.to_str()) {
+                     let also = references[2..]
+diff --git a/crates/uflinux-software/src/ui/pages/application.rs b/crates/uflinux-software/src/ui/pages/application.rs
+index b9201fb..def3576 100644
+--- a/crates/uflinux-software/src/ui/pages/application.rs
++++ b/crates/uflinux-software/src/ui/pages/application.rs
+@@ -45,4 +45,5 @@ pub struct ApplicationPage {
+     about: gtk::Label,
+     about_group: adw::PreferencesGroup,
++    bridge: gtk::Box,
+     facts: adw::ExpanderRow,
+     /// The rows under "Details". `AdwPreferencesGroup` has no child iterator, so the rows a page
+@@ -191,4 +192,6 @@ impl ApplicationPage {
+         source_group.add(&sources);
+         body.append(&source_group);
++        let bridge = gtk::Box::new(gtk::Orientation::Vertical, 0);
++        body.append(&bridge);
+
+         let screenshots = gtk::Box::new(gtk::Orientation::Vertical, 8);
+@@ -284,4 +287,5 @@ impl ApplicationPage {
+             about,
+             about_group,
++            bridge,
+             facts,
+             fact_rows: RefCell::new(Vec::new()),
+@@ -332,4 +336,5 @@ impl ApplicationPage {
+             return;
+         };
++        crate::ui::bridge::alternative(&store, &self.bridge, entry.id.as_str());
+         let mut visible = entry.clone();
+         visible.offerings.retain(|offer| {
+diff --git a/crates/uflinux-software/src/ui/pages/repositories.rs b/crates/uflinux-software/src/ui/pages/repositories.rs
+index e2ae4f5..c5e6158 100644
+--- a/crates/uflinux-software/src/ui/pages/repositories.rs
++++ b/crates/uflinux-software/src/ui/pages/repositories.rs
+@@ -104,6 +104,23 @@ impl Repositories {
+             .build();
+         let settling = std::rc::Rc::new(std::cell::Cell::new(false));
+-        let scope = scope_row(store, &settling);
++        let scope = scope_row(store.clone(), &settling);
+         preferences.add(&scope);
++        if let Some(schema) = gio::SettingsSchemaSource::default()
++            .and_then(|s| s.lookup("org.uflinux.Bridge.Advisor", true))
++        {
++            let advisor = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
++            let reset = adw::ButtonRow::builder()
++                .title(crate::tr("Reset Windows App Suggestions"))
++                .start_icon_name("edit-undo-symbolic")
++                .build();
++            let weak = store.clone();
++            reset.connect_activated(move |_| {
++                advisor.reset("dismissed");
++                if let Some(store) = weak.upgrade() {
++                    store.toast(&crate::tr("Windows app suggestions restored."));
++                }
++            });
++            preferences.add(&reset);
++        }
+         let login = adw::SwitchRow::builder()
+             .title(crate::tr("Check for updates in the background"))
+diff --git a/crates/uflinux-software/src/ui/worker.rs b/crates/uflinux-software/src/ui/worker.rs
+index 90f7a72..e1ad6be 100644
+--- a/crates/uflinux-software/src/ui/worker.rs
++++ b/crates/uflinux-software/src/ui/worker.rs
+@@ -342,6 +342,21 @@ fn serve(inbox: Inbox, sender: &mut queue::Sender<Reply>) {
+                 pages,
+             } => {
+-                let (rows, total, problem) =
++                let (mut rows, mut total, problem) =
+                     state.rows(which, &query, category.as_deref(), show_all, pages);
++                if pages == 1 && problem.is_none() && which != Which::Updates {
++                    let steam = state.catalog.as_ref().is_some_and(|c| {
++                        c.view()
++                            .find(&ComponentId::new("com.valvesoftware.steam").unwrap())
++                            .is_some()
++                    });
++                    super::bridge::include(
++                        &mut rows,
++                        &mut total,
++                        which,
++                        &query,
++                        category.as_deref(),
++                        steam,
++                    );
++                }
+                 Reply::Rows {
+                     which,
+@@ -835,50 +850,5 @@ fn detail_for(entry: &AppEntry, which: Which) -> String {
+ }
+
+-enum Backing {
+-    Private(Box<[u8]>),
+-    Snapshot(memmap2::Mmap),
+-}
+-
+-impl Backing {
+-    fn read(path: &std::path::Path) -> io::Result<Self> {
+-        use std::io::Read;
+-        let mut source = fs::File::open(path)?;
+-        if let Some(dir) = path.parent()
+-            && let Ok(map) = Self::snapshot(&source, dir)
+-        {
+-            return Ok(Self::Snapshot(map));
+-        }
+-        let mut bytes = Vec::new();
+-        source.read_to_end(&mut bytes)?;
+-        Ok(Self::Private(bytes.into_boxed_slice()))
+-    }
+-
+-    fn snapshot(source: &fs::File, dir: &std::path::Path) -> io::Result<memmap2::Mmap> {
+-        use std::os::fd::AsRawFd;
+-        use std::os::unix::fs::OpenOptionsExt;
+-        // The published file can be truncated by another process. Create
+-        // an unnamed CoW inode on the same filesystem or use owned bytes.
+-        let clone = fs::OpenOptions::new()
+-            .read(true)
+-            .write(true)
+-            .custom_flags(libc::O_TMPFILE | libc::O_EXCL)
+-            .mode(0o600)
+-            .open(dir)?;
+-        // SAFETY: FICLONE takes a live source fd as its integer argument.
+-        if unsafe { libc::ioctl(clone.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } != 0 {
+-            return Err(io::Error::last_os_error());
+-        }
+-        // SAFETY: the unnamed inode cannot be linked, no descriptor is
+-        // shared, and the sole writable handle closes before returning.
+-        unsafe { memmap2::Mmap::map(&clone) }
+-    }
+-
+-    fn bytes(&self) -> &[u8] {
+-        match self {
+-            Self::Private(data) => data,
+-            Self::Snapshot(data) => data,
+-        }
+-    }
+-}
++use ufstore_catalog::backing::Backing;
+
+ /// Both backings have a stable address for the full lifetime of the view.
+diff --git a/crates/ufstore-catalog/Cargo.toml b/crates/ufstore-catalog/Cargo.toml
+index 2accab5..dbe2ef7 100644
+--- a/crates/ufstore-catalog/Cargo.toml
++++ b/crates/ufstore-catalog/Cargo.toml
+@@ -11,4 +11,6 @@ publish = false
+
+ [dependencies]
++libc.workspace = true
++memmap2 = "0.9"
+ sha2 = "0.10"
+ ufstore-core.workspace = true
+diff --git a/crates/ufstore-catalog/src/backing.rs b/crates/ufstore-catalog/src/backing.rs
+new file mode 100644
+index 0000000..dc25175
+--- /dev/null
++++ b/crates/ufstore-catalog/src/backing.rs
+@@ -0,0 +1,49 @@
++//! Shared read-only snapshot for the GUI and local app resolution.
++use std::{fs, io};
++
++pub enum Backing {
++    Private(Box<[u8]>),
++    Snapshot(memmap2::Mmap),
++}
++
++impl Backing {
++    pub fn read(path: &std::path::Path) -> io::Result<Self> {
++        use std::io::Read;
++        let mut source = fs::File::open(path)?;
++        if let Some(dir) = path.parent()
++            && let Ok(map) = Self::snapshot(&source, dir)
++        {
++            return Ok(Self::Snapshot(map));
++        }
++        let mut bytes = Vec::new();
++        source.read_to_end(&mut bytes)?;
++        Ok(Self::Private(bytes.into_boxed_slice()))
++    }
++
++    fn snapshot(source: &fs::File, dir: &std::path::Path) -> io::Result<memmap2::Mmap> {
++        use std::os::fd::AsRawFd;
++        use std::os::unix::fs::OpenOptionsExt;
++        // The published file can be truncated by another process. Create
++        // an unnamed CoW inode on the same filesystem or use owned bytes.
++        let clone = fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .custom_flags(libc::O_TMPFILE | libc::O_EXCL)
++            .mode(0o600)
++            .open(dir)?;
++        // SAFETY: FICLONE takes a live source fd as its integer argument.
++        if unsafe { libc::ioctl(clone.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } != 0 {
++            return Err(io::Error::last_os_error());
++        }
++        // SAFETY: the unnamed inode cannot be linked, no descriptor is
++        // shared, and the sole writable handle closes before returning.
++        unsafe { memmap2::Mmap::map(&clone) }
++    }
++
++    pub fn bytes(&self) -> &[u8] {
++        match self {
++            Self::Private(data) => data,
++            Self::Snapshot(data) => data,
++        }
++    }
++}
+diff --git a/crates/ufstore-catalog/src/builder.rs b/crates/ufstore-catalog/src/builder.rs
+index 98d2864..1f7049a 100644
+--- a/crates/ufstore-catalog/src/builder.rs
++++ b/crates/ufstore-catalog/src/builder.rs
+@@ -433,4 +433,5 @@ impl CatalogBuilder {
+                         "hylki"
+                             | "mission-center"
++                            | "uflinux-bridge"
+                             | "uflinux-files"
+                             | "uflinux-hardinfo2"
+diff --git a/crates/ufstore-catalog/src/lib.rs b/crates/ufstore-catalog/src/lib.rs
+index 66e36ae..cc7d41f 100644
+--- a/crates/ufstore-catalog/src/lib.rs
++++ b/crates/ufstore-catalog/src/lib.rs
+@@ -23,4 +23,5 @@
+
+ pub mod aliases;
++pub mod backing;
+ pub mod binary;
+ pub mod builder;
+diff --git a/po/cs.po b/po/cs.po
+index cb888b0..31173fd 100644
+--- a/po/cs.po
++++ b/po/cs.po
+@@ -343,7 +343,4 @@ msgid "Review"
+ msgstr "Zkontrolovat"
+
+-msgid "Alpine packages, Flatpaks and AppImages"
+-msgstr "Balíčky Alpine, Flatpak a AppImage"
+-
+ msgid "This AppStream link does not identify an application."
+ msgstr "Tento odkaz AppStream neoznačuje aplikaci."
+@@ -1386,2 +1383,44 @@ msgstr ""
+ "instalace, odinstalace a aktualizace prostřednictvím pomocníka s oprávněním "
+ "polkit, přehled aktualizací a volba zdroje pro jednotlivé aplikace."
++
++msgid "Epic Games Launcher (Preview)"
++msgstr "Spouštěč Epic Games (náhled)"
++
++msgid "UFlinux Bridge · Debian x86_64"
++msgstr "UFlinux Bridge · Debian x86_64"
++
++msgid "Manage with UFlinux Bridge"
++msgstr "Spravovat v UFlinux Bridge"
++
++msgid "UFlinux Bridge runs this launcher in a dedicated Debian x86_64 container. Emulation may be experimental on your hardware."
++msgstr "UFlinux Bridge spustí tento spouštěč ve vlastním kontejneru Debianu x86_64. Emulace může být na vašem hardwaru experimentální."
++
++msgid "Set Up with Bridge"
++msgstr "Nastavit pomocí Bridge"
++
++msgid "Install UFlinux Bridge?"
++msgstr "Nainstalovat UFlinux Bridge?"
++
++msgid "After installation, Bridge will open a setup wizard. You can review permissions before running the program."
++msgstr "Po instalaci otevře Bridge průvodce nastavením. Před spuštěním programu můžete zkontrolovat oprávnění."
++
++msgid "Installing UFlinux Bridge"
++msgstr "Instaluje se UFlinux Bridge"
++
++msgid "Choose a supported Bridge preset."
++msgstr "Vyberte podporovanou předvolbu Bridge."
++
++msgid "Choose a local EXE or MSI file."
++msgstr "Vyberte místní soubor EXE nebo MSI."
++
++msgid "App Advisor could not review this file."
++msgstr "Pomocník s aplikacemi nemohl zkontrolovat tento soubor."
++
++msgid "Packages, AppImages and Windows programs"
++msgstr "Balíčky, soubory AppImage a programy pro Windows"
++
++msgid "Reset Windows App Suggestions"
++msgstr "Obnovit návrhy pro aplikace Windows"
++
++msgid "Windows app suggestions restored."
++msgstr "Návrhy pro aplikace Windows byly obnoveny."
+diff --git a/po/uflinux-software.pot b/po/uflinux-software.pot
+index 116ba6a..b04b888 100644
+--- a/po/uflinux-software.pot
++++ b/po/uflinux-software.pot
+@@ -182,4 +182,10 @@ msgid ""
+ msgstr ""
+
++msgid "Choose a supported Bridge preset."
++msgstr ""
++
++msgid "Choose a local EXE or MSI file."
++msgstr ""
++
+ msgid "An installed AppImage ID is required."
+ msgstr ""
+@@ -199,4 +205,53 @@ msgid ""
+ msgstr ""
+
++msgid "Epic Games Launcher (Preview)"
++msgstr ""
++
++msgid "Installed"
++msgstr ""
++
++msgid "UFlinux Bridge · Debian x86_64"
++msgstr ""
++
++msgid "Manage with UFlinux Bridge"
++msgstr ""
++
++msgid ""
++"UFlinux Bridge runs this launcher in a dedicated Debian x86_64 container. "
++"Emulation may be experimental on your hardware."
++msgstr ""
++
++msgid "Cancel"
++msgstr ""
++
++msgid "Manage"
++msgstr ""
++
++msgid "Open"
++msgstr ""
++
++msgid "Set Up with Bridge"
++msgstr ""
++
++msgid "App Advisor could not review this file."
++msgstr ""
++
++msgid "Install UFlinux Bridge?"
++msgstr ""
++
++msgid ""
++"After installation, Bridge will open a setup wizard. You can review "
++"permissions before running the program."
++msgstr ""
++
++msgid "Install"
++msgstr ""
++
++msgid "Another change is still running."
++msgstr ""
++
++msgid "Installing UFlinux Bridge"
++msgstr ""
++
+ #, rust-format
+ msgid "the server answered {status}"
+@@ -333,5 +388,5 @@ msgid "Review"
+ msgstr ""
+
+-msgid "Alpine packages, Flatpaks and AppImages"
++msgid "Packages, AppImages and Windows programs"
+ msgstr ""
+
+@@ -355,13 +410,7 @@ msgid "Install {name}?"
+ msgstr ""
+
+-msgid "Cancel"
+-msgstr ""
+-
+ msgid "Install for This User"
+ msgstr ""
+
+-msgid "Install"
+-msgstr ""
+-
+ msgid "Unverified Package"
+ msgstr ""
+@@ -476,7 +525,4 @@ msgid "All Apps"
+ msgstr ""
+
+-msgid "Installed"
+-msgstr ""
+-
+ msgid "Updates"
+ msgstr ""
+@@ -557,7 +603,4 @@ msgid "Remove"
+ msgstr ""
+
+-msgid "Another change is still running."
+-msgstr ""
+-
+ msgid "Add this Flatpak source for your user account before installing."
+ msgstr ""
+@@ -653,7 +696,4 @@ msgid "Quit"
+ msgstr ""
+
+-msgid "Manage"
+-msgstr ""
+-
+ msgid "Main Menu"
+ msgstr ""
+@@ -731,7 +771,4 @@ msgid "Application"
+ msgstr ""
+
+-msgid "Open"
+-msgstr ""
+-
+ msgid "Copy link"
+ msgstr ""
+@@ -922,4 +959,10 @@ msgid "Fetch repository indexes and rebuild the catalogue and search index"
+ msgstr ""
+
++msgid "Reset Windows App Suggestions"
++msgstr ""
++
++msgid "Windows app suggestions restored."
++msgstr ""
++
+ msgid "Check for updates in the background"
+ msgstr ""

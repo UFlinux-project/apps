@@ -15,7 +15,7 @@ class Contract(unittest.TestCase):
         self.manifest = {"version": self.version, "files": self.files}
 
     def test_inventory(self):
-        self.assertEqual(len(bridge.validate(self.manifest, self.tag)), 13)
+        self.assertEqual(len(bridge.validate(self.manifest, self.tag)), 17)
         self.assertFalse(any("box64" in name and "x86_64" in name for name in self.files))
 
     def test_no_partial_releases(self):

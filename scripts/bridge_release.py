@@ -29,7 +29,7 @@ def inventory(version):
         raise ValueError("invalid Bridge version")
     return {f"{name}-{version}.{arch}.apk": (arch, name)
             for arch, backends in BACKENDS.items()
-            for name in [NAME, NAME + "-youki", *(NAME + "-" + b for b in backends)]}
+            for name in [NAME, NAME + "-advisor", NAME + "-youki", *(NAME + "-" + b for b in backends)]}
 
 
 def validate(manifest, tag):

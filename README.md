@@ -216,6 +216,7 @@ Run `python3 scripts/bridge_release.py pin --tag v0.1.0` with the desired signed
 release tag and commit `config/bridge.json`. Dispatch the build with
 `packages=uflinux-bridge` to import just that release. A full publish includes
 the pinned release. Scoped updates to other apps leave Bridge in place.
+The 17 APKs include the standalone App Advisor on all four hosts. Deploy the Store and Files recipes with Advisor before updating the desktop metapackage.
 The importer checks the manifest signature, its pin, the exact APK set,
 SHA-512 digests, APK signatures and native package identities. The apps index
 is signed separately and retains each original APK signature.

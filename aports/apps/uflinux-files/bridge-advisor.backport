@@ -1,0 +1,141 @@
+diff --git a/crates/uflinux-files/src/ui/window.rs b/crates/uflinux-files/src/ui/window.rs
+index a08170d..b2d18c8 100644
+--- a/crates/uflinux-files/src/ui/window.rs
++++ b/crates/uflinux-files/src/ui/window.rs
+@@ -2611,6 +2611,27 @@ fn activate_entry(ctx: &Ctx, entry: &Entry) {
+         links::open(ctx, path, false);
+         return;
+     }
++    if !entry.kind.is_dir()
++        && entry
++            .location
++            .as_path()
++            .is_some_and(packages::is_windows_program)
++    {
++        if entry.location.is_real()
++            && ctx.admin.borrow().is_none()
++            && entry.kind == ufm_core::EntryKind::File
++        {
++            if let Some(path) = entry.location.as_path() {
++                packages::open_windows_program(ctx, path);
++            }
++        } else {
++            show_banner(
++                ctx,
++                &crate::tr("Open a local Windows program outside Administrator Mode."),
++            );
++        }
++        return;
++    }
+     if ctx.admin.borrow().is_none()
+         && entry.location.is_real()
+         && entry.kind == ufm_core::EntryKind::File
+diff --git a/crates/uflinux-files/src/ui/window/links.rs b/crates/uflinux-files/src/ui/window/links.rs
+index 8397ec6..43b185c 100644
+--- a/crates/uflinux-files/src/ui/window/links.rs
++++ b/crates/uflinux-files/src/ui/window/links.rs
+@@ -63,6 +63,11 @@ pub(super) fn open(ctx: &Ctx, path: &Path, reveal: bool) {
+         };
+         if let Some(location) = location {
+             navigate(&ctx, location, true);
++        } else if !reveal
++            && let Target::Local(path) = &target
++            && super::packages::is_windows_program(path)
++        {
++            super::packages::open_windows_program(&ctx, path);
+         } else if !reveal {
+             let result = if matches!(&target, Target::Local(path) if path == Path::new(ufm_links::INSTALLER))
+                 && Path::new("/run/uflinux-live").is_file()
+diff --git a/crates/uflinux-files/src/ui/window/packages.rs b/crates/uflinux-files/src/ui/window/packages.rs
+index ff73a95..13e6065 100644
+--- a/crates/uflinux-files/src/ui/window/packages.rs
++++ b/crates/uflinux-files/src/ui/window/packages.rs
+@@ -11,6 +11,34 @@ use gio::prelude::FileExt as _;
+ use gtk::gdk::{self, DragAction};
+ use std::path::{Path, PathBuf};
+
++pub(super) fn is_windows_program(path: &Path) -> bool {
++    path.extension()
++        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("msi"))
++}
++
++/// Forward the local GFile intact. Store prompts for Bridge and retains the
++/// selected file only in memory until the installation has succeeded.
++pub(super) fn open_windows_program(ctx: &Ctx, path: &Path) {
++    if ctx.admin.borrow().is_some() || !path.is_absolute() {
++        return;
++    }
++    let Some(handler) = gio::DesktopAppInfo::new("org.uflinux.Bridge.Advisor.desktop")
++        .or_else(|| gio::DesktopAppInfo::new("org.uflinux.Bridge.desktop"))
++    else {
++        launch_store(ctx, &[path.to_owned()]);
++        return;
++    };
++    let Some(window) = ctx.window.upgrade() else {
++        return;
++    };
++    let context = WidgetExt::display(&window).app_launch_context();
++    if let Err(error) =
++        ufm_links::preferred(handler).launch(&[gio::File::for_path(path)], Some(&context))
++    {
++        show_banner(ctx, &error.to_string());
++    }
++}
++
+ pub(super) fn is_appimage(path: &Path) -> bool {
+     path.extension()
+         .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+@@ -270,6 +298,28 @@ fn run(slot: glib::WeakRef<gtk::Box>, image: AppImage, name: String, add_execute
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn bridge_opens_only_windows_programs() {
++        for name in [
++            "setup.exe",
++            "-install me.ExE",
++            "файл.EXE",
++            "file.msi",
++            "nový soubor.MsI",
++        ] {
++            assert!(is_windows_program(Path::new(name)));
++        }
++        for name in [
++            "app.exe.zip",
++            "README",
++            "dir.exe/file",
++            "file.msi.zip",
++            "file.msix",
++        ] {
++            assert!(!is_windows_program(Path::new(name)));
++        }
++    }
+     use std::fs;
+
+     #[test]
+diff --git a/po/cs.po b/po/cs.po
+index ead0794..beeeff0 100644
+--- a/po/cs.po
++++ b/po/cs.po
+@@ -1539,3 +1539,6 @@ msgstr "Vyhledávat podle významu v povolených složkách"
+
+ msgid "Set up UFlinux AI"
+ msgstr "Nastavit UFlinux AI"
++
++msgid "Open a local Windows program outside Administrator Mode."
++msgstr "Spusťte místní program pro Windows mimo režim správce."
+diff --git a/po/uflinux-files.pot b/po/uflinux-files.pot
+index e587a9d..4c1b806 100644
+--- a/po/uflinux-files.pot
++++ b/po/uflinux-files.pot
+@@ -1194,6 +1194,9 @@ msgstr ""
+ msgid "Restore this item from Trash before opening it."
+ msgstr ""
+
++msgid "Open a local Windows program outside Administrator Mode."
++msgstr ""
++
+ #, rust-format
+ msgid "Cannot open {name}: {error}"
+ msgstr ""
